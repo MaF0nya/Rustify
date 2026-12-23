@@ -1,0 +1,117 @@
+//! What the client keeps on the disk, in the folder `data`: settings, lists of tracks, covers, lyrics.
+use crate::model::*;
+use serde::{Serialize, de::DeserializeOwned};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Store { pub folder: PathBuf }
+
+impl Store {
+    fn file(&self, kind: &str, name: &str) -> PathBuf {
+        let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        self.folder.join(kind).join(&name[name.len().saturating_sub(120)..])
+    }
+    pub fn bytes(&self, kind: &str, name: &str) -> Option<Vec<u8>> { std::fs::read(self.file(kind, name)).ok() }
+    pub fn keep_bytes(&self, kind: &str, name: &str, bytes: &[u8]) { write(&self.file(kind, name), bytes); }
+    pub fn read<T: DeserializeOwned>(&self, kind: &str, name: &str) -> Option<T> { serde_json::from_slice(&self.bytes(kind, name)?).ok() }
+    pub fn keep<T: Serialize>(&self, kind: &str, name: &str, value: &T) { if let Ok(bytes) = serde_json::to_vec(value) { self.keep_bytes(kind, name, &bytes); } }
+
+    /// The tracks that were played here, one address in a line.
+    pub fn played(&self) -> HashSet<String> { std::fs::read_to_string(self.folder.join("played.txt")).unwrap_or_default().lines().map(str::to_string).collect() }
+    pub fn add_played(&self, uri: &str) {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(self.folder.join("played.txt")) { let _ = writeln!(file, "{uri}"); }
+    }
+
+    pub fn settings(&self) -> Settings { Settings::parse(&std::fs::read_to_string(self.folder.join("settings.ini")).unwrap_or_default()) }
+    pub fn keep_settings(&self, settings: &Settings) { write(&self.folder.join("settings.ini"), settings.text().as_bytes()); }
+}
+
+/// Writes beside the file and then puts it in its place, so that a crash never leaves half of it.
+fn write(file: &Path, bytes: &[u8]) {
+    let _ = std::fs::create_dir_all(file.parent().unwrap());
+    let part = file.with_extension(format!("part{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    if std::fs::write(&part, bytes).is_ok() { let _ = std::fs::rename(&part, file); }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub client: String, pub theme: String, pub quality: u8, pub volume: u8, pub place: Option<[i32; 4]>, pub maximized: bool, pub page: String, pub folded: bool,
+    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5], pub fade: u16, pub keys: [Option<Combo>; 6], pub around: Around, pub stars_beat: bool, pub strip: Option<[i32; 2]>,
+}
+impl Default for Settings {
+    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true], fade: 800, keys: COMBOS, around: Around::Glow, stars_beat: true, strip: None } }
+}
+
+impl Settings {
+    fn parse(text: &str) -> Settings {
+        let (mut s, mut part) = (Settings::default(), "");
+        for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) { part = name; continue; }
+            let Some((key, value)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else { continue };
+            match (part, key) {
+                ("people", id) => { s.people.insert(id.into(), value.into()); }
+                ("orders", uri) => if let Some(sort) = Sort::parse(value) { s.orders.insert(uri.into(), sort); },
+                (_, "client") => s.client = value.into(),
+                (_, "theme") => s.theme = value.into(),
+                (_, "quality") => s.quality = value.parse().unwrap_or(4),
+                (_, "volume") => s.volume = value.parse().unwrap_or(50).min(100),
+                (_, "place") => s.place = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
+                (_, "maximized") => s.maximized = value == "yes",
+                (_, "page") => s.page = value.into(),
+                (_, "columns") => s.columns = Column::ALL.map(|c| value.split(' ').any(|v| v == c.order().key())),
+                ("keys", name) => if let Some(n) = KEYS.iter().position(|k| k.0 == name) { s.keys[n] = value.split_once(' ').and_then(|(with, key)| Some((with.parse().ok().filter(|w| *w < 8)?, key.parse().ok().filter(|k| *k < 255)?))); },
+                (_, "around") => s.around = Around::parse(value),
+                (_, "stars_beat") => s.stars_beat = value != "off",
+                (_, "fade") => s.fade = value.parse().unwrap_or(800).min(FADE),
+                (_, "strip") => s.strip = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
+                (_, "lyrics") => s.folded = value == "folded",
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn text(&self) -> String {
+        let place = self.place.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" "));
+        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\naround = {}\nstars_beat = {}\nfade = {}\nstrip = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
+            Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "), self.around.key(), if self.stars_beat { "on" } else { "off" }, self.fade, self.strip.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" ")));
+        for (id, name) in &self.people { text += &format!("{id} = {name}\n"); }
+        text += "\n[keys]\n";
+        for (key, combo) in KEYS.iter().zip(self.keys) { text += &format!("{} = {}\n", key.0, combo.map_or("off".into(), |(with, key)| format!("{with} {key}"))); }
+        text += "\n[orders]\n";
+        for (uri, order) in &self.orders { text += &format!("{uri} = {}\n", order.key()); }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive() {
+        let mut s = Settings { client: "abc".into(), place: Some([2880, 0, 3840, 1032]), folded: true, page: "spotify:playlist:p".into(), volume: 7, ..Default::default() };
+        s.people.insert("id1".into(), "*_*".into());
+        s.people.insert("id2".into(), String::new());
+        s.orders.insert("spotify:playlist:p".into(), Sort { by: Order::Added, turned: true });
+        s.columns = [true, false, true, true, false];
+        (s.around, s.stars_beat, s.fade, s.strip) = (Around::Ring, false, 1500, Some([-5, 40]));
+        (s.keys[1], s.keys[2]) = (Some((6, 0x78)), None);
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("\u{feff}volume = 900\nplace = 1 2\nrubbish"), Settings { volume: 50, ..Default::default() });
+    }
+
+    #[test]
+    fn lists_survive() {
+        let store = Store { folder: std::env::temp_dir().join(format!("rustify-test-{}", std::process::id())) };
+        let list = List { uri: "spotify:playlist:p".into(), tracks: vec![Track { name: "ё".into(), local: true, ..Default::default() }], ..Default::default() };
+        store.keep("lists", &list.uri, &list);
+        assert_eq!(store.read::<List>("lists", &list.uri), Some(list));
+        assert_eq!(store.read::<List>("lists", "other"), None);
+        store.add_played("a"); store.add_played("b");
+        assert_eq!(store.played().len(), 2);
+        std::fs::remove_dir_all(&store.folder).unwrap();
+    }
+}
