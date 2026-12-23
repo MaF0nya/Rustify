@@ -100,7 +100,7 @@ pub fn finder_area(state: &State, finder: &Finder) -> Rect {
 }
 pub fn finder(ui: &Ui, finder: &Finder) {
     let (d, area) = (ui.d, finder_area(ui.s, finder));
-    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
+    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::Behind);
     d.fill(area, 10.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     d.icon("search24", (area.x + 30.0, area.y + FIELD / 2.0), 24.0, ui.dim());
@@ -150,7 +150,7 @@ pub fn dialog_area(state: &State, high: f32) -> Rect { rect((state.width - 440.0
 /// The name and the description of a playlist.
 pub fn details(ui: &Ui) {
     let d = ui.d;
-    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
+    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::Behind);
     let area = dialog_area(ui.s, 260.0);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
@@ -167,7 +167,7 @@ pub const SONG: f32 = 312.0; // how high the window of a file is
 /// The name, the artist and the cover of a file.
 pub fn song(ui: &Ui, cover: &str) {
     let d = ui.d;
-    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
+    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::Behind);
     let area = dialog_area(ui.s, SONG);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
@@ -192,7 +192,7 @@ pub fn song(ui: &Ui, cover: &str) {
 /// The question before a new version is put in place.
 pub fn update(ui: &Ui) {
     let d = ui.d;
-    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
+    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::Behind);
     let area = dialog_area(ui.s, 168.0);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);

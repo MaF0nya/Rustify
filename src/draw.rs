@@ -41,7 +41,7 @@ pub enum Shown { Yes, Waiting, Missing }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Align { Left, Center, Right }
 
-pub struct Draw<'a> { context: &'a ID2D1DeviceContext, pub assets: &'a Assets, pub scale: f32, brush: ID2D1SolidColorBrush, base: Matrix3x2 }
+pub struct Draw<'a> { pub context: &'a ID2D1DeviceContext, pub assets: &'a Assets, pub scale: f32, brush: ID2D1SolidColorBrush, base: Matrix3x2 }
 
 fn f(r: Rect) -> D2D_RECT_F { D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() } }
 

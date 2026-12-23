@@ -38,10 +38,10 @@ fn write(file: &Path, bytes: &[u8]) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub client: String, pub theme: String, pub quality: u8, pub volume: u8, pub place: Option<[i32; 4]>, pub maximized: bool, pub page: String, pub folded: bool,
-    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5], pub beat: bool, pub strip: Option<[i32; 2]>,
+    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5], pub fade: u16, pub keys: [Option<Combo>; 6], pub around: Around, pub stars_beat: bool, pub strip: Option<[i32; 2]>,
 }
 impl Default for Settings {
-    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true], beat: true, strip: None } }
+    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true], fade: 800, keys: COMBOS, around: Around::Glow, stars_beat: true, strip: None } }
 }
 
 impl Settings {
@@ -61,7 +61,10 @@ impl Settings {
                 (_, "maximized") => s.maximized = value == "yes",
                 (_, "page") => s.page = value.into(),
                 (_, "columns") => s.columns = Column::ALL.map(|c| value.split(' ').any(|v| v == c.order().key())),
-                (_, "beat") => s.beat = value != "off",
+                ("keys", name) => if let Some(n) = KEYS.iter().position(|k| k.0 == name) { s.keys[n] = value.split_once(' ').and_then(|(with, key)| Some((with.parse().ok().filter(|w| *w < 8)?, key.parse().ok().filter(|k| *k < 255)?))); },
+                (_, "around") => s.around = Around::parse(value),
+                (_, "stars_beat") => s.stars_beat = value != "off",
+                (_, "fade") => s.fade = value.parse().unwrap_or(800).min(FADE),
                 (_, "strip") => s.strip = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
                 (_, "lyrics") => s.folded = value == "folded",
                 _ => {}
@@ -72,9 +75,11 @@ impl Settings {
 
     fn text(&self) -> String {
         let place = self.place.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" "));
-        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\nbeat = {}\nstrip = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
-            Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "), if self.beat { "on" } else { "off" }, self.strip.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" ")));
+        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\naround = {}\nstars_beat = {}\nfade = {}\nstrip = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
+            Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "), self.around.key(), if self.stars_beat { "on" } else { "off" }, self.fade, self.strip.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" ")));
         for (id, name) in &self.people { text += &format!("{id} = {name}\n"); }
+        text += "\n[keys]\n";
+        for (key, combo) in KEYS.iter().zip(self.keys) { text += &format!("{} = {}\n", key.0, combo.map_or("off".into(), |(with, key)| format!("{with} {key}"))); }
         text += "\n[orders]\n";
         for (uri, order) in &self.orders { text += &format!("{uri} = {}\n", order.key()); }
         text
@@ -92,7 +97,8 @@ mod tests {
         s.people.insert("id2".into(), String::new());
         s.orders.insert("spotify:playlist:p".into(), Sort { by: Order::Added, turned: true });
         s.columns = [true, false, true, true, false];
-        (s.beat, s.strip) = (false, Some([-5, 40]));
+        (s.around, s.stars_beat, s.fade, s.strip) = (Around::Ring, false, 1500, Some([-5, 40]));
+        (s.keys[1], s.keys[2]) = (Some((6, 0x78)), None);
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse("\u{feff}volume = 900\nplace = 1 2\nrubbish"), Settings { volume: 50, ..Default::default() });
     }

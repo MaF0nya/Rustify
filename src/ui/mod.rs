@@ -5,6 +5,7 @@ pub mod front;
 pub mod pages;
 pub mod player;
 pub mod playlist;
+pub mod setup;
 pub mod side;
 pub mod strip;
 mod top_bar;
@@ -188,7 +189,7 @@ fn window(ui: &Ui) {
         if state.no_key { front::key(ui); }
         else if !state.signed_in { front::welcome(ui); }
         else if state.unpaired { front::pair(ui); }
-        else { match &state.page { Page::List(_) => playlist::draw(ui), Page::Home => pages::home(ui), Page::Search => pages::search(ui), Page::Artist(uri) => pages::artist(ui, uri) } }
+        else { match &state.page { Page::List(_) => playlist::draw(ui), Page::Home => pages::home(ui), Page::Search => pages::search(ui), Page::Artist(uri) => pages::artist(ui, uri), Page::Setup => setup::draw(ui) } }
     }
     side::draw(ui);
     player::draw(ui);
@@ -201,7 +202,7 @@ pub fn under(state: &State) -> Vec<Action> {
     let mut found: Vec<Action> = Vec::new();
     for (_, action) in state.hits.iter().rev().filter(|h| h.0.holds(state.mouse.0, state.mouse.1)) {
         if found.is_empty() || matches!(action, Action::Row(_)) { found.push(action.clone()); }
-        if matches!(action, Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Nothing) { break; }
+        if matches!(action, Action::CloseMenu | Action::Behind | Action::Nothing) { break; }
     }
     found
 }

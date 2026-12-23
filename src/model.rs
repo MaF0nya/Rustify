@@ -24,16 +24,21 @@ pub struct List {
 
 /// What the user has done with a list. Spotify still answers with the old list for a second, so the
 /// change is made here at once, and the list without its snapshot is asked for a little later.
-pub enum Change { Added(Vec<Track>), Removed(String), Edited(String, String), /** it was made here already */ Told }
+pub enum Change { Added(Vec<Track>), Removed(String), Edited(String, String) }
 
 impl Change {
-    pub fn words(&self) -> &'static str { match self { Change::Added(_) => "Добавлено", Change::Removed(_) => "Убрано", Change::Edited(..) => "Сохранено", Change::Told => "" } }
-    pub fn make(self, list: &mut List) {
-        list.snapshot.clear();
+    pub fn words(&self) -> &'static str { match self { Change::Added(_) => "Добавлено", Change::Removed(_) => "Убрано", Change::Edited(..) => "Сохранено" } }
+    /// `me` has done it, just now.
+    pub fn make(self, list: &mut List, now_ms: u64, me: &str) {
+        let songs = matches!(self, Change::Added(_)) && list.uri != LIKED;
+        if !songs { list.snapshot.clear(); } // Spotify tells the new one of a playlist whose songs were changed
         match self {
-            // it is the newest one until Spotify tells the time
-            Change::Added(tracks) => for track in tracks { let track = Track { added_at: "9".into(), ..track }; if list.uri == LIKED { list.tracks.retain(|t| t.uri != track.uri); list.tracks.insert(0, track) } else { let end = list.tracks.iter().rposition(|t| !crate::own::is_own(&t.uri)).map_or(0, |n| n + 1); list.tracks.insert(end, track) } },
-            Change::Told => {}
+            Change::Added(tracks) => for track in tracks {
+                let track = Track { added_at: stamp(now_ms), added_by: me.into(), ..track };
+                if !songs { list.tracks.retain(|t| t.uri != track.uri); list.tracks.insert(0, track); continue; }
+                let end = list.tracks.iter().rposition(|t| !crate::own::is_own(&t.uri)).map_or(0, |n| n + 1);
+                list.tracks.insert(end, track)
+            },
             Change::Removed(uri) => list.tracks.retain(|t| t.uri != uri),
             Change::Edited(name, about) => { list.name = name; if !about.is_empty() { list.description = about; } }
         }
@@ -99,7 +104,20 @@ pub fn day(date: &str) -> String {
     match n[..] { [year, month @ 1..=12, day] => format!("{day} {} {year} г.", MONTHS[month - 1]), _ => date.to_string() }
 }
 
-/// How long ago "2026-12-23T16:38:25Z" was; after four weeks the day itself. `short` for a narrow window: "2 нед.", "29.02.24".
+/// A moment as Spotify writes it: "2026-12-23T16:38:25Z".
+pub fn stamp(now_ms: u64) -> String {
+    let (seconds, days) = (now_ms / 1000 % 86_400, (now_ms / 86_400_000) as i64 + 719_468);
+    // years that begin in March, as in `ago`
+    let era = days.div_euclid(146_097);
+    let day = days.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let rest = day - (365 * year + year / 4 - year / 100);
+    let m = (5 * rest + 2) / 153;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    format!("{:04}-{month:02}-{:02}T{:02}:{:02}:{:02}Z", year + era * 400 + (month <= 2) as i64, rest - (153 * m + 2) / 5 + 1, seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+/// How long ago "2026-12-23T16:38:25Z" was, rounded as Spotify does it: after seven and a half days it is one week, after ten and a half two; after 30 days the day itself. `short` for a narrow window: "2 нед.", "29.02.24".
 pub fn ago(date: &str, now_ms: u64, short: bool) -> String {
     let just = if short { "сейчас" } else { "только что" };
     let n: Vec<i64> = date.split(['-', 'T', ':', 'Z', '.']).filter_map(|n| n.parse().ok()).collect();
@@ -108,23 +126,24 @@ pub fn ago(date: &str, now_ms: u64, short: bool) -> String {
     let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d - 1 - 719_468;
     let minutes = (now_ms / 60_000) as i64 - (days * 1440 + hour * 60 + minute);
+    let round = |by: i64| (minutes + by / 2) / by;
     let some = |n: i64, one, few, more| format!("{} назад", many(n as u32, one, few, more));
     if short {
         return match minutes {
             ..1 => just.into(),
             1..60 => format!("{minutes} мин."),
-            60..1440 => format!("{} ч.", minutes / 60),
-            1440..10_080 => format!("{} дн.", minutes / 1440),
-            10_080..40_320 => format!("{} нед.", minutes / 10_080),
+            60..1410 => format!("{} ч.", round(60)),
+            1410..9360 => format!("{} дн.", round(1440)),
+            9360..43_200 => format!("{} нед.", round(10_080)),
             _ => format!("{d:02}.{month:02}.{:02}", year % 100),
         };
     }
     match minutes {
         ..1 => just.into(),
         1..60 => some(minutes, "минуту", "минуты", "минут"),
-        60..1440 => some(minutes / 60, "час", "часа", "часов"),
-        1440..10_080 => some(minutes / 1440, "день", "дня", "дней"),
-        10_080..40_320 => some(minutes / 10_080, "неделю", "недели", "недель"),
+        60..1410 => some(round(60), "час", "часа", "часов"),
+        1410..9360 => some(round(1440), "день", "дня", "дней"),
+        9360..43_200 => some(round(10_080), "неделю", "недели", "недель"),
         _ => day(date),
     }
 }
@@ -188,10 +207,48 @@ impl Line {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub enum Page { #[default] Home, Search, List(String), Artist(String) }
+pub enum Page { #[default] Home, Search, List(String), Artist(String), Setup }
+
+/// What moves around the cover with the music: nothing, a ring as in the videos of NCS, or a light from the edge of the disc.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Around { None, Ring, #[default] Glow }
+impl Around {
+    pub fn key(self) -> &'static str { match self { Around::None => "off", Around::Ring => "ring", Around::Glow => "glow" } }
+    pub fn parse(key: &str) -> Around { match key { "off" => Around::None, "ring" => Around::Ring, _ => Around::Glow } }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Tab { #[default] Sound, Keys, Themes, Styles, Program }
+impl Tab {
+    pub const ALL: [Tab; 5] = [Tab::Sound, Tab::Keys, Tab::Themes, Tab::Styles, Tab::Program];
+    pub fn words(self) -> &'static str { ["Звук", "Горячие клавиши", "Темы", "Стили", "Программа"][self as usize] }
+}
+
+/// Keys that are pressed together: Alt 1, Ctrl 2, Shift 4, as Windows counts them, and the number of the last key.
+pub type Combo = (u32, u32);
+/// What the keys over other windows do: its name in the settings file, and in words.
+pub const KEYS: [(&str, &str); 6] = [("pause", "Пауза"), ("next", "Следующий трек"), ("previous", "Предыдущий трек"), ("louder", "Громче"), ("quieter", "Тише"), ("like", "Добавить в любимые")];
+pub const COMBOS: [Option<Combo>; 6] = [Some((3, 0x20)), Some((3, 0x27)), Some((3, 0x25)), Some((3, 0x26)), Some((3, 0x28)), Some((3, 0x4c))]; // Ctrl+Alt and the space bar, the arrows, L
+pub fn combo_words((with, key): Combo) -> String {
+    let last = match key {
+        0x20 => "Пробел".into(), 0x25 => "←".into(), 0x26 => "↑".into(), 0x27 => "→".into(), 0x28 => "↓".into(), 0x30..=0x39 | 0x41..=0x5a => (key as u8 as char).to_string(), 0x60..=0x69 => format!("Num {}", key - 0x60), 0x70..=0x87 => format!("F{}", key - 0x6f),
+        0x21 => "PgUp".into(), 0x22 => "PgDn".into(), 0x23 => "End".into(), 0x24 => "Home".into(), 0x2d => "Insert".into(), 0x0d => "Enter".into(), 0x09 => "Tab".into(), 0x08 => "Backspace".into(), 0x13 => "Pause".into(),
+        0x6a => "Num *".into(), 0x6b => "Num +".into(), 0x6d => "Num -".into(), 0x6e => "Num .".into(), 0x6f => "Num /".into(), 0xba => ";".into(), 0xbb => "=".into(), 0xbc => ",".into(), 0xbd => "-".into(), 0xbe => ".".into(), 0xbf => "/".into(), 0xc0 => "`".into(),
+        0xdb => "[".into(), 0xdc => "\\".into(), 0xdd => "]".into(), 0xde => "'".into(), _ => format!("клавиша {key}"),
+    };
+    [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+")].iter().filter(|m| with & m.0 != 0).map(|m| m.1).collect::<String>() + &last
+}
+
+pub const FADE: u16 = 3000; // the longest pause that fades, in milliseconds
+/// What the page with the settings shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setup {
+    pub tab: Tab, pub quality: u8, pub fade: u16, pub theme: String, pub themes: Vec<(String, crate::theme::Theme)>, pub autostart: bool,
+    pub keys: [Option<Combo>; 6], pub taken: [bool; 6], pub waits: Option<usize>, // which of them another program has; for which one new keys are awaited
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Bar { Progress, Volume, Side }
+pub enum Bar { Progress, Volume, Side, Fade }
 
 /// What the lower right part shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -256,17 +313,17 @@ pub struct Menu { pub at: (f32, f32), pub items: Vec<Item> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    WindowMenu, Back, Forward, Themes, Home, Account, Minimize, Maximize, Close,
+    WindowMenu, Back, Forward, Settings, Tab(Tab), Home, Account, Minimize, Maximize, Close,
     PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
-    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Keys, Beat, Large,
+    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Rebind(usize), KeysBack, ThemesFolder,
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
-    Focus(Field), SaveDetails, CloseMenu, CloseDialog, Nothing,
+    Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
 }
 
 /// Something that the quick search has found: a playlist, or a song and its list.
@@ -295,7 +352,7 @@ pub struct State {
     pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
     pub carry: Option<Carry>, pub finder: Option<Finder>,
     pub strip: bool, // the small window is the narrow player, not the one with the lyrics
-    pub beat: bool, // the ring around the cover and the stars move with the music
+    pub around: Around, pub stars_beat: bool, pub setup: Setup, // the cover and the stars move with the music
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
@@ -319,7 +376,7 @@ impl State {
     pub fn typed(&self, field: Field) -> &str { self.inputs.get(&field).map_or("", |i| i.text.as_str()) }
     /// The track in the `n`-th row of the page.
     pub fn track_at(&self, n: usize) -> Option<&Track> {
-        match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home => self.recent.get(n), Page::Artist(_) => None }
+        match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home => self.recent.get(n), Page::Artist(_) | Page::Setup => None }
     }
     /// Whether the right column shows where the carried songs can be put.
     pub fn takes(&self) -> bool { self.side != Side::Queue && self.carry.as_ref().is_some_and(|c| c.from.is_none()) }
@@ -402,7 +459,7 @@ pub fn demo() -> State {
         now: Now { track: Some(Track { uri: "demo:300".into(), name: "Над облаками".into(), artists: vec![named("Северный ветер")], cover: cut(107, 294, 39, 49), cover_large: cut(640, 76, 242, 242), ms: 129_000, playable: true, ..Default::default() }),
             playing: true, position: Position { ms: 104_800, at: 0, moving: false }, shuffle: true, volume: 100, context: "demo".into(), saved: true, ..Default::default() },
         next: Some(Track { name: "Тёплый свет".into(), artists: vec![named("Тихий час")], cover: cut(579, 954, 52, 52), ..Default::default() }),
-        lyrics: Lyrics::Timed(words.iter().cycle().take(12).enumerate().map(|(i, l)| Line { from: 200_000 + i as u32, to: 200_001 + i as u32, words: vec![(200_000 + i as u32, l.to_string())] }).collect()), side_scroll: 38.0, beat: true, me: Card { name: "Аня".into(), ..Default::default() }, signed_in: true, busy: true, mouse: (-1.0, -1.0), ..Default::default()
+        lyrics: Lyrics::Timed(words.iter().cycle().take(12).enumerate().map(|(i, l)| Line { from: 200_000 + i as u32, to: 200_001 + i as u32, words: vec![(200_000 + i as u32, l.to_string())] }).collect()), side_scroll: 38.0, stars_beat: true, me: Card { name: "Аня".into(), ..Default::default() }, signed_in: true, busy: true, mouse: (-1.0, -1.0), ..Default::default()
     }
 }
 
@@ -458,6 +515,19 @@ mod tests {
         let presses = (0..3).scan(Sort::default(), |s, _| { *s = s.pressed(Order::Added); Some((*s, s.falls())) }).collect::<Vec<_>>();
         assert_eq!(presses, [(Sort { by: Order::Added, turned: false }, true), (Sort { by: Order::Added, turned: true }, false), (Sort::default(), false)]);
         for sort in [Sort { by: Order::Released, turned: true }, Order::By.into()] { assert_eq!(Sort::parse(&sort.key()), Some(sort)); }
+    }
+
+    #[test]
+    fn stamps_are_as_spotify_writes_them() { assert_eq!([0, 951_782_400_000, 1_798_043_905_000, 1_798_761_599_999].map(stamp), ["1970-01-01T00:00:00Z", "2000-02-29T00:00:00Z", "2026-12-23T16:38:25Z", "2026-12-31T23:59:59Z"]); }
+
+    #[test]
+    fn combos_in_words() { assert_eq!([(3, 0x20), (6, 0x4c), (0, 0x78), (1, 0x64)].map(combo_words), ["Ctrl+Alt+Пробел", "Ctrl+Shift+L", "F9", "Alt+Num 4"]); }
+
+    #[test]
+    fn weeks_are_rounded_as_in_spotify() {
+        let now = 1_798_047_956_000; // 2026-12-23 17:45:56, compared with the user's Spotify at that time
+        assert_eq!(["2026-12-14T22:17:12Z", "2026-12-11T16:12:15Z", "2026-12-11T09:46:20Z"].map(|d| ago(d, now, false)), ["1 неделю назад", "2 недели назад", "2 недели назад"]);
+        assert_eq!(["2026-12-17T05:00:00Z", "2026-12-17T05:50:00Z", "2026-11-24T00:00:00Z", "2026-12-22T17:00:00Z"].map(|d| ago(d, now, true)), ["1 нед.", "6 дн.", "4 нед.", "1 дн."]);
     }
 
     #[test]
@@ -543,11 +613,11 @@ mod tests {
     fn changes_are_seen_at_once() {
         let song = |n: &str, at: &str| Track { uri: n.into(), added_at: at.into(), ..Default::default() };
         let mut list = List { uri: "p".into(), snapshot: "s".into(), tracks: vec![song("a", "2026-01-01"), song("b", "2026-02-01")], total: 2, ..Default::default() };
-        Change::Added(vec![song("c", "")]).make(&mut list);
-        assert_eq!((list.total, list.snapshot.as_str(), view(&list, Order::Added, "")), (3, "", vec![2, 1, 0]));
-        Change::Removed("a".into()).make(&mut list);
+        Change::Added(vec![song("c", "")]).make(&mut list, 1_798_043_905_000, "me");
+        assert_eq!((list.total, view(&list, Order::Added, ""), list.tracks[2].added_by.as_str()), (3, vec![2, 1, 0], "me"));
+        Change::Removed("a".into()).make(&mut list, 0, "me");
         assert_eq!(list.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["b", "c"]);
-        Change::Edited("new".into(), String::new()).make(&mut list);
+        Change::Edited("new".into(), String::new()).make(&mut list, 0, "me");
         assert_eq!((list.name.as_str(), list.total), ("new", 2));
     }
 

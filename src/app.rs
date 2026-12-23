@@ -36,7 +36,6 @@ use windows::core::Result;
 mod edit;
 mod line;
 mod soft;
-pub use soft::KEYS;
 
 pub const SKY: usize = 1; // timers
 pub const TICK: usize = 2;
@@ -60,7 +59,7 @@ type Reply<T> = std::result::Result<T, ApiError>;
 
 pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
-    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, wish: Arc<AtomicUsize>, agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
+    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
@@ -79,7 +78,7 @@ enum Grab { End(bool), New(u32), Click(u32), Look }
 
 /// What is on the turning cover, how large it is, and in which view.
 #[derive(Clone, Default, PartialEq)]
-struct Disc { faces: [Option<Face>; 3], side: u32, view: (bool, bool) }
+struct Disc { faces: [Option<Face>; 3], side: u32, view: (bool, bool), around: Around }
 
 /// What the picture before showed: where it differs from the next one, the change is played.
 #[derive(Clone, PartialEq)]
@@ -98,7 +97,7 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
@@ -115,7 +114,7 @@ impl App {
         self.state.cached = self.store.played();
         self.state.people = self.settings.people.clone();
         self.state.columns = self.settings.columns;
-        self.state.beat = self.settings.beat;
+        (self.state.around, self.state.stars_beat) = (self.settings.around, self.settings.stars_beat);
         self.past = self.store.read("lists", "past").unwrap_or_default();
         self.state.lyrics_folded = self.settings.folded;
         self.state.now.volume = self.settings.volume;
@@ -315,7 +314,7 @@ impl App {
     /// Which parts of the window show something else than in the picture before, and how they change.
     fn shifts(&mut self) -> Vec<(usize, Shift)> {
         let s = &self.state;
-        let filled = match &s.page { Page::List(uri) => format!("{} {:?} {:?}", s.lists.contains_key(uri), s.order, s.columns), Page::Home => format!("{} {}", s.cards.is_empty(), s.recent.is_empty()), Page::Search => s.found.words.clone(), Page::Artist(uri) => s.artists.contains_key(uri).to_string() };
+        let filled = match &s.page { Page::List(uri) => format!("{} {:?} {:?}", s.lists.contains_key(uri), s.order, s.columns), Page::Home => format!("{} {}", s.cards.is_empty(), s.recent.is_empty()), Page::Search => s.found.words.clone(), Page::Artist(uri) => s.artists.contains_key(uri).to_string(), Page::Setup => format!("{:?}", s.setup.tab) };
         let words = match s.lyrics { _ if s.takes() => 9, Lyrics::None => 0, Lyrics::Loading => 1, Lyrics::Missing => 2, _ => 3 };
         let new = Seen { cinema: s.cinema, mini: (s.mini, s.strip), theme: self.theme.clone(), page: s.page.clone(), filled, first: (s.no_key, s.signed_in, s.unpaired), song: s.now.track.as_ref().map_or(String::new(), |t| t.uri.clone()), next: s.next.as_ref().map_or(String::new(), |t| t.uri.clone()),
             side: (s.side, s.lyrics_folded, words), buttons: (s.now.playing, s.now.shuffle, s.now.repeat, s.now.saved, s.now.volume == 0) };
@@ -498,7 +497,7 @@ impl App {
             if n == 1 { for (face, pixels) in found { self.assets.pictures.borrow_mut().insert((face.picture, size, size), (Picture::Pixels(pixels), u64::MAX / 2)); } return Ok(()); }
             faces[n] = None;
         }
-        let new = Disc { faces, side: seat.side, view: (cinema, self.state.mini) };
+        let new = Disc { faces, side: seat.side, view: (cinema, self.state.mini), around: self.state.around };
         let Layers { composition, wheel, .. } = &mut self.layers;
         if self.disc == new {
             if wheel.keep(composition, seat, playing)? { wheel.frame(Some(pixels(way, scale)))?; }
@@ -510,13 +509,13 @@ impl App {
             if wheel.has(face, seat.side) || skins.iter().any(|s: &(Face, _)| s.0 == *face) { continue; }
             let bytes = found.iter().find(|f| f.0 == *face).map(|f| f.1.as_slice()).filter(|b| !b.is_empty());
             let fade = (!cinema).then(|| (-0.4 * seat.radius, (edge - seat.gap) / stage::SMALL));
-            skins.push((face.clone(), window::disc(composition, &self.assets, scale, size, ring, bytes, light, self.theme.card.into(), fade, !self.state.beat)?));
+            skins.push((face.clone(), window::disc(composition, &self.assets, scale, size, ring, bytes, light, self.theme.card.into(), fade, self.state.around != Around::Ring)?));
         }
         let song = |d: &Disc| d.faces[1].as_ref().map(|f| f.song.clone());
-        let (same, first, view) = (song(&self.disc) == song(&new), song(&self.disc).is_none(), self.disc.side != new.side || self.disc.view != new.view);
+        let (same, first, view) = (song(&self.disc) == song(&new), song(&self.disc).is_none(), self.disc.side != new.side || self.disc.view != new.view || self.disc.around != new.around);
         let toward = if same || first || view { 0 } else { std::mem::replace(&mut self.toward, 1.0) as i32 };
         wheel.frame(if view { None } else { Some(pixels(way, scale)) })?;
-        let glow = window::glow(composition, seat.side, seat.radius, if self.state.beat { light.fade(0.0) } else { light })?;
+        let glow = window::glow(composition, seat.side, seat.radius, if self.state.around == Around::Ring { light.fade(0.0) } else { light })?;
         wheel.put(composition, &new.faces, &mut skins, &glow, seat, toward, playing)?;
         self.disc = new;
         Ok(())
@@ -526,7 +525,7 @@ impl App {
     fn ring(&mut self) -> Result<()> {
         let (s, scale) = (&self.state, self.scale());
         let ((x, y), radius) = player::seat(s);
-        let place = (s.beat && s.now.track.is_some()).then(|| pulse::Place { center: (x * scale, y * scale), radius: radius * scale, color: if s.cinema { crate::draw::WHITE } else { self.theme.button.into() } });
+        let place = (s.around != Around::None && s.now.track.is_some()).then(|| pulse::Place { center: (x * scale, y * scale), radius: radius * scale, color: pulse::color(s.around, s.cinema, &self.theme), around: s.around });
         self.layers.ring.put(&self.layers.composition, place)?;
         self.watch_beat();
         Ok(())
@@ -535,7 +534,7 @@ impl App {
     /// The music is only listened to while the ring moves and somebody can see it.
     fn watch_beat(&mut self) {
         let s = &self.state;
-        let plays = s.beat && s.now.playing && (self.active && self.start_uri.is_none() || self.file.is_some() || self.demo.is_some() && s.now.position.moving);
+        let plays = (s.around != Around::None || s.stars_beat && self.theme.stars) && s.now.playing && (self.active && self.start_uri.is_none() || self.file.is_some() || self.demo.is_some() && s.now.position.moving);
         if !plays && self.pulse.is_none() { return; }
         // whether another window lies over the cover is asked twice a second
         if self.looked.is_none_or(|l| l.0.elapsed().as_millis() > 500) { self.looked = Some((Instant::now(), self.in_sight())); }
@@ -563,7 +562,7 @@ impl App {
         let beat = pulse.take();
         let layers = &mut self.layers;
         let _ = layers.ring.show(beat);
-        let _ = layers.sky.beat(beat.bass);
+        let _ = layers.sky.beat(if self.state.stars_beat { beat.bass } else { 0.0 });
         let _ = layers.commit();
     }
 
@@ -677,11 +676,12 @@ impl App {
     }
 
     fn refresh(&mut self, uri: &str) {
-        if uri == OWN { return; }
+        let asked = self.edits.get(uri).map_or((0, 0), |e| (e.number, e.open));
+        if uri == OWN || asked.1 > 0 { return; } // what is told just now asks again by itself
         self.fetched.insert(uri.into(), Instant::now());
         let (uri, old, me) = (uri.to_string(), self.state.lists.get(uri).cloned(), self.state.me.uri.clone());
         let name = uri.clone();
-        self.ask(move |api| api.list(&uri, old.as_ref(), &me), move |answer| Event::List(name, answer));
+        self.ask(move |api| api.list(&uri, old.as_ref(), &me), move |answer| Event::List(name, asked.0, answer));
     }
 
     pub fn events(&mut self) {
@@ -689,7 +689,9 @@ impl App {
             self.dirty = true;
             // it did not work: the list is asked for as it is
             if let Event::Changed(uri, Err(_), _) = &event { if let Some(list) = self.state.lists.get_mut(uri) { list.snapshot.clear(); } self.changed.push(uri.clone()); unsafe { SetTimer(Some(self.window), LATER, 3000, None); } }
+            if let Event::Edited(uri, answer) = &event { self.edited(uri, answer.as_ref().ok()); }
             match event {
+                Event::Edited(_, Ok(_)) => {}
                 Event::Picture(key, pixels) => if let Some(entry) = self.assets.pictures.borrow_mut().get_mut(&key) { entry.0 = pixels.map_or(Picture::Missing, Picture::Pixels); },
                 Event::Parts(uri, parts, whole) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
                     if whole { self.store.keep("parts", &uri, &parts); self.parts_known = true; }
@@ -711,8 +713,9 @@ impl App {
                     self.offline = false; self.store.keep("lists", "me", &me); self.state.me = me; self.faces(); self.own_lists(); }
                 Event::Playlists(Ok(cards)) => { self.store.keep("lists", "cards", &cards); self.state.cards = cards; self.own_lists(); }
                 Event::Recent(Ok(tracks)) => self.state.recent = tracks,
-                Event::List(uri, Ok(_)) if self.pending.as_ref().is_some_and(|p| p.is_of(&uri)) => {} // Spotify does not know yet what was taken out
-                Event::List(uri, Ok(list)) => {
+                Event::List(uri, _, Ok(_)) if self.pending.as_ref().is_some_and(|p| p.is_of(&uri)) => {} // Spotify does not know yet what was taken out
+                Event::List(uri, asked, Ok(mut list)) => {
+                    if !self.is_new(asked, &mut list) { self.soon(&uri); continue; }
                     if self.state.page == Page::List(uri.clone()) && self.state.lists.get(&uri).is_some_and(|l| l.tracks.iter().map(|t| &t.uri).ne(list.tracks.iter().map(|t| &t.uri))) { self.choose_none(); }
                     if self.state.lists.get(&uri) != Some(&list) { self.store.keep("lists", &uri, &list); }
                     for person in list.people.iter().filter(|p| p.name.is_empty()) { self.settings.people.entry(person.uri.clone()).or_default(); }
@@ -722,7 +725,7 @@ impl App {
                     self.order_rows();
                     self.find_next();
                 }
-                Event::List(uri, Err(ApiError::Http(404 | 403, _))) if !self.state.lists.contains_key(&uri) => {
+                Event::List(uri, _, Err(ApiError::Http(404 | 403, _))) if !self.state.lists.contains_key(&uri) => {
                     let card = self.state.cards.iter().chain(&self.state.found.playlists).find(|c| c.uri == uri).cloned().unwrap_or_default();
                     self.state.lists.insert(uri.clone(), List { uri, name: card.name, kind: "Плейлист".into(), cover: card.cover, people: vec![Named { name: card.below, uri: String::new() }], ..Default::default() });
                     self.order_rows();
@@ -736,9 +739,9 @@ impl App {
                 Event::Saved(uri, Ok(on)) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; },
                 Event::Devices(Ok(devices)) => self.state.devices = devices,
                 Event::Changed(uri, Ok(()), change) => {
-                    if !change.words().is_empty() { self.say(change.words()); }
+                    self.say(change.words());
                     let Some(list) = self.state.lists.get_mut(&uri) else { continue };
-                    change.make(list);
+                    change.make(list, sky::now_ms() as u64, &self.state.me.uri);
                     self.changed.push(uri);
                     unsafe { SetTimer(Some(self.window), LATER, 3000, None); }
                     self.order_rows();
@@ -747,9 +750,9 @@ impl App {
                 Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
                 Event::Taken(taken, list) => self.taken(taken, list),
                 Event::Cover(uri, bytes) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(bytes); },
-                Event::Themes => self.read_theme(),
+                Event::Themes => { self.read_theme(); if self.state.page == Page::Setup { self.fill_setup(); } }
                 Event::Update => self.state.update = true,
-                Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::List(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
+                Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::List(_, _, Err(e)) | Event::Edited(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
                     if e == ApiError::SignIn && self.state.signed_in { self.state.signed_in = false; }
                     if e == ApiError::Offline {
                         unsafe { SetTimer(Some(self.window), RETRY, 20_000, None); }
@@ -899,6 +902,7 @@ impl App {
     fn heard(&mut self, heard: Heard) {
         // it fades out, but it is a pause already
         if self.fade.as_ref().is_some_and(|f| f.goes()) && matches!(heard, Heard::Playing(_) | Heard::Position(_) | Heard::Playback(_)) { return; }
+        match &heard { Heard::Playing(playing) => self.silent(*playing), Heard::Playback(p) => self.silent(p.playing && p.active), Heard::Stopped => self.fade = None, _ => {} }
         // a file from the disk plays, Soloist should be silent
         if self.file.is_some() {
             match &heard {
@@ -980,7 +984,7 @@ impl App {
 
     /// The volume is the one that was set here, whatever Spotify remembers.
     fn set_active(&mut self, active: bool) {
-        if active && !self.active { self.send(Command::Volume(self.settings.volume)); self.loud = Instant::now(); }
+        if active && !self.active { self.fade = None; self.send(Command::Volume(self.settings.volume)); self.loud = Instant::now(); }
         self.active = active;
     }
 
@@ -1271,6 +1275,8 @@ impl App {
         if page != Page::Search { self.state.add_to = None; }
         self.state.inputs.remove(&Field::Find);
         self.state.focus = None;
+        if self.state.setup.waits.is_some() { self.rebind(None); }
+        if page == Page::Setup { self.fill_setup(); }
         (self.state.doubles, self.anchor) = (false, None);
         self.state.chosen.clear();
         (self.state.scroll, self.scroll_to) = (0.0, 0.0);
@@ -1406,13 +1412,18 @@ impl App {
 
     /// The left button in the window: takes an end of the cut, or begins another one.
     fn take(&mut self) {
-        let area = ui::cut::wave(&self.state);
-        let ms = self.under_mouse(0.0);
+        let (ms, near) = (self.under_mouse(0.0), self.near_end());
         let Some(cutter) = &mut self.state.cutter else { return };
-        let away = { let c = cutter.clone(); let x = self.state.mouse.0; move |end: u32| (area.x + area.w * c.part(end as f32) - x).abs() };
-        let end = away(cutter.to) < away(cutter.from);
-        if away(cutter.to).min(away(cutter.from)) <= 9.0 { cutter.end = end; self.grab = Some(Grab::End(end)); } else { self.grab = Some(Grab::Click(ms)); }
+        if let Some(end) = near { cutter.end = end; self.grab = Some(Grab::End(end)); } else { self.grab = Some(Grab::Click(ms)); }
         self.dirty = true;
+    }
+
+    /// Which end of the cut is under the mouse, so that it can be pulled: false is the beginning.
+    pub fn near_end(&self) -> Option<bool> {
+        let (area, x, cutter) = (ui::cut::wave(&self.state), self.state.mouse.0, self.state.cutter.as_ref()?);
+        let away = |end: u32| (area.x + area.w * cutter.part(end as f32) - x).abs();
+        let end = away(cutter.to) < away(cutter.from);
+        (away(if end { cutter.to } else { cutter.from }) <= 9.0).then_some(end)
     }
 
     fn pull(&mut self) {
@@ -1466,6 +1477,10 @@ impl App {
         let part = |area: Rect, across: bool| if across { ((self.state.mouse.0 - area.x) / area.w).clamp(0.0, 1.0) } else { ((self.state.mouse.1 - area.y) / area.h).clamp(0.0, 1.0) };
         match bar {
             Bar::Progress => { let ms = self.under_mouse(3.0); self.state.now.position = Position { ms, at: 0, moving: false }; }
+            Bar::Fade => if let Some(area) = self.state.hits.iter().find(|h| h.1 == Action::Slide(bar)).map(|h| h.0.grow(-6.0)) {
+                self.settings.fade = (part(area, true) * FADE as f32 / 100.0).round() as u16 * 100;
+                self.state.setup.fade = self.settings.fade;
+            },
             Bar::Volume => { let v = (part(player::volume(&self.state), true) * 100.0).round() as u8; self.volume(v); }
             Bar::Side => { self.touched = Some(Instant::now()); let to = part(ui::side::track(ui::side::lyrics_area(&self.state)), false) * self.side_end(); if self.reading() { return self.read(to, true); } self.side_to = to; self.state.side_scroll = to; }
         }
@@ -1474,6 +1489,7 @@ impl App {
 
     pub fn press(&mut self) {
         self.pressed = self.under();
+        if self.state.setup.waits.is_some() && !matches!(self.pressed, Some(Action::Rebind(_))) { self.rebind(None); }
         let row = ui::under(&self.state).into_iter().find(|a| matches!(a, Action::Row(_) | Action::QueueRow(_)));
         let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
         if let Some(Action::Row(n)) = row && (down(VK_CONTROL) || down(VK_SHIFT)) { self.pressed = None; return self.choose_row(n, down(VK_CONTROL), down(VK_SHIFT)); }
@@ -1514,7 +1530,7 @@ impl App {
     pub fn release(&mut self) {
         if std::mem::take(&mut self.selecting) || self.let_go() { return; }
         if let Some(grab) = self.grab.take() { if let Grab::Click(ms) = grab { self.click_wave(ms); } return; }
-        if let Some(bar) = self.drag.take() { if bar == Bar::Progress { let ms = self.state.now.position.ms; self.seek(ms); } return; }
+        if let Some(bar) = self.drag.take() { match bar { Bar::Progress => { let ms = self.state.now.position.ms; self.seek(ms); } Bar::Fade => self.keep_settings(), _ => {} } return; }
         if let Some(action) = self.pressed.take() && action != Action::Columns && self.under().as_ref() == Some(&action) {
             if let Action::Row(n) = action { self.choose_row(n, false, false) } else { self.act(action) }
         }
@@ -1615,13 +1631,14 @@ impl App {
             Action::Doubles => self.find_doubles(),
             Action::Found(n) => self.quick_take(n),
             Action::Drop(_) => {}
-            Action::Keys => {
-                let words: Vec<String> = KEYS.iter().map(|k| format!("Ctrl+Alt+{}: {}", k.1, k.2)).collect();
-                let mut items = vec![("Работают и поверх игр", "", false, Action::Nothing)];
-                items.extend(words.iter().map(|w| (w.as_str(), "", false, Action::Nothing)));
-                self.open_menu(items);
-            }
-            Action::Beat => { self.state.beat ^= true; self.settings.beat = self.state.beat; self.keep_settings(); }
+            Action::Around(around) => { (self.state.around, self.settings.around) = (around, around); self.keep_settings(); }
+            Action::StarsBeat => { self.state.stars_beat ^= true; self.settings.stars_beat = self.state.stars_beat; self.keep_settings(); if !self.state.stars_beat { let _ = self.layers.sky.beat(0.0); } }
+            Action::Rebind(n) => { let waits = self.state.setup.waits == Some(n); self.rebind(if waits { None } else { Some(n) }) }
+            Action::KeysBack => { self.settings.keys = COMBOS; self.take_keys(false); self.fill_setup(); self.keep_settings(); }
+            Action::ThemesFolder => system::open(&self.folder.join("themes").to_string_lossy()),
+            Action::Behind => if self.state.cutter.is_some() { self.act(Action::CloseCut) } else { self.act(Action::CloseDialog) },
+            Action::Settings => if self.state.page == Page::Setup { self.history(true) } else { self.go(Page::Setup) },
+            Action::Tab(tab) => { self.state.setup.tab = tab; if self.state.setup.waits.is_some() { self.rebind(None); } (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
             Action::Remove => {
                 let Some((track, list)) = self.state.now.track.clone().zip(self.playing_list().map(|l| l.0.clone())) else { return self.say("Трек играет не из твоего плейлиста") };
                 if !list.mine || !list.uri.contains(":playlist:") { return self.say("Убрать трек можно только из своего плейлиста"); }
@@ -1761,22 +1778,11 @@ impl App {
                 self.say(&format!("Переключаю на «{name}»"));
             }
 
-            Action::Themes => {
-                let mut names: Vec<String> = std::fs::read_dir(self.folder.join("themes")).into_iter().flatten().flatten().filter_map(|f| f.file_name().to_str()?.strip_suffix(".ini").map(str::to_string)).collect();
-                names.sort();
-                let now = self.settings.theme.clone();
-                self.open_menu(names.iter().map(|n| (n.as_str(), "", *n == now, Action::SetTheme(n.clone()))).collect());
-            }
-            Action::SetTheme(name) => { self.settings.theme = name; self.read_theme(); self.keep_settings(); }
-            Action::WindowMenu => {
-                let (q, tier) = (self.settings.quality, match self.state.tier.as_str() { "low" => "низкое", "normal" => "обычное", "high" => "высокое", "very_high" => "очень высокое", "lossless" => "без потерь", _ => "" });
-                let playing = if tier.is_empty() { "Качество звука".to_string() } else { format!("Качество сейчас: {tier}") };
-                self.open_menu(vec![(&playing, "lines16", false, Action::Nothing), ("Очень высокое, 320 кбит/с", "", q == 4, Action::SetQuality(4)), ("Высокое, 160 кбит/с", "", q == 3, Action::SetQuality(3)), ("Обычное, 96 кбит/с", "", q == 2, Action::SetQuality(2)),
-                    ("Кольцо и звёзды в такт музыке", "", self.state.beat, Action::Beat), ("Горячие клавиши", "", false, Action::Keys),
-                    ("Запускать вместе с Windows", "computer16", system::autostart(None), Action::Autostart), ("Папка кэша", "folder16", false, Action::CacheFolder), ("Выйти из программы", "cross16", false, Action::Quit)]);
-            }
+            Action::SetTheme(name) => { self.settings.theme = name; self.read_theme(); self.fill_setup(); self.keep_settings(); }
+            Action::WindowMenu => self.open_menu(vec![("Настройки", "gear16", false, Action::Settings), ("Выйти из программы", "cross16", false, Action::Quit)]),
             Action::SetQuality(quality) => if quality != self.settings.quality {
                 self.settings.quality = quality;
+                self.fill_setup();
                 self.keep_settings();
                 if self.file.is_none() {
                     if self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
@@ -1786,7 +1792,7 @@ impl App {
                 if let Some(sound) = &self.sound { sound.quality(quality); }
                 self.say("Перезапускаю звук с новым качеством");
             },
-            Action::Autostart => { system::autostart(Some(!system::autostart(None))); }
+            Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
             Action::CacheFolder => system::open(&self.folder.join("soloist/cache").to_string_lossy()),
             Action::Account => { let name = if self.state.me.name.is_empty() { "Аккаунт" } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), ("Выйти из аккаунта", "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
             Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; }
@@ -1984,7 +1990,7 @@ impl App {
     pub fn end(&mut self) -> Option<Sound> {
         self.sound.as_ref()?;
         self.keep_last();
-        if let Some(removal) = self.pending.take() { let _ = removal.tell(&self.api); }
+        self.all_told();
         self.file = None;
         unsafe {
             let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };

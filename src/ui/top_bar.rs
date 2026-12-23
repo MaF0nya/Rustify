@@ -26,7 +26,7 @@ pub fn draw(ui: &Ui) {
         d.circle((x, middle), 24.0 + ui.on(&action), ui.t.card.into());
         ui.button(name, (x, middle), size, 48.0, ui.dim(), action);
     };
-    round(left - 31.95, "cart24", 24.0, Action::Themes);
+    round(left - 31.95, "gear24", 24.0, Action::Settings);
     round(left + 23.9, if ui.s.page == Page::Home { "homefull24" } else { "home24" }, 24.0, Action::Home);
     let field = rect(left + 55.7, middle - 24.0, right - left - 55.7, 48.0);
     d.fill(field, 24.0, ui.t.card.into());

@@ -1,6 +1,7 @@
 //! Songs that are chosen, carried to another place, taken out of a playlist and brought back, and the quick search.
 use super::*;
 use crate::order::{self, Move};
+use crate::web_api::revision;
 
 /// What Ctrl+Z brings back.
 pub enum Done { Taken(Removal), Moved(String, Vec<Move>), Cuts(String, Vec<Cut>) }
@@ -95,7 +96,7 @@ impl App {
         for file in &files { self.own.remove(uri, file); }
         let count = removal.gone.len() as u32;
         if removal.gone.iter().any(|g| !own::is_own(&g.1.uri)) {
-            list.snapshot.clear();
+            self.touched_list(uri);
             self.pending = Some(removal.clone());
             unsafe { SetTimer(Some(self.window), TAKEN, GRACE, None); }
         }
@@ -109,8 +110,8 @@ impl App {
     pub fn tell_removal(&mut self) {
         unsafe { let _ = KillTimer(Some(self.window), TAKEN); }
         let Some(removal) = self.pending.take() else { return };
-        let name = removal.list.clone();
-        self.ask(move |api| removal.tell(api), move |done| Event::Changed(name, done, Change::Told));
+        let (uri, steps) = (removal.list.clone(), removal.twice.is_empty().then(|| removal.uris().len().div_ceil(100) as u32));
+        self.tell(&uri, steps, move |api| removal.tell(api));
     }
 
     // ---------- bringing back ----------
@@ -141,12 +142,12 @@ impl App {
                     match back.last_mut() { Some((from, uris)) if *from + uris.len() == at && uris.len() < 100 => uris.push(track.uri.clone()), _ => back.push((at, vec![track.uri.clone()])) }
                 }
                 list.total = list.tracks.len() as u32;
-                list.snapshot.clear();
                 if let Some(now) = &self.state.now.track && self.state.now.context == context_of(&removal.list, &self.state.me.uri) && removal.gone.iter().any(|g| g.1.uri == now.uri) { self.state.left_at = now.uri.clone(); }
                 if !waits && !back.is_empty() {
-                    let (uri, name) = (removal.list.clone(), removal.list.clone());
-                    self.ask(move |api| back.iter().try_for_each(|(at, uris)| api.add(&uri, uris, Some(*at))), move |done| Event::Changed(name, done, Change::Told));
-                } else if waits { self.changed.push(removal.list.clone()); unsafe { SetTimer(Some(self.window), LATER, 3000, None); } }
+                    // the songs get another date there, so the list is asked for again
+                    let uri = removal.list.clone();
+                    self.tell(&removal.list, None, move |api| back.iter().try_fold(String::new(), |_, (at, uris)| api.add(&uri, uris, Some(*at))));
+                } else { self.touched_list(&removal.list); }
                 self.own_files();
                 self.choose_none();
                 self.say(if lost { "Вернул, кроме файлов: их в плейлист может добавить только сам Spotify" } else if waits { "Вернул на место" } else { "Вернул на место, но дата добавления теперь сегодняшняя" });
@@ -174,11 +175,10 @@ impl App {
         let Some(list) = self.state.lists.get_mut(uri) else { return };
         if steps.iter().any(|s| s.from + s.len > list.tracks.len() || s.to > list.tracks.len()) { return; } // it was changed somewhere else meanwhile
         for step in &steps { step.make(&mut list.tracks); }
-        list.snapshot.clear();
         self.order_rows();
         self.find_next();
-        let (uri, name) = (uri.to_string(), uri.to_string());
-        self.ask(move |api| steps.iter().try_for_each(|s| api.reorder(&uri, s.from, s.len, s.to)), move |done| Event::Changed(name, done, Change::Told));
+        let name = uri.to_string();
+        self.tell(uri, Some(steps.len() as u32), move |api| steps.iter().try_fold(String::new(), |_, s| api.reorder(&name, s.from, s.len, s.to)));
     }
 
     pub(super) fn add_to(&mut self, uri: &str, songs: Vec<String>) {
@@ -192,8 +192,10 @@ impl App {
         let (new, foreign): (Vec<Track>, Vec<Track>) = new.into_iter().partition(|t| !t.uri.starts_with("spotify:local:"));
         if !foreign.is_empty() { self.say("Файлы самого Spotify в другой плейлист может добавить только он сам"); }
         if new.is_empty() { return; }
-        let (list, name, uris) = (uri.to_string(), uri.to_string(), new.iter().map(|t| t.uri.clone()).collect::<Vec<_>>());
-        self.ask(move |api| uris.chunks(100).try_for_each(|part| api.add(&list, part, None)), move |done| Event::Changed(name, done, Change::Added(new)));
+        let (name, uris) = (uri.to_string(), new.iter().map(|t| t.uri.clone()).collect::<Vec<_>>());
+        if let Some(list) = self.state.lists.get_mut(uri) { Change::Added(new).make(list, sky::now_ms() as u64, &self.state.me.uri); self.order_rows(); self.find_next(); }
+        self.say("Добавлено");
+        self.tell(uri, Some(uris.len().div_ceil(100) as u32), move |api| uris.chunks(100).try_fold(String::new(), |_, part| api.add(&name, part, None)));
     }
 
     // ---------- carrying ----------
@@ -328,19 +330,81 @@ impl App {
 
 impl Removal {
     pub fn is_of(&self, list: &str) -> bool { self.list == list }
-    /// Tells Spotify; a copy that stays is put back to its place.
-    pub fn tell(&self, api: &WebApi) -> Reply<()> {
+    /// The songs that Spotify has to take out, each of them once.
+    fn uris(&self) -> Vec<String> {
         let mut uris: Vec<String> = self.gone.iter().map(|g| g.1.uri.clone()).filter(|u| !own::is_own(u)).collect();
         uris.sort();
         uris.dedup();
-        for part in uris.chunks(100) { api.remove(&self.list, part)?; }
+        uris
+    }
+    /// Tells Spotify; a copy that stays is put back to its place.
+    pub fn tell(&self, api: &WebApi) -> Reply<String> {
+        let mut now = String::new();
+        for part in self.uris().chunks(100) { now = api.remove(&self.list, part)?; }
         for (at, uri) in &self.twice {
             // the copy that stays must not get lost because the net was away for a moment
-            let mut put = Ok(());
+            let mut put = Ok(String::new());
             for wait in [0, 1, 4, 15] { std::thread::sleep(std::time::Duration::from_secs(wait)); put = api.add(&self.list, std::slice::from_ref(uri), Some(*at)); if put.is_ok() { break; } }
-            put?;
+            now = put?;
         }
-        Ok(())
+        Ok(now)
+    }
+}
+
+/// What is known of a playlist that was changed here: how often, how many of these changes Spotify has not confirmed yet, the number its snapshot should have then, and its newest snapshot.
+#[derive(Default)]
+pub struct Edits { pub number: u32, pub open: u32, expect: Option<u32>, latest: String }
+
+impl App {
+    /// A playlist looks different here now: an answer that was asked for before does not count any more.
+    fn touched_list(&mut self, uri: &str) { self.edits.entry(uri.into()).or_default().number += 1; }
+
+    /// Tells Spotify of a change that was made here already, one after the other. `steps`: by how much the number of the snapshot grows; without it the list is asked for again.
+    fn tell(&mut self, uri: &str, steps: Option<u32>, run: impl FnOnce(&WebApi) -> Reply<String> + Send + 'static) {
+        if self.demo.is_some() { return; }
+        let from = self.state.lists.get(uri).and_then(|l| revision(&l.snapshot));
+        let edits = self.edits.entry(uri.into()).or_default();
+        if edits.open == 0 { edits.expect = from; }
+        edits.expect = edits.expect.zip(steps).map(|(from, steps)| from + steps);
+        edits.number += 1;
+        edits.open += 1;
+        self.asked += 1;
+        self.state.busy = true;
+        let (api, post, uri) = (self.api.clone(), self.post.clone(), uri.to_string());
+        self.writer.run(move || { let answer = run(&api); post.send(Event::Edited(uri, answer)); post.send(Event::Idle); });
+        self.set_timer();
+    }
+
+    /// Spotify has confirmed a change, or refused it. When nothing else has happened to the list there, it is the same as here.
+    pub(super) fn edited(&mut self, uri: &str, snapshot: Option<&String>) {
+        let Some(edits) = self.edits.get_mut(uri) else { return };
+        edits.open -= 1;
+        match snapshot { Some(new) => edits.latest = new.clone(), None => edits.expect = None }
+        if edits.open > 0 { return; }
+        let same = snapshot.filter(|s| edits.expect.take().is_some_and(|n| revision(s) == Some(n)));
+        let Some(list) = self.state.lists.get_mut(uri) else { return };
+        list.snapshot = same.cloned().unwrap_or_default();
+        if same.is_some() && !self.pending.as_ref().is_some_and(|p| p.is_of(uri)) { self.store.keep("lists", uri, list); }
+        if same.is_none() { self.soon(uri); }
+    }
+
+    /// Asks for a list again in a moment.
+    pub(super) fn soon(&mut self, uri: &str) { self.changed.push(uri.into()); unsafe { SetTimer(Some(self.window), LATER, 3000, None); } }
+
+    /// Whether the answer of Spotify is the list as it is now. Its snapshot can be older than its rows.
+    pub(super) fn is_new(&self, asked: u32, list: &mut List) -> bool {
+        let Some(edits) = self.edits.get(&list.uri) else { return true };
+        if edits.number != asked || edits.open > 0 { return false; }
+        if revision(&edits.latest) > revision(&list.snapshot) { list.snapshot = edits.latest.clone(); }
+        true
+    }
+
+    /// Waits until Spotify knows everything that was done here.
+    pub(super) fn all_told(&mut self) {
+        self.tell_removal();
+        let (done, wait) = std::sync::mpsc::channel();
+        self.writer.run(move || { let _ = done.send(()); });
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(8));
     }
 }
 

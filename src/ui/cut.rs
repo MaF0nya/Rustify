@@ -95,7 +95,7 @@ pub fn whole(state: &State) -> Rect { let wave = wave(state); rect(wave.x, wave.
 
 pub fn window(ui: &Ui, cutter: &cuts::Cutter) {
     let (d, s) = (ui.d, ui.s);
-    ui.hit(rect(0.0, 0.0, s.width, s.height), Action::CloseCut);
+    ui.hit(rect(0.0, 0.0, s.width, s.height), Action::Behind);
     let area = window_area(s);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);

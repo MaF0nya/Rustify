@@ -125,7 +125,7 @@ impl Layers {
             let (course, digits) = (Course::create(&composition)?, Digits::create(&composition)?);
             let (wheel, stage, verses, jumpers) = (Wheel::create(&composition)?, Stage::create(&composition, crate::ui::SHEETS)?, Verses::create(&composition)?, Jumpers::create(&composition)?);
             let (ghost, ring) = (composition.CreateVisual()?, Ring::create(&composition)?);
-            for layer in [&sky.root, &backdrop.root, &ring.root, &wheel.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &stage.over, &ghost] { root.AddVisual(layer, false, None)?; }
+            for layer in [&sky.root, &backdrop.root, &wheel.root, &ring.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &stage.over, &ghost] { root.AddVisual(layer, false, None)?; }
             target.SetRoot(&root)?;
             Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers, course, digits, needle: None, ghost, ring })
         }

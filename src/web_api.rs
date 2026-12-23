@@ -182,7 +182,10 @@ impl WebApi {
         }
         let about = self.get(&format!("/playlists/{id}?fields=name,description,public,collaborative,owner(id,display_name),images,followers.total,snapshot_id"))?;
         let snapshot = words(&about["snapshot_id"]);
-        let tracks = match old { Some(old) if old.snapshot == snapshot && !snapshot.is_empty() && dated(old) => old.tracks.clone(), _ => self.rows(&format!("/playlists/{id}/items"), 100)?.iter().map(row).collect() };
+        // Spotify names an old snapshot for minutes after a change, but its rows are always the new ones
+        let known = old.filter(|old| !snapshot.is_empty() && dated(old) && (old.snapshot == snapshot || revision(&old.snapshot).zip(revision(&snapshot)).is_some_and(|(mine, named)| mine >= named)));
+        let snapshot = known.map_or(snapshot, |old| old.snapshot.clone());
+        let tracks = match known { Some(old) => old.tracks.clone(), None => self.rows(&format!("/playlists/{id}/items"), 100)?.iter().map(row).collect() };
         let owner = Named { name: words(&about["owner"]["display_name"]), uri: words(&about["owner"]["id"]) };
         let mut people = vec![owner.clone()];
         for t in &tracks { if !t.added_by.is_empty() && !people.iter().any(|p| p.uri == t.added_by) { people.push(Named { name: String::new(), uri: t.added_by.clone() }); } }
@@ -226,15 +229,15 @@ impl WebApi {
 
     pub fn is_saved(&self, uri: &str) -> Answer<bool> { Ok(self.get(&format!("/me/library/contains?uris={}", encode(uri)))?[0] == true) }
     pub fn save(&self, uris: &[String], on: bool) -> Answer<()> { uris.chunks(40).try_for_each(|part| self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(&part.join(","))), None).map(|_| ())) }
-    /// Adds up to 100 tracks, to the end or before the track that is at `place`.
-    pub fn add(&self, playlist: &str, uris: &[String], place: Option<usize>) -> Answer<()> {
+    /// Adds up to 100 tracks, to the end or before the track that is at `place`. As the next two it answers with the playlist's new snapshot.
+    pub fn add(&self, playlist: &str, uris: &[String], place: Option<usize>) -> Answer<String> {
         let mut body = json!({ "uris": uris });
         if let Some(place) = place { body["position"] = place.into(); }
-        self.call("POST", &items(playlist), Some(body)).map(|_| ())
+        self.call("POST", &items(playlist), Some(body)).map(|a| words(&a["snapshot_id"]))
     }
     /// Takes out up to 100 tracks, every copy of them.
-    pub fn remove(&self, playlist: &str, uris: &[String]) -> Answer<()> { self.call("DELETE", &items(playlist), Some(json!({ "items": uris.iter().map(|u| json!({ "uri": u })).collect::<Vec<_>>() }))).map(|_| ()) }
-    pub fn reorder(&self, playlist: &str, from: usize, len: usize, to: usize) -> Answer<()> { self.call("PUT", &items(playlist), Some(json!({ "range_start": from, "range_length": len, "insert_before": to }))).map(|_| ()) }
+    pub fn remove(&self, playlist: &str, uris: &[String]) -> Answer<String> { self.call("DELETE", &items(playlist), Some(json!({ "items": uris.iter().map(|u| json!({ "uri": u })).collect::<Vec<_>>() }))).map(|a| words(&a["snapshot_id"])) }
+    pub fn reorder(&self, playlist: &str, from: usize, len: usize, to: usize) -> Answer<String> { self.call("PUT", &items(playlist), Some(json!({ "range_start": from, "range_length": len, "insert_before": to }))).map(|a| words(&a["snapshot_id"])) }
     pub fn edit(&self, playlist: &str, name: &str, description: &str) -> Answer<()> {
         let mut body = json!({ "name": name });
         if !description.is_empty() { body["description"] = description.into(); }
@@ -253,6 +256,13 @@ fn image(images: &Value, size: u64) -> String {
 }
 
 /// Whether a kept list knows when its songs came out: older versions of this program did not ask for it.
+/// The number at the beginning of a playlist's snapshot: it grows by one with every change.
+pub fn revision(snapshot: &str) -> Option<u32> {
+    let digit = |c: u8| Some(match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None } as u64);
+    let first = snapshot.as_bytes().get(..6).filter(|f| f.starts_with(b"AA"))?; // other kinds of snapshots do not begin with a number
+    first.iter().try_fold(0, |sum, c| Some(sum << 6 | digit(*c)?)).map(|bits| (bits >> 4) as u32)
+}
+
 fn dated(list: &List) -> bool { list.tracks.iter().any(|t| !t.released.is_empty()) || list.tracks.iter().all(|t| t.local || t.album.name.is_empty()) }
 
 fn track(t: &Value) -> Track {
@@ -330,6 +340,11 @@ mod tests {
             _ => json!({ "added_by": { "id": if i == 9 { "friend" } else { "me" } }, "item": { "uri": format!("t{i}"), "name": format!("n{i}"), "is_playable": i != 5, "duration_ms": 1000, "artists": [{ "name": "A", "uri": "a" }] } }),
         }).collect();
         ok(json!({ "total": 457, "items": rows }).to_string())
+    }
+
+    #[test]
+    fn snapshots_have_numbers() {
+        assert_eq!(["AAAAAfN5/92A8O2gcQfEP3qQRrqnFBlr", "AAAABpT8y7CcT46/bkBEsLN3lLwR5C7g", "AAABAAAA", "MTIsYWJj", "", "AA"].map(revision), [Some(1), Some(6), Some(256), None, None, None]);
     }
 
     #[test]

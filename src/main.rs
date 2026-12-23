@@ -114,9 +114,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 let _ = ScreenToClient(window, &mut at);
                 let shape = match with(|app| app.at(at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten() {
                     // the buttons of the window have an arrow everywhere in Windows, a row is played by a double click
-                    None | Some(Action::Nothing | Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Row(_) | Action::Columns | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
+                    None | Some(Action::Nothing | Action::CloseMenu | Action::Behind | Action::Row(_) | Action::Columns | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
                     Some(Action::Focus(_)) => IDC_IBEAM,
-                    Some(Action::Wave) => IDC_SIZEWE,
+                    Some(Action::Wave) if with(|app| { app.mouse(at.x as f32, at.y as f32); app.near_end() }).flatten().is_some() => IDC_SIZEWE,
                     Some(Action::Open(uri)) if uri.is_empty() => IDC_ARROW,
                     _ => IDC_HAND,
                 };
@@ -142,6 +142,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
             WM_MOUSEWHEEL => { let steps = (a.0 >> 16) as i16 as f32 / 120.0; with(|app| app.wheel(steps)); DONE }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let (control, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+                if with(|app| app.catch(a.0 as u32, control, shift, alt)) == Some(true) { return DONE; }
                 if alt && a.0 as u8 == b'S' { with(|app| app.mark_cut()); return DONE; }
                 if alt { if let Some(action) = match VIRTUAL_KEY(a.0 as u16) { VK_LEFT => Some(Action::Back), VK_RIGHT => Some(Action::Forward), _ => None } { with(|app| app.act(action)); return DONE; } return usual(); }
                 if with(|app| app.key(a.0 as u32, control, shift)) == Some(true) { DONE } else { usual() }
@@ -216,7 +217,7 @@ fn main() -> Result<()> {
         let app = App::new(window, folder, settings, store, demo)?;
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with(|app| { app.place()?; app.layers.trim(); Ok::<_, windows::core::Error>(()) }).unwrap()?;
-        if live { with(|app| app.take_keys()); }
+        if live { with(|app| app.take_keys(true)); }
         DragAcceptFiles(window, true);
         SetTimer(Some(window), app::SKY, sky_layer::RENEW, None);
         let _ = ShowWindow(window, if !live || has("--quiet") { SW_SHOWNOACTIVATE } else if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
