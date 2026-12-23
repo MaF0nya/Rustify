@@ -332,7 +332,7 @@ pub enum Action {
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
     RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
-    SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
+    SaveKey, ForgetKey, OpenSpotify, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
@@ -371,6 +371,7 @@ pub struct State {
     pub busy: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
     pub first: bool, pub no_key: bool, pub unpaired: bool, // the first start: what Soloist still needs
+    pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
     pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, // of the song that plays
     pub editing: Option<(String, String)>, // the file whose name and cover are being changed: its address and the cover

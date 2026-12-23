@@ -112,6 +112,13 @@ fn spotify() -> Option<PathBuf> {
     package(w!("SpotifyAB.SpotifyMusic_zpdnekdrzrea0")).filter(|p| p.join("Apps").is_dir())
 }
 
+/// What opens it. Links that begin with `spotify:` may belong to another program.
+pub fn spotify_app() -> Option<String> {
+    let usual = place("APPDATA", "Spotify").join("Spotify.exe");
+    if usual.is_file() { return Some(usual.display().to_string()); }
+    spotify().map(|_| "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into())
+}
+
 /// Where a program from the Microsoft Store lies.
 fn package(family: PCWSTR) -> Option<PathBuf> {
     unsafe {

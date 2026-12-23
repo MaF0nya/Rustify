@@ -159,6 +159,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::TICK => app.tick(),
                     app::MESSAGE => app.hush(),
                     app::JOIN => app.join(),
+                    app::SLOW => app.slow(),
                     app::RETRY => app.retry(),
                     app::LATER => app.later(),
                     app::CARET => app.blink(),

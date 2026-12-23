@@ -52,6 +52,7 @@ pub const LEAP: usize = 10;
 pub const FADED: usize = 11;
 pub const SOFT: usize = 12;
 pub const TAKEN: usize = 13;
+pub const SLOW: usize = 14;
 const ROLLED: f32 = 18.0; // units: the ring of light around the cover
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
 fn no_file() -> &'static str { tr!("Файла этого трека нет в папках «Музыка» и «Загрузки»", "This track's file is not in your Music or Downloads folder") }
@@ -737,7 +738,7 @@ impl App {
                     self.order_rows();
                     self.find_next();
                 }
-                Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
+                Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.wait_for_spotify(); self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
                 Event::Taken(taken, list) => self.taken(taken, list),
                 Event::Cover(uri, picture) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(picture); },
                 Event::Themes => { self.read_theme(); if self.state.page == Page::Setup { self.fill_setup(); } }
@@ -918,7 +919,8 @@ impl App {
             Heard::Ready => if let Some((uri, ms)) = self.resume.take() { self.start(self.state.now.context.clone(), Some(uri), ms); },
             Heard::Auth { signed_in, active } => {
                 self.set_active(active);
-                self.state.unpaired = !signed_in && self.state.first;
+                let before = std::mem::replace(&mut self.state.unpaired, !signed_in && self.state.first);
+                if self.state.unpaired && !before { self.wait_for_spotify(); }
                 // right after the start Soloist is not signed in for a second
                 unsafe { if signed_in { let _ = KillTimer(Some(self.window), JOIN); } else if !self.state.first { SetTimer(Some(self.window), JOIN, 10_000, None); } }
             }
@@ -979,9 +981,16 @@ impl App {
         self.active = active;
     }
 
+    /// The page that asks to choose Rustify in Spotify begins short; what may be wrong is told after a minute.
+    fn wait_for_spotify(&mut self) {
+        (self.state.spotify, self.state.slow, self.dirty) = (crate::setup::spotify_app().is_some(), false, true);
+        unsafe { SetTimer(Some(self.window), SLOW, 60_000, None); }
+    }
+    pub fn slow(&mut self) { (self.state.slow, self.dirty) = (true, true); unsafe { let _ = KillTimer(Some(self.window), SLOW); } }
+
     pub fn join(&mut self) {
         unsafe { let _ = KillTimer(Some(self.window), JOIN); }
-        if self.state.now.track.is_none() { self.state.unpaired = true; self.dirty = true; return; } // nothing has ever played here
+        if self.state.now.track.is_none() { self.state.unpaired = true; self.wait_for_spotify(); return; } // nothing has ever played here
         self.say(tr!("Открой Spotify на телефоне и выбери устройство Rustify, чтобы включить звук", "Open Spotify on your phone and choose the device Rustify to turn on the sound"));
     }
 
@@ -1805,6 +1814,7 @@ impl App {
             Action::CopyRedirect => { system::copy(crate::web_api::REDIRECT); self.say(tr!("Адрес скопирован", "Address copied")); }
             Action::Update => self.state.ask_update = true,
             Action::InstallUpdate => { self.state.ask_update = false; if crate::update::begin() { self.act(Action::Quit); } else { self.say(tr!("Обновление не запустилось, попробуй ещё раз", "The update didn't start, try again")); } }
+            Action::OpenSpotify => if let Some(app) = crate::setup::spotify_app() { system::open(&app); },
             Action::Dashboard => system::open("https://developer.spotify.com/dashboard"),
 
             Action::Minimize => unsafe { let _ = ShowWindow(self.window, SW_MINIMIZE); },

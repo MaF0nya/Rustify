@@ -222,8 +222,14 @@ pub fn key(ui: &Ui) {
 
 /// Soloist waits until it is chosen in Spotify.
 pub fn pair(ui: &Ui) {
-    let y = step(ui, 3, tr!("Выбери Rustify в Spotify", "Choose Rustify in Spotify"), tr!("Открой Spotify на телефоне или компьютере в той же сети, включи любой трек, нажми на значок устройств и выбери Rustify. Если Windows спросит о доступе к сети, разреши. Rustify нет в списке или он не включается: проверь ключ.", "Open Spotify on a phone or computer in the same network, play any track, press the devices icon and choose Rustify. If Windows asks about network access, allow it. If Rustify is not in the list or doesn't start, check the key."));
-    pill(ui, tr!("Ввести ключ заново", "Enter the key again"), columns(ui.s).right, y + 20.0, false, Action::ForgetKey);
+    let (d, c) = (ui.d, columns(ui.s));
+    let words = if ui.s.spotify { tr!("Это нужно один раз: так Spotify разрешает Rustify играть музыку. Открой Spotify, нажми внизу на значок устройств и выбери Rustify.", "You only do this once: this is how Spotify lets Rustify play music. Open Spotify, press the devices icon at the bottom and choose Rustify.") }
+        else { tr!("Это нужно один раз: так Spotify разрешает Rustify играть музыку. Открой Spotify на телефоне в той же сети, нажми на значок устройств и выбери Rustify.", "You only do this once: this is how Spotify lets Rustify play music. Open Spotify on a phone in the same network, press the devices icon and choose Rustify.") };
+    let mut y = step(ui, 3, tr!("Выбери Rustify в Spotify", "Choose Rustify in Spotify"), words) + 20.0;
+    if ui.s.spotify { pill(ui, tr!("Открыть Spotify", "Open Spotify"), c.right, y, true, Action::OpenSpotify); y += 64.0; }
+    if !ui.s.slow { return; }
+    y += d.paragraph(tr!("Rustify нет в списке? Spotify и Rustify должны быть в одной сети, а если Windows спросит о доступе к сети, разреши. Rustify есть, но не включается? Проверь ключ.", "Rustify is not in the list? Spotify and Rustify must be in the same network, and if Windows asks about network access, allow it. Rustify is there but doesn't start? Check the key."), BODY, 21.0, c.left, y, c.right - c.left, ui.dim());
+    pill(ui, tr!("Ввести ключ заново", "Enter the key again"), c.right, y + 12.0, false, Action::ForgetKey);
 }
 
 /// The first start, and after the user has signed out.
