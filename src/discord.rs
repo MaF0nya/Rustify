@@ -1,10 +1,12 @@
 //! Songs from the disk in the user's Discord status. What Spotify plays, Discord knows from Spotify itself; of files nobody tells it but this client.
 //! Discord listens at a pipe on the same computer. The connection exists only while a file plays, and Discord takes the song away when it ends.
 use crate::model::{Now, Track};
+use crate::web_api::WebApi;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{Error, Read, Result, Write};
 use std::os::windows::io::AsRawHandle;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 use windows::Win32::Foundation::HANDLE;
@@ -12,16 +14,17 @@ use windows::Win32::System::Pipes::PeekNamedPipe;
 
 /// The number of the application "Rustify" at Discord (no secret). Without it nothing is shown.
 const APPLICATION: &str = "";
+const PAGE: &str = "https://github.com/Midasikkk/Rustify";
 const PAUSE: Duration = Duration::from_secs(4); // Discord takes five changes in 20 seconds
 const AGAIN: Duration = Duration::from_secs(15); // so often it is looked whether Discord runs (again)
 
 #[derive(Clone, Debug, PartialEq)]
-struct Song { name: String, artist: String, start: u64, end: u64 } // seconds since 1970
+struct Song { name: String, artist: String, album: String, cover: String, start: u64, end: u64 } // seconds since 1970
 
 impl Song {
-    fn new(track: &Track, start_ms: u64) -> Song { Song { name: track.name.clone(), artist: track.artist_names(), start: start_ms / 1000, end: (start_ms + track.ms as u64) / 1000 } }
+    fn new(track: &Track, start_ms: u64) -> Song { Song { name: track.name.clone(), artist: track.artist_names(), album: track.album.name.clone(), cover: track.cover_large.clone(), start: start_ms / 1000, end: (start_ms + track.ms as u64) / 1000 } }
     /// The clock of a file runs a little unevenly: that is no other place in the song.
-    fn same(&self, other: &Song) -> bool { self.name == other.name && self.artist == other.artist && self.start.abs_diff(other.start) < 2 && self.end.abs_diff(other.end) < 2 }
+    fn same(&self, other: &Song) -> bool { self.name == other.name && self.artist == other.artist && self.cover == other.cover && self.start.abs_diff(other.start) < 2 && self.end.abs_diff(other.end) < 2 }
 }
 
 #[derive(Default)]
@@ -29,15 +32,15 @@ pub struct Discord { told: Option<Song>, line: Option<Sender<Option<Song>>> }
 
 impl Discord {
     /// Tells what plays, if it is a file (`file`) and not paused.
-    pub fn show(&mut self, now: &Now, file: bool) {
+    pub fn show(&mut self, now: &Now, file: bool, api: &Arc<WebApi>) {
         if APPLICATION.is_empty() { return; }
         let song = now.track.as_ref().filter(|_| file && now.playing && now.position.moving).map(|t| Song::new(t, now.position.at.saturating_sub(now.position.ms as u64)));
         let same = match (&song, &self.told) { (Some(a), Some(b)) => a.same(b), (a, b) => a.is_none() && b.is_none() };
         if same { return; }
         self.told = song.clone();
         let line = self.line.get_or_insert_with(|| {
-            let (line, songs) = channel();
-            let _ = std::thread::Builder::new().stack_size(256 << 10).spawn(move || serve(&songs));
+            let ((line, songs), api) = (channel(), api.clone());
+            let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || serve(&songs, &api));
             line
         });
         let _ = line.send(song);
@@ -45,8 +48,9 @@ impl Discord {
 }
 
 /// Passes the songs on until the client ends.
-fn serve(songs: &Receiver<Option<Song>>) {
+fn serve(songs: &Receiver<Option<Song>>, api: &WebApi) {
     let (mut song, mut shown, mut pipe): (Option<Song>, Option<Song>, Option<File>) = (None, None, None);
+    let mut twin: Option<(String, String, Option<Track>)> = None; // the same song at Spotify, if it is there
     loop {
         let news = if song.is_some() { songs.recv_timeout(AGAIN) } else { songs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match news { Ok(new) => song = new, Err(RecvTimeoutError::Timeout) => {} Err(RecvTimeoutError::Disconnected) => return }
@@ -56,7 +60,14 @@ fn serve(songs: &Receiver<Option<Song>>) {
         if pipe.is_none() { pipe = (0..10).find_map(|n| connect(n).ok()); }
         let Some(line) = &mut pipe else { continue };
         if song == shown { continue; }
-        match ask(line, 1, &message(song.as_ref())) { Ok(_) => { shown = song.clone(); std::thread::sleep(PAUSE); } Err(_) => (pipe, shown) = (None, None) }
+        while let Some(now) = song.as_ref().filter(|s| !twin.as_ref().is_some_and(|(name, artist, _)| (name, artist) == (&s.name, &s.artist))) {
+            let found = if now.artist.is_empty() { vec![] } else { api.search(&format!("{} {}", now.name, now.artist)).map(|f| f.tracks).unwrap_or_default() };
+            twin = Some((now.name.clone(), now.artist.clone(), found.into_iter().find(|t| is_same(now, t))));
+            while let Ok(new) = songs.try_recv() { song = new; } // it took a moment
+        }
+        if song.is_none() { (pipe, shown) = (None, None); continue; }
+        let twin = twin.as_ref().and_then(|(_, _, track)| track.as_ref());
+        match ask(line, 1, &message(song.as_ref(), twin)) { Ok(_) => { shown = song.clone(); std::thread::sleep(PAUSE); } Err(_) => (pipe, shown) = (None, None) }
     }
 }
 
@@ -68,14 +79,32 @@ fn connect(n: u32) -> Result<File> {
 
 fn alive(pipe: &File) -> bool { unsafe { PeekNamedPipe(HANDLE(pipe.as_raw_handle()), None, 0, None, None, None).is_ok() } }
 
-fn message(song: Option<&Song>) -> Value {
+/// Whether what Spotify has found is this song: the same name, and one of its artists.
+fn is_same(song: &Song, found: &Track) -> bool {
+    let artist = song.artist.to_lowercase();
+    found.name.to_lowercase() == song.name.to_lowercase() && found.artists.iter().any(|a| artist.split([',', '&', ';']).any(|part| part.trim() == a.name.to_lowercase()))
+}
+
+/// The same card as Spotify has: Discord takes covers only from the net, so the cover and the links are those of the song at Spotify.
+fn message(song: Option<&Song>, twin: Option<&Track>) -> Value {
     json!({ "cmd": "SET_ACTIVITY", "nonce": "1", "args": { "pid": std::process::id(), "activity": song.map(|s| {
-        // "listens to": the song's name also stands in the list of members
-        let mut activity = json!({ "type": 2, "status_display_type": 2, "details": fitting(&s.name), "timestamps": { "start": s.start, "end": s.end } });
+        let mut activity = json!({ "type": 2, "details": fitting(&s.name), "timestamps": { "start": s.start, "end": s.end }, "buttons": [{ "label": "Rustify на GitHub", "url": PAGE }] }); // "listens to"
         if !s.artist.is_empty() { activity["state"] = fitting(&s.artist).into(); }
+        let cover = if s.cover.starts_with("https://") { &s.cover } else { twin.map_or("", |t| t.cover_large.as_str()) };
+        let album = if s.album.is_empty() { twin.map_or("", |t| t.album.name.as_str()) } else { &s.album };
+        if !cover.is_empty() { activity["assets"]["large_image"] = cover.into(); }
+        if !cover.is_empty() && !album.is_empty() { activity["assets"]["large_text"] = fitting(album).into(); }
+        if let Some(t) = twin {
+            activity["details_url"] = link(&t.uri).into();
+            if let Some(artist) = t.artists.first() { activity["state_url"] = link(&artist.uri).into(); }
+            if !cover.is_empty() { activity["assets"]["large_url"] = link(&t.album.uri).into(); }
+        }
         activity
     }) } })
 }
+
+/// `spotify:track:1` as a page.
+fn link(uri: &str) -> String { format!("https://open.spotify.com/{}", uri.trim_start_matches("spotify:").replace(':', "/")) }
 
 /// Discord takes 2 to 128 letters.
 fn fitting(words: &str) -> String {
@@ -124,15 +153,42 @@ mod tests {
         assert!(ask(&mut line(&[(2, "closed")]), 0, &json!({})).is_err() && ask(&mut line(&[]), 0, &json!({})).is_err());
     }
 
+    fn named(name: &str, uri: &str) -> Named { Named { name: name.into(), uri: uri.into() } }
+
     #[test]
     fn a_song_is_told_as_discord_wants_it() {
-        let track = Track { name: "Я".into(), artists: vec![Named { name: "Кто".into(), ..Default::default() }], ms: 100_000, local: true, ..Default::default() };
+        let track = Track { name: "Я".into(), artists: vec![named("Кто", "")], cover_large: "rustify:local:1:cover".into(), ms: 100_000, local: true, ..Default::default() };
         let song = Song::new(&track, 1_800_000_000_500);
-        let got = message(Some(&song))["args"]["activity"].clone();
-        assert_eq!(got, json!({ "type": 2, "status_display_type": 2, "details": "Я\u{200b}", "state": "Кто", "timestamps": { "start": 1_800_000_000, "end": 1_800_000_100 } }));
-        assert!(message(None)["args"]["activity"].is_null() && fitting(&"ж".repeat(200)).chars().count() == 128);
-        assert!(message(Some(&Song { artist: String::new(), ..song.clone() }))["args"]["activity"].get("state").is_none());
+        let plain = message(Some(&song), None)["args"]["activity"].clone();
+        assert_eq!(plain, json!({ "type": 2, "details": "Я\u{200b}", "state": "Кто", "timestamps": { "start": 1_800_000_000, "end": 1_800_000_100 }, "buttons": [{ "label": "Rustify на GitHub", "url": "https://github.com/Midasikkk/Rustify" }] }));
+        assert!(message(None, None)["args"]["activity"].is_null() && fitting(&"ж".repeat(200)).chars().count() == 128);
+        assert!(message(Some(&Song { artist: String::new(), ..song.clone() }), None)["args"]["activity"].get("state").is_none());
         assert!(song.same(&Song { start: song.start + 1, end: song.end + 1, ..song.clone() }) && !song.same(&Song { start: song.start + 5, ..song.clone() }));
+    }
+
+    #[test]
+    fn the_cover_and_the_links_are_those_of_the_same_song() {
+        let twin = Track { uri: "spotify:track:1".into(), name: "Song".into(), artists: vec![named("Other", "spotify:artist:2"), named("Who", "spotify:artist:3")], album: named("Album", "spotify:album:4"), cover_large: "https://i.scdn.co/image/5".into(), ..Default::default() };
+        let song = Song { name: "song".into(), artist: "WHO, Somebody".into(), album: String::new(), cover: "rustify:local:1:cover".into(), start: 1, end: 2 };
+        assert!(is_same(&song, &twin) && !is_same(&Song { name: "song (remix)".into(), ..song.clone() }, &twin) && !is_same(&Song { artist: "Whoever".into(), ..song.clone() }, &twin));
+        let got = message(Some(&song), Some(&twin))["args"]["activity"].clone();
+        assert_eq!(got["assets"], json!({ "large_image": "https://i.scdn.co/image/5", "large_text": "Album", "large_url": "https://open.spotify.com/album/4" }));
+        assert_eq!((&got["details_url"], &got["state_url"]), (&json!("https://open.spotify.com/track/1"), &json!("https://open.spotify.com/artist/2")));
+        let own = message(Some(&Song { cover: "https://a.b/c.jpg".into(), album: "Mine".into(), ..song }), Some(&twin))["args"]["activity"]["assets"].clone();
+        assert_eq!((&own["large_image"], &own["large_text"]), (&json!("https://a.b/c.jpg"), &json!("Mine")));
+    }
+
+    /// With the real Spotify, read only: whether the songs named in `RUSTIFY_SONGS` ("name|artist;…") are found.
+    #[test]
+    #[ignore]
+    fn spotify_has_the_same_song() {
+        let api = crate::web_api::real::api();
+        for line in std::env::var("RUSTIFY_SONGS").unwrap_or("Never Gonna Give You Up|Rick Astley".into()).split(';') {
+            let (name, artist) = line.split_once('|').unwrap();
+            let song = Song { name: name.into(), artist: artist.into(), album: String::new(), cover: String::new(), start: 1, end: 2 };
+            let found = api.search(&format!("{name} {artist}")).unwrap().tracks;
+            println!("{}", message(Some(&song), found.iter().find(|t| is_same(&song, t)))["args"]["activity"]);
+        }
     }
 
     /// With the real Discord: shows a song for some seconds. `cargo test discord_shows -- --ignored --nocapture`
@@ -143,13 +199,13 @@ mod tests {
         let mut playing = Now { track: Some(Track { name: "Проверка Rustify".into(), artists: vec![Named { name: "Локальный трек".into(), ..Default::default() }], ms: 180_000, ..Default::default() }), playing: true, position: Position { ms: 30_000, at: now, moving: true }, ..Default::default() };
         let song = Song::new(playing.track.as_ref().unwrap(), now - 30_000);
         let mut pipe = (0..10).find_map(|n| connect(n).ok()).expect("Discord");
-        println!("{}", ask(&mut pipe, 1, &message(Some(&song))).unwrap()["data"]);
+        println!("{}", ask(&mut pipe, 1, &message(Some(&song), None)).unwrap()["data"]);
         drop(pipe);
-        let mut discord = Discord::default();
-        discord.show(&playing, true);
+        let (mut discord, api) = (Discord::default(), Arc::new(crate::web_api::real::api()));
+        discord.show(&playing, true, &api);
         std::thread::sleep(Duration::from_secs(20));
         playing.playing = false;
-        discord.show(&playing, true);
+        discord.show(&playing, true, &api);
         std::thread::sleep(Duration::from_secs(2));
     }
 }

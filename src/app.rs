@@ -161,7 +161,7 @@ impl App {
 
     /// Tells the media keys and the card in Windows what plays, and Discord if it is a file.
     pub fn tell_windows(&mut self) {
-        if self.demo.is_none() { self.discord.show(&self.state.now, self.file.is_some()); }
+        if self.demo.is_none() { self.discord.show(&self.state.now, self.file.is_some(), &self.api); }
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
         let has = now.track.as_ref().is_some_and(|t| self.disc.faces[1].as_ref().is_some_and(|f| f.picture == t.cover_large)); // it is on the disc, so it is on the disk
