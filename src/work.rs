@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WAKE: u32 = WM_APP + 1; // says that there are events
 pub const PLACE: u32 = WM_APP + 2; // the window has another size
+pub const BEAT: u32 = WM_APP + 3; // the music sounds different now
 
 type Reply<T> = Result<T, ApiError>;
 

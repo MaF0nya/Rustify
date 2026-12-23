@@ -225,11 +225,16 @@ impl WebApi {
     pub fn move_to(&self, device: &str) -> Answer<()> { self.call("PUT", "/me/player", Some(json!({ "device_ids": [device] }))).map(|_| ()) }
 
     pub fn is_saved(&self, uri: &str) -> Answer<bool> { Ok(self.get(&format!("/me/library/contains?uris={}", encode(uri)))?[0] == true) }
-    pub fn save(&self, uri: &str, on: bool) -> Answer<()> { self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(uri)), None).map(|_| ()) }
-    pub fn add(&self, playlist: &str, uri: &str) -> Answer<()> { self.call("POST", &format!("/playlists/{}/items", playlist.rsplit(':').next().unwrap()), Some(json!({ "uris": [uri] }))).map(|_| ()) }
-    pub fn remove(&self, playlist: &str, uri: &str, snapshot: &str) -> Answer<()> {
-        self.call("DELETE", &format!("/playlists/{}/items", playlist.rsplit(':').next().unwrap()), Some(if snapshot.is_empty() { json!({ "items": [{ "uri": uri }] }) } else { json!({ "items": [{ "uri": uri }], "snapshot_id": snapshot }) })).map(|_| ())
+    pub fn save(&self, uris: &[String], on: bool) -> Answer<()> { uris.chunks(40).try_for_each(|part| self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(&part.join(","))), None).map(|_| ())) }
+    /// Adds up to 100 tracks, to the end or before the track that is at `place`.
+    pub fn add(&self, playlist: &str, uris: &[String], place: Option<usize>) -> Answer<()> {
+        let mut body = json!({ "uris": uris });
+        if let Some(place) = place { body["position"] = place.into(); }
+        self.call("POST", &items(playlist), Some(body)).map(|_| ())
     }
+    /// Takes out up to 100 tracks, every copy of them.
+    pub fn remove(&self, playlist: &str, uris: &[String]) -> Answer<()> { self.call("DELETE", &items(playlist), Some(json!({ "items": uris.iter().map(|u| json!({ "uri": u })).collect::<Vec<_>>() }))).map(|_| ()) }
+    pub fn reorder(&self, playlist: &str, from: usize, len: usize, to: usize) -> Answer<()> { self.call("PUT", &items(playlist), Some(json!({ "range_start": from, "range_length": len, "insert_before": to }))).map(|_| ()) }
     pub fn edit(&self, playlist: &str, name: &str, description: &str) -> Answer<()> {
         let mut body = json!({ "name": name });
         if !description.is_empty() { body["description"] = description.into(); }
@@ -237,6 +242,7 @@ impl WebApi {
     }
 }
 
+fn items(playlist: &str) -> String { format!("/playlists/{}/items", playlist.rsplit(':').next().unwrap()) }
 fn words(value: &Value) -> String { value.as_str().unwrap_or("").to_string() }
 fn named(list: &Value) -> Vec<Named> { list.as_array().into_iter().flatten().map(|a| Named { name: words(&a["name"]), uri: words(&a["uri"]) }).filter(|a| !a.name.is_empty()).collect() }
 
@@ -387,23 +393,27 @@ mod tests {
 
 /// With the real account, only while the client is closed: cargo test -- --ignored --nocapture playlist_for_tests
 #[cfg(test)]
-mod real {
+pub mod real {
     use super::*;
     const FILE: &str = "data/test-playlist.txt";
-    fn api() -> WebApi { WebApi::new(&crate::store::Store { folder: "data".into() }.settings().client, &crate::system::read_secret("Rustify").unwrap(), |s| crate::system::keep_secret("Rustify", s)) }
+    pub fn api() -> WebApi { WebApi::new(&crate::store::Store { folder: "data".into() }.settings().client, &crate::system::read_secret("Rustify").unwrap(), |s| crate::system::keep_secret("Rustify", s)) }
 
     #[test]
     #[ignore]
     fn playlist_for_tests_made() {
-        let made = api().call("POST", "/me/playlists", Some(json!({ "name": "Rustify проверка", "public": false, "description": "Временный, удалится сам" }))).unwrap();
-        std::fs::write(FILE, made["uri"].as_str().unwrap()).unwrap();
+        std::fs::write(FILE, made(&api())).unwrap();
     }
+    pub fn made(api: &WebApi) -> String {
+        let made = api.call("POST", "/me/playlists", Some(json!({ "name": "Rustify проверка", "public": false, "description": "Временный, удалится сам" }))).unwrap();
+        made["uri"].as_str().unwrap().into()
+    }
+    pub fn gone(api: &WebApi, uri: &str) { api.call("DELETE", &format!("/me/library?uris={}", encode(uri)), None).unwrap(); }
 
     #[test]
     #[ignore]
     fn playlist_for_tests_gone() {
         let uri = std::fs::read_to_string(FILE).unwrap();
-        api().call("DELETE", &format!("/me/library?uris={}", encode(&uri)), None).unwrap();
+        gone(&api(), &uri);
         std::fs::remove_file(FILE).unwrap();
     }
 }

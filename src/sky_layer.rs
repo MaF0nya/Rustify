@@ -24,6 +24,7 @@ pub struct SkyLayer {
     stars: IDCompositionVisual2, // moves with the monitor, not with the window
     glows: Vec<IDCompositionVisual2>,
     flyers: Vec<IDCompositionVisual2>,
+    beats: Vec<IDCompositionVisual2>, // the stars and two groups of glows once more: they light up with the bass
     painted: Option<(i32, i32)>,
     monitor: RECT,
     colors: Option<(Rgb, Rgb, i32)>,
@@ -58,7 +59,9 @@ impl SkyLayer {
             let (mut glows, mut flyers) = (Vec::new(), Vec::new());
             for _ in TWINKLES { glows.push(visual()?); }
             for _ in PERIODS { flyers.push(visual()?); }
-            for part in glows.iter().chain(&flyers) { stars.AddVisual(part, false, None)?; }
+            let beats = vec![visual()?, visual()?, visual()?];
+            for part in &beats { crate::motion::opacity(part, 0.0)?; }
+            for part in glows.iter().chain(&beats).chain(&flyers) { stars.AddVisual(part, false, None)?; }
             let picture = new_surface(composition, HEAD + TAIL, HEAD + TAIL)?;
             let light: Vec<u8> = (0..(HEAD + TAIL).pow(2)).map(|i| {
                 let (x, y) = (i % (HEAD + TAIL) - HEAD, i / (HEAD + TAIL) - TAIL);
@@ -69,7 +72,7 @@ impl SkyLayer {
                 part.SetContent(&picture)?;
                 part.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             }
-            Ok(SkyLayer { root, gradient, stars, glows, flyers, painted: None, monitor: RECT::default(), colors: None })
+            Ok(SkyLayer { root, gradient, stars, glows, flyers, beats, painted: None, monitor: RECT::default(), colors: None })
         }
     }
 
@@ -87,6 +90,7 @@ impl SkyLayer {
                 let surface = new_surface(composition, width, height)?;
                 put_light(&surface, width, height, &still)?;
                 self.stars.SetContent(&surface)?;
+                self.beats[0].SetContent(&surface)?;
                 // the glows are blurred: a picture of half the size looks the same and takes a quarter of the memory
                 let (w, h) = ((width + 1) / 2, (height + 1) / 2);
                 let light = |x: i32, y: i32, group: i32| if x < width && y < height { glows[((y * width + x) * 4 + group) as usize] as u32 } else { 0 };
@@ -97,9 +101,11 @@ impl SkyLayer {
                     }).collect();
                     let surface = new_surface(composition, w, h)?;
                     put_light(&surface, w, h, &half)?;
-                    glow.SetContent(&surface)?;
-                    glow.SetTransform2(&windows_numerics::Matrix3x2::scale(2.0, 2.0))?;
-                    glow.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+                    for glow in [Some(glow), self.beats.get(1 + group / 2).filter(|_| group % 2 == 0)].into_iter().flatten() {
+                        glow.SetContent(&surface)?;
+                        glow.SetTransform2(&windows_numerics::Matrix3x2::scale(2.0, 2.0))?;
+                        glow.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+                    }
                 }
                 self.painted = Some((width, height));
             }
@@ -120,6 +126,9 @@ impl SkyLayer {
             Ok(())
         }
     }
+
+    /// Lets the stars light up with the bass, 0 to 1.
+    pub fn beat(&self, bass: f32) -> Result<()> { for part in &self.beats { crate::motion::opacity(part, 0.7 * bass)?; } Ok(()) }
 
     /// Tells Windows the flights and the twinkling of the next minute, by the clock.
     pub fn fly(&self, composition: &IDCompositionDesktopDevice) -> Result<()> {

@@ -11,6 +11,7 @@ const GAP: f32 = 12.0; // between two lines
 pub fn lyrics_area(state: &State) -> Rect { if state.cinema { return cinema::words(state); } let c = columns(state); rect(c.side, 486.01, 326.0, (state.height - 94.99 - 486.01).max(0.0)) }
 
 pub fn draw(ui: &Ui) {
+    if ui.s.takes() { return targets(ui); }
     match ui.s.side { crate::model::Side::Lyrics => {} side => return list(ui, side) }
     let (d, c) = (ui.d, columns(ui.s));
     d.text("Текст трека", HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
@@ -75,13 +76,43 @@ fn bar(ui: &Ui, area: Rect, thumb: bool) {
     ui.hit(rect(track.x - 3.0, track.y, 12.0, track.h), Action::Slide(Bar::Side));
 }
 
+/// While songs are carried: where they can be put.
+fn targets(ui: &Ui) {
+    let (d, c) = (ui.d, columns(ui.s));
+    d.text("Куда положить", HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
+    let area = rect(c.side - 8.0, 484.0, 340.0, (ui.s.height - 16.0 - 484.0).max(0.0));
+    let open = ui.s.list().map_or("", |l| l.uri.as_str());
+    let own = ui.s.cards.iter().filter(|p| p.mine == ui.s.me.uri && p.uri != open && p.uri != LIKED).map(|p| (p.name.as_str(), p.cover.as_str(), Spot::List(p.uri.clone())));
+    let mut places = vec![("В очередь", "addqueue16", Spot::Line)];
+    if open != LIKED { places.push(("Любимые треки", "heart16", Spot::List(LIKED.into()))); }
+    places.extend(own);
+    const HIGH: f32 = 48.0;
+    let rows = (area.h / HIGH).floor().max(1.0) as usize;
+    let across = if places.len() > rows { 2 } else { 1 };
+    let wide = area.w / across as f32;
+    let over = ui.s.carry.as_ref().and_then(|c| c.over.as_ref());
+    for (n, (name, picture, spot)) in places.into_iter().take(rows * across).enumerate() {
+        let line = rect(area.x + (n % across) as f32 * wide, area.y + (n / across) as f32 * HIGH, wide, HIGH).grow(-2.0);
+        let chosen = over == Some(&spot);
+        d.fill(line, 8.0, if chosen { ui.accent().fade(0.22) } else { ui.text().fade(0.06) });
+        if chosen { d.border(line, 8.0, 1.5, ui.accent()); }
+        let place = rect(line.x + 6.0, line.y + 6.0, 32.0, 32.0);
+        if n == 0 || picture == "heart16" { d.icon(picture, place.center(), 16.0, ui.text()); } else { ui.cover(picture, place, 4.0); }
+        d.text(name, BODY, rect(line.x + 48.0, line.y, line.w - 56.0, line.h), ui.text());
+        ui.hit(line.grow(2.0), Action::Drop(spot));
+    }
+}
+
+/// The part of the right column with the rows of the queue.
+pub fn queue_area(state: &State) -> Rect { rect(columns(state).side - 8.0, 486.01, 340.0, (state.height - 16.0 - 486.01).max(0.0)) }
+
 /// The queue or the devices in the place of the lyrics.
 fn list(ui: &Ui, side: crate::model::Side) {
     let (d, c) = (ui.d, columns(ui.s));
     let devices = side == crate::model::Side::Devices;
     d.text(if devices { "Где играет" } else { "Очередь" }, HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
     ui.button("cross16", (c.side + 315.41, 466.53), 16.0, 32.0, ui.dim(), Action::ShowLyrics);
-    let area = rect(c.side - 8.0, 486.01, 340.0, (ui.s.height - 16.0 - 486.01).max(0.0));
+    let area = queue_area(ui.s);
     let count = if devices { ui.s.devices.len() } else { ui.s.upcoming.len() };
     if count == 0 { d.text(if devices { "Ищу устройства…" } else { "Дальше пусто" }, BODY, rect(c.side, area.y, 300.0, 24.0), ui.dim()); }
     d.clipped(area, || {
@@ -107,6 +138,7 @@ fn list(ui: &Ui, side: crate::model::Side) {
             d.text(&below, SMALL, rect(line.x + 60.0, line.y + 29.0, line.w - 68.0, 18.0), ui.dim());
             ui.hit(line.cut(area), action);
         }
+        if let Some(Carry { over: Some(Spot::Queue(n)), .. }) = &ui.s.carry { d.bar(rect(area.x + 4.0, area.y + 3.0 - ui.s.side_scroll + *n as f32 * 56.0, area.w - 16.0, 2.0), ui.accent()); }
     });
     ui.side_height.set(count as f32 * 56.0 + 12.0);
     bar(ui, rect(c.side, area.y, 326.0, area.h), true);

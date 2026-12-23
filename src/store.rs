@@ -38,10 +38,10 @@ fn write(file: &Path, bytes: &[u8]) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub client: String, pub theme: String, pub quality: u8, pub volume: u8, pub place: Option<[i32; 4]>, pub maximized: bool, pub page: String, pub folded: bool,
-    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5],
+    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5], pub beat: bool, pub strip: Option<[i32; 2]>,
 }
 impl Default for Settings {
-    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true] } }
+    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true], beat: true, strip: None } }
 }
 
 impl Settings {
@@ -61,6 +61,8 @@ impl Settings {
                 (_, "maximized") => s.maximized = value == "yes",
                 (_, "page") => s.page = value.into(),
                 (_, "columns") => s.columns = Column::ALL.map(|c| value.split(' ').any(|v| v == c.order().key())),
+                (_, "beat") => s.beat = value != "off",
+                (_, "strip") => s.strip = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
                 (_, "lyrics") => s.folded = value == "folded",
                 _ => {}
             }
@@ -70,8 +72,8 @@ impl Settings {
 
     fn text(&self) -> String {
         let place = self.place.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" "));
-        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
-            Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "));
+        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\nbeat = {}\nstrip = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
+            Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "), if self.beat { "on" } else { "off" }, self.strip.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" ")));
         for (id, name) in &self.people { text += &format!("{id} = {name}\n"); }
         text += "\n[orders]\n";
         for (uri, order) in &self.orders { text += &format!("{uri} = {}\n", order.key()); }
@@ -90,6 +92,7 @@ mod tests {
         s.people.insert("id2".into(), String::new());
         s.orders.insert("spotify:playlist:p".into(), Sort { by: Order::Added, turned: true });
         s.columns = [true, false, true, true, false];
+        (s.beat, s.strip) = (false, Some([-5, 40]));
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse("\u{feff}volume = 900\nplace = 1 2\nrubbish"), Settings { volume: 50, ..Default::default() });
     }

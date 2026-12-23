@@ -5,6 +5,7 @@ use crate::backdrop::Backdrop;
 use crate::assets::Assets;
 use crate::course::{Course, Digits};
 use crate::draw::{Color, Draw, Rect};
+use crate::pulse::Ring;
 use crate::sky_layer::SkyLayer;
 use crate::stage::{Jumpers, Skin, Stage, TILT, Wheel};
 pub use crate::surface::{client_size, draw_on, new_surface};
@@ -60,6 +61,13 @@ pub fn clamp_place(saved: RECT, screens: &[RECT]) -> RECT {
     RECT { left, top, right: left + width, bottom: top + height }
 }
 
+/// Pulls a window that is moved to the edges of the screen when it comes near them.
+pub fn snap(place: RECT, screen: RECT, near: i32) -> RECT {
+    let pull = |from: i32, to: i32, first: i32, last: i32| if (from - first).abs() < near { first - from } else if (last - to).abs() < near { last - to } else { 0 };
+    let (x, y) = (pull(place.left, place.right, screen.left, screen.right), pull(place.top, place.bottom, screen.top, screen.bottom));
+    RECT { left: place.left + x, right: place.right + x, top: place.top + y, bottom: place.bottom + y }
+}
+
 /// The work areas of all monitors, the main one first.
 pub fn screens() -> Vec<RECT> {
     unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> windows::core::BOOL {
@@ -92,6 +100,8 @@ pub struct Layers {
     pub course: Course<BarLook>,
     pub digits: Digits,
     pub needle: Option<Needle>,
+    pub ghost: IDCompositionVisual2, // what the mouse carries
+    pub ring: Ring,
 }
 
 /// All that the look of the bar of the song depends on: its place, how much it is lit, its colours, the parts, the cuts, the cut that is being chosen, the length.
@@ -114,9 +124,10 @@ impl Layers {
             let backdrop = Backdrop::create(&composition)?;
             let (course, digits) = (Course::create(&composition)?, Digits::create(&composition)?);
             let (wheel, stage, verses, jumpers) = (Wheel::create(&composition)?, Stage::create(&composition, crate::ui::SHEETS)?, Verses::create(&composition)?, Jumpers::create(&composition)?);
-            for layer in [&sky.root, &backdrop.root, &wheel.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &stage.over] { root.AddVisual(layer, false, None)?; }
+            let (ghost, ring) = (composition.CreateVisual()?, Ring::create(&composition)?);
+            for layer in [&sky.root, &backdrop.root, &ring.root, &wheel.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &stage.over, &ghost] { root.AddVisual(layer, false, None)?; }
             target.SetRoot(&root)?;
-            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers, course, digits, needle: None })
+            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers, course, digits, needle: None, ghost, ring })
         }
     }
 
@@ -158,9 +169,9 @@ pub fn draw_in(surface: &IDCompositionSurface, area: RECT, whole: bool, paint: i
 }
 
 /// The pictures of a cover, cut out as a disc of `size` pixels, with a ring of light around it that is `ring` pixels wide. Without a picture it is a
-/// plate with a note. For the places beside the middle one it fades out between `fade` pixels from its middle, away from the middle one.
+/// plate with a note, and without `halo` the one in the middle has no light. For the places beside the middle one it fades out between `fade` pixels from its middle, away from the middle one.
 #[allow(clippy::too_many_arguments)]
-pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f32, size: u32, ring: u32, pixels: Option<&[u8]>, light: Color, plate: Color, fade: Option<(f32, f32)>) -> Result<Skin> {
+pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f32, size: u32, ring: u32, pixels: Option<&[u8]>, light: Color, plate: Color, fade: Option<(f32, f32)>, halo: bool) -> Result<Skin> {
     let face = |fade: Option<(f32, f32, f32)>| paint(composition, size + 2 * ring, |context| unsafe {
         let (half, middle) = (size as f32 / 2.0, size as f32 / 2.0 + ring as f32);
         if let Some((from, to, angle)) = fade {
@@ -185,7 +196,7 @@ pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f3
         }
         let d = Draw::new(context, assets, scale)?;
         if pixels.is_none() { d.circle(center, half / scale, plate); d.icon("note24", center, half / scale * 0.6, light.fade(0.7)); }
-        d.halo(center, half / scale, light);
+        if halo || fade.is_some() { d.halo(center, half / scale, light); }
         d.finish();
         if fade.is_some() { context.PopLayer(); }
         Ok(())
@@ -264,6 +275,12 @@ mod tests {
         assert_eq!(hit_test(230, 35, (960, 1032), 96, true), Hit::Client);
         let large = |x, y| hit_test(x, y, (1440, 1548), 144, false);
         assert_eq!([large(8, 700), large(9, 700), large(600, 95), large(600, 96)], [Hit::Left, Hit::Client, Hit::Caption, Hit::Client]);
+    }
+
+    #[test]
+    fn a_strip_sticks_to_the_edges() {
+        let (r, screen) = (|left, top| RECT { left, top, right: left + 400, bottom: top + 80 }, RECT { left: 1920, top: 0, right: 3840, bottom: 1032 });
+        assert_eq!([r(1930, 500), r(3430, 940), r(1905, 12), r(2500, 500)].map(|p| snap(p, screen, 20)), [r(1920, 500), r(3440, 952), r(1920, 0), r(2500, 500)]);
     }
 
     #[test]

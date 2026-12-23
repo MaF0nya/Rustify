@@ -99,6 +99,7 @@ pub fn draw(ui: &Ui) {
     let paint = || {
         let (from, to) = visible_rows(rows.y - start, rows.h, ui.s.rows.len());
         for n in from..to { row(ui, &list.tracks[ui.s.rows[n]], n, start + n as f32 * ROW, rows, &table); }
+        if let Some(Carry { over: Some(Spot::Row(n)), .. }) = &ui.s.carry { d.bar(rect(c.left, start + *n as f32 * ROW - 1.0, c.right - c.left, 2.0), ui.accent()); }
     };
     if head > TOP { d.clipped(rows, paint) } else { d.faded(rows, 32.0, 0.0, false, paint) }
 }
@@ -108,7 +109,9 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
     let area = rect(c.left, y, c.right - c.left, ROW);
     let on = ui.on(&Action::Row(n)); // the mouse is over the row
     ui.hit(area.cut(seen), Action::Row(n));
-    if on > 0.0 { d.fill(area, 8.0, Color(ui.t.row, 0.16 * on)); }
+    let chosen = !ui.s.chosen.is_empty() && ui.s.list().is_some() && ui.s.rows.get(n).is_some_and(|r| ui.s.chosen.contains(r));
+    let light = 0.16 * on + if chosen { 0.2 } else { 0.0 };
+    if light > 0.0 { d.fill(area, 8.0, Color(ui.t.row, light)); }
     let playing = if let Page::List(_) = ui.s.page { ui.s.playing_row == Some(n) } else { ui.s.now.track.as_ref().is_some_and(|t| t.uri == track.uri) };
     let pale = if ui.s.can_play(track) { 1.0 } else { 0.4 };
     let pale = if track.uri.starts_with("demo") { 1.0 } else { pale };

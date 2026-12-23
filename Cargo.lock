@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "rustify"
-version = "1.0.9"
+version = "1.0.10"
 dependencies = [
  "iroh",
  "serde",

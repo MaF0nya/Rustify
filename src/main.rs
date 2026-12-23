@@ -10,9 +10,11 @@ mod listen;
 mod lyrics;
 mod model;
 mod motion;
+mod order;
 mod own;
 mod panel;
 mod pictures;
+mod pulse;
 mod setup;
 mod sky_layer;
 mod soloist;
@@ -77,6 +79,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 let mut at = point(b);
                 let _ = ScreenToClient(window, &mut at);
                 let button = with(|app| app.at(at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten();
+                if with(|app| app.state.strip) == Some(true) { return LRESULT(if button.is_some() { HTCLIENT } else { HTCAPTION } as isize); }
                 if button == Some(Action::Maximize) { return LRESULT(HTMAXBUTTON as isize); } // Windows shows its layouts there
                 LRESULT(match window::hit_test(at.x, at.y, window::client_size(window), GetDpiForWindow(window), button.is_some()) {
                     Hit::Client => HTCLIENT, Hit::Caption => HTCAPTION,
@@ -91,9 +94,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 usual()
             }
             WM_GETMINMAXINFO => {
-                if let Some((scale, mini)) = with(|app| (app.scale(), app.state.mini)) { (*(b.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (if mini { 340.0 } else { 800.0 } * scale) as i32, y: (440.0 * scale) as i32 }; }
+                if let Some((scale, mini, strip)) = with(|app| (app.scale(), app.state.mini, app.state.strip)) { (*(b.0 as *mut MINMAXINFO)).ptMinTrackSize = if strip { POINT { x: 100, y: 40 } } else { POINT { x: (if mini { 340.0 } else { 800.0 } * scale) as i32, y: (440.0 * scale) as i32 } }; }
                 DONE
             }
+            WM_MOVING => { with(|app| if app.state.strip { let place = &mut *(b.0 as *mut RECT); *place = window::snap(*place, window::screen_of(window, true), 24); }); LRESULT(1) }
+            WM_EXITSIZEMOVE => { with(|app| app.keep_strip()); DONE }
+            WM_NCLBUTTONDBLCLK | WM_NCRBUTTONUP if with(|app| app.state.strip) == Some(true) => { if message == WM_NCLBUTTONDBLCLK { with(|app| app.act(Action::Mini)); } DONE }
             WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
                 let mut at = point(b);
                 let outside = message == WM_NCMOUSEMOVE;
@@ -117,10 +123,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 if let Ok(cursor) = LoadCursorW(None, shape) { SetCursor(Some(cursor)); }
                 LRESULT(1)
             }
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => { with(|app| app.mouse(-1.0, -1.0)); DONE }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => { with(|app| if app.state.carry.is_none() { app.mouse(-1.0, -1.0) }); DONE }
             WM_LBUTTONDOWN => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.press() }); DONE }
             WM_LBUTTONDBLCLK => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.double() }); DONE }
-            WM_LBUTTONUP => { let _ = ReleaseCapture(); with(|app| { app.mouse(at.x as f32, at.y as f32); app.release() }); DONE }
+            WM_LBUTTONUP => { with(|app| { app.mouse(at.x as f32, at.y as f32); app.release() }); let _ = ReleaseCapture(); DONE }
             WM_RBUTTONDOWN => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.right_press() }); DONE }
             WM_RBUTTONUP => { let _ = ReleaseCapture(); with(|app| { app.mouse(at.x as f32, at.y as f32); app.right_click() }); DONE }
             WM_XBUTTONUP => { let back = a.0 >> 16 & 0xffff == 1; with(|app| app.act(if back { Action::Back } else { Action::Forward })); LRESULT(1) }
@@ -153,12 +159,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::CARET => app.blink(),
                     app::SING => app.sing(),
                     app::FADED => app.faded(),
+                    app::SOFT => app.softer(),
+                    app::TAKEN => app.tell_removal(),
                     app::LEAP => { let _ = KillTimer(Some(window), app::LEAP); app.tick() }
                     _ => app.search(),
                 });
                 DONE
             }
+            WM_HOTKEY => { with(|app| app.hotkey(a.0)); DONE }
+            WM_CAPTURECHANGED => { with(|app| app.put_back()); DONE }
             work::WAKE => { with(|app| app.events()); DONE }
+            work::BEAT => { with(|app| app.beat()); DONE }
             WM_SETFOCUS => { with(|app| app.focus()); DONE }
             WM_KILLFOCUS => { with(|app| app.leave()); DONE }
             WM_POWERBROADCAST if a.0 as u32 == PBT_APMRESUMEAUTOMATIC => { SetTimer(Some(window), app::RETRY, 5000, None); LRESULT(1) }
@@ -205,6 +216,7 @@ fn main() -> Result<()> {
         let app = App::new(window, folder, settings, store, demo)?;
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with(|app| { app.place()?; app.layers.trim(); Ok::<_, windows::core::Error>(()) }).unwrap()?;
+        if live { with(|app| app.take_keys()); }
         DragAcceptFiles(window, true);
         SetTimer(Some(window), app::SKY, sky_layer::RENEW, None);
         let _ = ShowWindow(window, if !live || has("--quiet") { SW_SHOWNOACTIVATE } else if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });

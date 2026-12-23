@@ -38,8 +38,8 @@ pub fn menu(ui: &Ui, menu: &Menu) {
 /// One line at the bottom of the window.
 pub fn message_area(state: &State, assets: &Assets) -> Rect {
     let room = if state.mini || state.cinema { state.width } else { columns(state).side - 16.0 };
-    let wide = (assets.width(&state.message, BODY) + 32.0).min(room - 32.0);
-    rect((room - wide) / 2.0 + 8.0, if state.cinema { 14.0 } else { state.height - 64.0 }, wide, 40.0)
+    let wide = (assets.width(&state.message, BODY) + 36.0).min(room - 32.0);
+    rect((room - wide) / 2.0 + 8.0, if state.cinema { 14.0 } else { state.height - 64.0 - if has_bar(state) { 52.0 } else { 0.0 } - if away(state).is_some() { 48.0 } else { 0.0 } }, wide, 40.0)
 }
 
 pub fn message(ui: &Ui) {
@@ -48,6 +48,85 @@ pub fn message(ui: &Ui) {
     ui.d.fill(area, 8.0, ui.accent());
     ui.d.text(&ui.s.message, BODY, rect(area.x + 16.0, area.y, wide - 32.0, 40.0), BLACK);
     ui.hit(area, Action::Nothing);
+}
+
+/// Whether something lies over the whole window.
+fn covered(state: &State) -> bool { state.dialog || state.ask_update || state.editing.is_some() || state.finder.is_some() || state.cutter.as_ref().is_some_and(|c| c.open) }
+
+/// What can be done with several chosen songs.
+pub fn has_bar(state: &State) -> bool { !state.mini && !state.cinema && !covered(state) && (state.chosen.len() > 1 || state.doubles) }
+pub fn bar_area(state: &State) -> Rect { let room = columns(state).side - 16.0; let wide = 440.0f32.min(room - 32.0); rect((room - wide) / 2.0 + 8.0, state.height - 68.0, wide, 48.0) }
+
+pub fn bar(ui: &Ui) {
+    let (d, area) = (ui.d, bar_area(ui.s));
+    d.fill(area, 24.0, ui.t.card.into());
+    d.border(area, 24.0, 1.0, ui.text().fade(0.12));
+    ui.hit(area, Action::Nothing);
+    let count = ui.s.chosen.len();
+    let words = if ui.s.doubles { format!("Лишних копий: {count}") } else { format!("Выбрано: {count}") };
+    let y = area.center().1;
+    let mut x = area.right() - 28.0;
+    let mut put = |icon: &str, action: Action| { ui.button(icon, (x, y), 16.0, 40.0, ui.dim(), action); x -= 44.0; };
+    put("cross16", Action::ChooseNone);
+    if ui.s.can_edit() && count > 0 { put("trash16", Action::RemoveChosen); }
+    if !ui.s.doubles { put("addto16", Action::PickPlaylist(vec![])); put("addqueue16", Action::Enqueue(vec![])); }
+    d.text(&words, BODY_BOLD, rect(area.x + 24.0, area.y, x - area.x, area.h), ui.text());
+}
+
+/// Whether the way to the song that plays is offered, and on which side it is.
+pub fn away(state: &State) -> Option<bool> { state.away().filter(|_| !covered(state) && state.carry.is_none() && !state.doubles) }
+const AWAY: &str = "К текущему треку";
+pub fn away_area(state: &State, assets: &Assets) -> Rect {
+    let (room, wide) = (columns(state).side - 16.0, assets.width(AWAY, BODY_BOLD) + 58.0);
+    rect((room - wide) / 2.0 + 8.0, state.height - 60.0 - if has_bar(state) { 56.0 } else { 0.0 }, wide, 36.0)
+}
+pub fn away_pill(ui: &Ui, up: bool) {
+    let (d, area) = (ui.d, away_area(ui.s, ui.d.assets));
+    let on = ui.on(&Action::ShowPlaying);
+    d.fill(area, 18.0, Color(ui.t.card, 1.0).mix(ui.text(), 0.12 * on));
+    d.border(area, 18.0, 1.0, ui.text().fade(0.12));
+    d.triangle((area.x + 24.0, area.center().1), 5.0, !up, ui.accent());
+    d.text(AWAY, BODY_BOLD, rect(area.x + 38.0, area.y, area.w - 44.0, area.h), ui.text());
+    ui.hit(area, Action::ShowPlaying);
+}
+
+/// The quick search: a field, and what is found in the own lists.
+const FIELD: f32 = 60.0;
+const FOUND_ROW: f32 = 52.0;
+pub fn finder_area(state: &State, finder: &Finder) -> Rect {
+    let wide = 560.0f32.min(state.width - 48.0);
+    let rows = if state.typed(Field::Quick).trim().is_empty() { 0.8 } else { finder.found.len() as f32 + 1.0 };
+    rect((state.width - wide) / 2.0, (state.height * 0.16).max(76.0), wide, FIELD + rows * FOUND_ROW + 10.0)
+}
+pub fn finder(ui: &Ui, finder: &Finder) {
+    let (d, area) = (ui.d, finder_area(ui.s, finder));
+    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
+    d.fill(area, 10.0, ui.t.card.into());
+    ui.hit(area, Action::Nothing);
+    d.icon("search24", (area.x + 30.0, area.y + FIELD / 2.0), 24.0, ui.dim());
+    ui.field(Field::Quick, rect(area.x + 56.0, area.y, area.w - 80.0, FIELD), NAME, "Трек, исполнитель или плейлист");
+    d.fill(rect(area.x, area.y + FIELD, area.w, 1.0), 0.0, ui.text().fade(0.1));
+    let words = ui.s.typed(Field::Quick).trim();
+    if words.is_empty() { d.text("Ищет по твоим плейлистам, даже без интернета. Enter включает", SMALL, rect(area.x + 24.0, area.y + FIELD + 6.0, area.w - 48.0, 36.0), ui.dim()); return; }
+    for n in 0..=finder.found.len() {
+        let line = rect(area.x + 6.0, area.y + FIELD + 5.0 + n as f32 * FOUND_ROW, area.w - 12.0, FOUND_ROW);
+        let lit = if finder.at == n { 1.0 } else { 0.5 * ui.on(&Action::Found(n)) };
+        if lit > 0.0 { d.fill(line, 6.0, Color(ui.t.row, 0.2 * lit)); }
+        let picture = rect(line.x + 10.0, line.y + 7.0, 38.0, 38.0);
+        let (name, below) = match finder.found.get(n) {
+            Some(Quick::List(card)) => { if card.uri == LIKED { d.fill(picture, 4.0, Color([0x50, 0x38, 0xa0], 1.0)); d.icon("heart16", picture.center(), 16.0, WHITE); } else { ui.cover(&card.cover, picture, 4.0); } (card.name.clone(), "Плейлист".to_string()) }
+            Some(Quick::Song(list, track)) => {
+                ui.cover(&track.cover, picture, 4.0);
+                let place = ui.s.lists.get(list).map_or("", |l| l.name.as_str());
+                (track.name.clone(), if place.is_empty() { track.artist_names() } else { format!("{} • {place}", track.artist_names()) })
+            }
+            None => { d.icon("search16", picture.center(), 16.0, ui.dim()); (format!("Искать «{words}» во всём Spotify"), String::new()) }
+        };
+        let left = line.x + 62.0;
+        d.text(&name, NAME, rect(left, line.y + if below.is_empty() { 15.0 } else { 5.0 }, line.w - 74.0, 22.0), ui.text());
+        d.text(&below, SMALL, rect(left, line.y + 27.0, line.w - 74.0, 18.0), ui.dim());
+        ui.hit(line, Action::Found(n));
+    }
 }
 
 fn field(ui: &Ui, field: Field, area: Rect, hint: &str) {

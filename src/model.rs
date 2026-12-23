@@ -24,15 +24,16 @@ pub struct List {
 
 /// What the user has done with a list. Spotify still answers with the old list for a second, so the
 /// change is made here at once, and the list without its snapshot is asked for a little later.
-pub enum Change { Added(Box<Track>), Removed(String), Edited(String, String) }
+pub enum Change { Added(Vec<Track>), Removed(String), Edited(String, String), /** it was made here already */ Told }
 
 impl Change {
-    pub fn words(&self) -> &'static str { match self { Change::Added(_) => "Добавлено", Change::Removed(_) => "Убрано", Change::Edited(..) => "Сохранено" } }
+    pub fn words(&self) -> &'static str { match self { Change::Added(_) => "Добавлено", Change::Removed(_) => "Убрано", Change::Edited(..) => "Сохранено", Change::Told => "" } }
     pub fn make(self, list: &mut List) {
         list.snapshot.clear();
         match self {
             // it is the newest one until Spotify tells the time
-            Change::Added(track) => { let track = Track { added_at: "9".into(), ..*track }; if list.uri == LIKED { list.tracks.insert(0, track) } else { list.tracks.push(track) } }
+            Change::Added(tracks) => for track in tracks { let track = Track { added_at: "9".into(), ..track }; if list.uri == LIKED { list.tracks.retain(|t| t.uri != track.uri); list.tracks.insert(0, track) } else { let end = list.tracks.iter().rposition(|t| !crate::own::is_own(&t.uri)).map_or(0, |n| n + 1); list.tracks.insert(end, track) } },
+            Change::Told => {}
             Change::Removed(uri) => list.tracks.retain(|t| t.uri != uri),
             Change::Edited(name, about) => { list.name = name; if !about.is_empty() { list.description = about; } }
         }
@@ -149,11 +150,11 @@ pub fn view(list: &List, sort: impl Into<Sort>, words: &str) -> Vec<usize> {
     rows
 }
 
-/// What the panel "queue" shows: the songs that the user has put there, then the list in the order that is shown.
+/// What the panel "queue" shows: the songs that were put there on another device, the ones that were put there here (`line`), then the list in the order that is shown.
 /// `hidden` are the songs that the client itself has put into Spotify's queue to keep this order.
-pub fn upcoming(queue: &[(Track, bool)], hidden: [Option<&str>; 2], list: Vec<Track>) -> Vec<(Track, bool)> {
-    if list.is_empty() { return queue.to_vec(); }
-    queue.iter().filter(|q| q.1 && !hidden.contains(&Some(&q.0.uri))).cloned().chain(list.into_iter().map(|t| (t, false))).collect()
+pub fn upcoming(queue: &[(Track, bool)], hidden: [Option<&str>; 2], line: &[Track], list: Vec<Track>) -> Vec<(Track, bool)> {
+    let theirs = if list.is_empty() { queue.iter().filter(|q| !q.1).cloned().collect() } else { vec![] };
+    queue.iter().filter(|q| q.1 && !hidden.contains(&Some(&q.0.uri))).cloned().chain(line.iter().map(|t| (t.clone(), true))).chain(theirs).chain(list.into_iter().map(|t| (t, false))).collect()
 }
 
 /// Where the music is: at `ms` when the clock showed `at`, moving or not.
@@ -197,7 +198,7 @@ pub enum Bar { Progress, Volume, Side }
 pub enum Side { #[default] Lyrics, Queue, Devices }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Field { Search, Find, Client, Key, Name, About, Song, Singer }
+pub enum Field { Search, Find, Quick, Client, Key, Name, About, Song, Singer }
 
 /// A line of text that is being typed. `caret` counts letters; what lies between it and `anchor` is selected.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -260,12 +261,27 @@ pub enum Action {
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
-    Enqueue(String), Copy(String), SaveTrack(String), PickPlaylist(String), AddTo(String, String), RemoveTrack(String, String),
+    Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
+    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Keys, Beat, Large,
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, Nothing,
 }
+
+/// Something that the quick search has found: a playlist, or a song and its list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Quick { List(Card), Song(String, Box<Track>) }
+/// The window of the quick search; `at` is the row that Enter takes, the one behind the last asks Spotify.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Finder { pub found: Vec<Quick>, pub at: usize }
+
+/// Where songs can be carried: before a row of the list or of the queue, to a playlist, to the end of what was put in between.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot { Row(usize), Queue(usize), List(String), Line }
+/// Songs that the mouse carries: `rows` are their numbers in the open list, `from` is the row of the queue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carry { pub words: String, pub rows: Vec<usize>, pub tracks: Vec<Track>, pub from: Option<usize>, pub over: Option<Spot> }
 
 #[derive(Default)]
 pub struct State {
@@ -274,6 +290,12 @@ pub struct State {
     pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
     pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub tier: String,
+    pub line: Vec<Track>, // what the user has put in between here
+    pub mix: Vec<String>, pub mix_of: (String, bool), // another order of the list that plays, by chance or by hand; of which list, and whether by chance
+    pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
+    pub carry: Option<Carry>, pub finder: Option<Finder>,
+    pub strip: bool, // the small window is the narrow player, not the one with the lyrics
+    pub beat: bool, // the ring around the cover and the stars move with the music
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
@@ -299,6 +321,16 @@ impl State {
     pub fn track_at(&self, n: usize) -> Option<&Track> {
         match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home => self.recent.get(n), Page::Artist(_) => None }
     }
+    /// Whether the right column shows where the carried songs can be put.
+    pub fn takes(&self) -> bool { self.side != Side::Queue && self.carry.as_ref().is_some_and(|c| c.from.is_none()) }
+    /// Whether songs can be taken out of the open list.
+    pub fn can_edit(&self) -> bool { self.list().is_some_and(|l| l.uri == crate::own::OWN || l.mine && (l.uri.contains(":playlist:") || l.uri == "demo")) }
+    /// Whether the song that plays is in the open list, but not in the part that is seen: then on which side.
+    pub fn away(&self) -> Option<bool> {
+        let (n, area) = (self.playing_row? as f32, crate::ui::page_area(self));
+        let y = crate::ui::playlist::FIRST - self.scroll + n * crate::ui::playlist::ROW;
+        if self.mini || self.cinema || self.list().is_none() { None } else if y + 30.0 < area.y + 36.0 { Some(true) } else if y + 20.0 > area.bottom() { Some(false) } else { None }
+    }
     pub fn can_play(&self, track: &Track) -> bool { if track.local { self.files.contains_key(&track.uri) } else { track.playable } }
     /// Whether one of the user's own playlists has this track.
     pub fn is_mine(&self, uri: &str) -> bool { self.lists.values().any(|l| l.mine && l.uri.contains(":playlist:") && l.tracks.iter().any(|t| t.uri == uri)) }
@@ -306,8 +338,12 @@ impl State {
     /// After a song that the user has put in between, the list goes on where it was left.
     pub fn in_order(&self, list: &List, sort: impl Into<Sort>, back: bool, count: usize) -> Vec<Track> {
         let sort = sort.into();
-        if self.now.shuffle || sort.by == Order::Own && !list.tracks.iter().any(|t| t.local && self.can_play(t)) { return vec![]; }
-        let rows = view(list, sort, "");
+        let mixed = !self.mix.is_empty() && self.mix_of.0 == list.uri;
+        if !mixed && (self.now.shuffle || sort.by == Order::Own && !list.tracks.iter().any(|t| t.local && self.can_play(t))) { return vec![]; }
+        let rows = if mixed {
+            let places: HashMap<&str, usize> = list.tracks.iter().enumerate().map(|(n, t)| (t.uri.as_str(), n)).collect();
+            self.mix.iter().filter_map(|u| places.get(u.as_str()).copied()).collect()
+        } else { view(list, sort, "") };
         let row = |uri: &str| rows.iter().position(|n| list.tracks[*n].uri == uri);
         let Some(at) = row(&self.left_at) else { return vec![] };
         let between = self.now.track.as_ref().is_some_and(|t| t.uri != self.left_at); // then the way back leads to the song before it
@@ -366,7 +402,7 @@ pub fn demo() -> State {
         now: Now { track: Some(Track { uri: "demo:300".into(), name: "Над облаками".into(), artists: vec![named("Северный ветер")], cover: cut(107, 294, 39, 49), cover_large: cut(640, 76, 242, 242), ms: 129_000, playable: true, ..Default::default() }),
             playing: true, position: Position { ms: 104_800, at: 0, moving: false }, shuffle: true, volume: 100, context: "demo".into(), saved: true, ..Default::default() },
         next: Some(Track { name: "Тёплый свет".into(), artists: vec![named("Тихий час")], cover: cut(579, 954, 52, 52), ..Default::default() }),
-        lyrics: Lyrics::Timed(words.iter().cycle().take(12).enumerate().map(|(i, l)| Line { from: 200_000 + i as u32, to: 200_001 + i as u32, words: vec![(200_000 + i as u32, l.to_string())] }).collect()), side_scroll: 38.0, me: Card { name: "Аня".into(), ..Default::default() }, signed_in: true, busy: true, mouse: (-1.0, -1.0), ..Default::default()
+        lyrics: Lyrics::Timed(words.iter().cycle().take(12).enumerate().map(|(i, l)| Line { from: 200_000 + i as u32, to: 200_001 + i as u32, words: vec![(200_000 + i as u32, l.to_string())] }).collect()), side_scroll: 38.0, beat: true, me: Card { name: "Аня".into(), ..Default::default() }, signed_in: true, busy: true, mouse: (-1.0, -1.0), ..Default::default()
     }
 }
 
@@ -385,6 +421,7 @@ pub fn song() -> State {
         if track.local { track.uri = format!("file:{n}"); } // its cover can be changed
         (track.album.name, track.released) = (format!("Альбом {}", n * 7 % 50), format!("20{:02}-0{}-15", 10 + n % 16, 1 + n % 9));
     }
+    for n in [3, 6, 3] { let copy = state.lists["demo"].tracks[n].clone(); state.lists.get_mut("demo").unwrap().tracks.push(copy); } // to be found as copies
     state.files = state.lists["demo"].tracks.iter().filter(|t| t.local).map(|t| (t.uri.clone(), "demo.mp3".into())).collect();
     state.now.position = Position { ms: 2000, at: sky::now_ms() as u64, moving: true };
     state.side_scroll = 0.0;
@@ -472,8 +509,8 @@ mod tests {
         let t = |uri: &str| Track { uri: uri.into(), ..Default::default() };
         let uris = |rows: Vec<(Track, bool)>| rows.iter().map(|r| format!("{}{}", r.0.uri, if r.1 { "!" } else { "" })).collect::<String>();
         let queue = [(t("o"), true), (t("u"), true), (t("x"), false), (t("y"), false)];
-        assert_eq!(uris(upcoming(&queue, [None, Some("o")], vec![t("a"), t("b")])), "u!ab"); // the client's own song in the queue is the next one of the list
-        assert_eq!(uris(upcoming(&queue, [None, None], vec![])), "o!u!xy"); // Spotify's own order
+        assert_eq!(uris(upcoming(&queue, [None, Some("o")], &[t("l")], vec![t("a"), t("b")])), "u!l!ab"); // the client's own song in the queue is the next one of the list
+        assert_eq!(uris(upcoming(&queue, [None, None], &[], vec![])), "o!u!xy"); // Spotify's own order
     }
 
     #[test]
@@ -506,7 +543,7 @@ mod tests {
     fn changes_are_seen_at_once() {
         let song = |n: &str, at: &str| Track { uri: n.into(), added_at: at.into(), ..Default::default() };
         let mut list = List { uri: "p".into(), snapshot: "s".into(), tracks: vec![song("a", "2026-01-01"), song("b", "2026-02-01")], total: 2, ..Default::default() };
-        Change::Added(Box::new(song("c", ""))).make(&mut list);
+        Change::Added(vec![song("c", "")]).make(&mut list);
         assert_eq!((list.total, list.snapshot.as_str(), view(&list, Order::Added, "")), (3, "", vec![2, 1, 0]));
         Change::Removed("a".into()).make(&mut list);
         assert_eq!(list.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["b", "c"]);

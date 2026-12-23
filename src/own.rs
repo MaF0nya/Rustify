@@ -66,6 +66,18 @@ impl Own {
     }
 }
 
+impl Own {
+    /// Puts a file that was taken out back to where it was in `old`.
+    pub fn bring_back(&mut self, old: &Own, uri: &str) {
+        if let Some(n) = old.songs.iter().position(|s| s.track.uri == uri) && !self.songs.iter().any(|s| s.track.uri == uri) { self.songs.insert(n.min(self.songs.len()), old.songs[n].clone()); }
+        if let Some(look) = old.looks.get(uri) { self.looks.entry(uri.into()).or_insert_with(|| look.clone()); }
+        for (list, uris) in &old.lists {
+            let new = self.lists.entry(list.clone()).or_default();
+            if let Some(n) = uris.iter().position(|u| u == uri) && !new.iter().any(|u| u == uri) { new.insert(n.min(new.len()), uri.into()); }
+        }
+    }
+}
+
 /// The day and the time as Spotify writes them.
 fn date(unix: u64) -> String {
     let (days, rest) = (unix / 86_400, unix % 86_400);

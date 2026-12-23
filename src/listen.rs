@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{GetCurrentProcessId, SetEvent, CreateEve
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::core::{Interface, Ref, Result, implement};
 
-const RATE: u32 = 11_025; // samples a second: enough for the harmony and the drums
+pub const RATE: u32 = 11_025; // samples a second: enough for the harmony and the drums
 const WINDOW: usize = 4096;
 const STEP: u32 = 250; // milliseconds between two notes
 const FEATURES: usize = 21; // 12 tones, 8 bands, the loudness
@@ -83,7 +83,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Ready_Impl {
 }
 
 /// The sound of this process and of the ones it has started, and of nobody else.
-fn own_sound() -> Result<(IAudioClient, IAudioCaptureClient)> {
+pub fn own_sound() -> Result<(IAudioClient, IAudioCaptureClient)> {
     unsafe {
         let mut wish = AUDIOCLIENT_ACTIVATION_PARAMS { ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: GetCurrentProcessId(), ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE } } };
@@ -110,7 +110,7 @@ fn hear(shared: &Mutex<Now>, post: &Post) -> Result<()> {
     let first = shared.lock().unwrap().clone();
     let mut song = Song { uri: first.uri, notes: vec![None; (first.length / STEP) as usize + 1], last: 0 };
     let (client, capture) = own_sound()?;
-    let fourier = Fourier::new();
+    let fourier = Fourier::new(WINDOW);
     let (mut sound, mut fresh, mut told) = (vec![0f32; WINDOW], 0usize, 0);
     let hop = (RATE * STEP / 1000) as usize;
     let mut on = true;
@@ -164,7 +164,7 @@ fn hear(shared: &Mutex<Now>, post: &Post) -> Result<()> {
 }
 
 /// Takes what has come since the last time.
-fn read(capture: &IAudioCaptureClient, sound: &mut Vec<f32>) -> Result<usize> {
+pub fn read(capture: &IAudioCaptureClient, sound: &mut Vec<f32>) -> Result<usize> {
     let before = sound.len();
     unsafe {
         while capture.GetNextPacketSize()? > 0 {
@@ -177,23 +177,25 @@ fn read(capture: &IAudioCaptureClient, sound: &mut Vec<f32>) -> Result<usize> {
     Ok(sound.len() - before)
 }
 
-struct Fourier { turns: Vec<(f32, f32)>, shape: Vec<f32> }
+/// Looks at `size` samples at a time, a power of two.
+pub struct Fourier { turns: Vec<(f32, f32)>, shape: Vec<f32> }
 
 impl Fourier {
-    fn new() -> Fourier {
-        let turn = |i: usize| 2.0 * PI * i as f32 / WINDOW as f32;
-        Fourier { turns: (0..WINDOW / 2).map(|i| (turn(i).cos(), -turn(i).sin())).collect(), shape: (0..WINDOW).map(|i| 0.5 - 0.5 * turn(i).cos()).collect() }
+    pub fn new(size: usize) -> Fourier {
+        let turn = |i: usize| 2.0 * PI * i as f32 / size as f32;
+        Fourier { turns: (0..size / 2).map(|i| (turn(i).cos(), -turn(i).sin())).collect(), shape: (0..size).map(|i| 0.5 - 0.5 * turn(i).cos()).collect() }
     }
 
     /// The strength of every frequency.
-    fn spectrum(&self, sound: &[f32]) -> Vec<f32> {
-        let bits = WINDOW.trailing_zeros();
-        let mut v: Vec<(f32, f32)> = (0..WINDOW).map(|i| { let j = i.reverse_bits() >> (usize::BITS - bits); (sound[j] * self.shape[j], 0.0) }).collect();
+    pub fn spectrum(&self, sound: &[f32]) -> Vec<f32> {
+        let size = self.shape.len();
+        let bits = size.trailing_zeros();
+        let mut v: Vec<(f32, f32)> = (0..size).map(|i| { let j = i.reverse_bits() >> (usize::BITS - bits); (sound[j] * self.shape[j], 0.0) }).collect();
         let mut half = 1;
-        while half < WINDOW {
-            for start in (0..WINDOW).step_by(half * 2) {
+        while half < size {
+            for start in (0..size).step_by(half * 2) {
                 for i in 0..half {
-                    let (c, s) = self.turns[i * (WINDOW / 2 / half)];
+                    let (c, s) = self.turns[i * (size / 2 / half)];
                     let (a, b) = (v[start + i], v[start + i + half]);
                     let b = (b.0 * c - b.1 * s, b.0 * s + b.1 * c);
                     (v[start + i], v[start + i + half]) = ((a.0 + b.0, a.1 + b.1), (a.0 - b.0, a.1 - b.1));
@@ -201,7 +203,7 @@ impl Fourier {
             }
             half *= 2;
         }
-        v[..WINDOW / 2].iter().map(|c| c.0.hypot(c.1)).collect()
+        v[..size / 2].iter().map(|c| c.0.hypot(c.1)).collect()
     }
 
     /// How a moment sounds.
@@ -283,7 +285,7 @@ mod tests {
         (0..(seconds * RATE as f32) as usize).map(|i| { let t = i as f32 / RATE as f32; tones.iter().map(|f| (2.0 * PI * f * t).sin()).sum::<f32>() * loud * (1.0 - (t * 2.0).fract() * 0.7) }).collect()
     }
     pub(super) fn notes(sound: &[f32]) -> Vec<Option<Note>> {
-        let (fourier, hop) = (Fourier::new(), (RATE * STEP / 1000) as usize);
+        let (fourier, hop) = (Fourier::new(WINDOW), (RATE * STEP / 1000) as usize);
         (0..sound.len() / hop).map(|i| { let middle = i * hop; if middle < WINDOW / 2 || middle + WINDOW / 2 > sound.len() { None } else { Some(fourier.note(&sound[middle - WINDOW / 2..middle + WINDOW / 2], 1.0)) } }).collect()
     }
 
@@ -299,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_tone_is_found_in_the_spectrum() {
-        let strength = Fourier::new().spectrum(&music(&[440.0], 0.5, 1.0)[..WINDOW]);
+        let strength = Fourier::new(WINDOW).spectrum(&music(&[440.0], 0.5, 1.0)[..WINDOW]);
         let top = (0..strength.len()).max_by(|a, b| strength[*a].total_cmp(&strength[*b])).unwrap();
         assert_eq!(top, (440.0 * WINDOW as f32 / RATE as f32).round() as usize);
     }
@@ -407,7 +409,7 @@ mod real {
         assert!((0.95..1.05).contains(&share), "{share} of the sound has come");
         drop(sound);
         std::fs::remove_file(&file).unwrap();
-        let strength = Fourier::new().spectrum(&heard[heard.len() - WINDOW..]);
+        let strength = Fourier::new(WINDOW).spectrum(&heard[heard.len() - WINDOW..]);
         let top = (0..strength.len()).max_by(|a, b| strength[*a].total_cmp(&strength[*b])).unwrap();
         println!("{} samples, the strongest {} Hz with {}", heard.len(), top as f32 * RATE as f32 / WINDOW as f32, strength[top]);
         assert!((top as i32 - (1000 * WINDOW as i32 / RATE as i32)).abs() <= 1);

@@ -1,10 +1,12 @@
 use super::*;
 
 /// The middle of the round cover, in units; its picture lies in a layer below the interface.
-pub fn cover(state: &State) -> ((f32, f32), f32) { if state.cinema { return cinema::cover(state); } ((694.48 + columns(state).shift, 179.84), 110.0) }
+pub fn cover(state: &State) -> ((f32, f32), f32) { let (center, radius) = seat(state); (center, radius * if state.beat { crate::pulse::ROOM } else { 1.0 }) }
+/// The same without the ring that moves with the music.
+pub fn seat(state: &State) -> ((f32, f32), f32) { if state.strip { return strip::seat(); } if state.cinema { return cinema::cover(state); } ((694.48 + columns(state).shift, 179.84), 110.0) }
 
 /// The places of the two sliders.
-pub fn progress(state: &State) -> Rect { if state.cinema { return cinema::progress(state); } rect(570.56 + columns(state).shift, 343.53, 240.09, 4.0) }
+pub fn progress(state: &State) -> Rect { if state.strip { return strip::progress(); } if state.cinema { return cinema::progress(state); } rect(570.56 + columns(state).shift, 343.53, 240.09, 4.0) }
 pub fn volume(state: &State) -> Rect { rect(645.37 + columns(state).shift, 415.53, 102.22, 4.0) }
 
 pub fn draw(ui: &Ui) {
