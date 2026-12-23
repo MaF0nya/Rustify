@@ -12,8 +12,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Pipes::PeekNamedPipe;
 
-/// The number of the application "Rustify" at Discord (no secret). Without it nothing is shown.
-const APPLICATION: &str = "";
+/// The number of the application "Rustify" at Discord (no secret).
+const APPLICATION: &str = "1585373148482633840";
 const PAGE: &str = "https://github.com/Midasikkk/Rustify";
 const PAUSE: Duration = Duration::from_secs(4); // Discord takes five changes in 20 seconds
 const AGAIN: Duration = Duration::from_secs(15); // so often it is looked whether Discord runs (again)
@@ -37,7 +37,6 @@ pub struct Discord { told: Option<Song>, line: Option<Sender<Option<Song>>> }
 impl Discord {
     /// Tells what plays, if it is a file (`file`) and not paused.
     pub fn show(&mut self, now: &Now, file: bool, api: &Arc<WebApi>) {
-        if APPLICATION.is_empty() { return; }
         let song = now.track.as_ref().filter(|_| file && now.playing && now.position.moving).map(|t| Song::new(t, now.position.at.saturating_sub(now.position.ms as u64)));
         let same = match (&song, &self.told) { (Some(a), Some(b)) => a.same(b), (a, b) => a.is_none() && b.is_none() };
         if same { return; }
@@ -59,7 +58,7 @@ fn serve(songs: &Receiver<Option<Song>>, api: &WebApi) {
         let news = if song.is_some() { songs.recv_timeout(AGAIN) } else { songs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match news { Ok(new) => song = new, Err(RecvTimeoutError::Timeout) => {} Err(RecvTimeoutError::Disconnected) => return }
         while let Ok(new) = songs.try_recv() { song = new; }
-        if song.is_none() { (pipe, shown) = (None, None); continue; } // Discord takes it away by itself
+        if song.is_none() { (pipe, shown) = (None, None); crate::system::log("discord: taken away"); continue; } // Discord does it when the pipe closes
         if pipe.as_ref().is_some_and(|p| !alive(p)) { (pipe, shown) = (None, None); }
         if pipe.is_none() { pipe = (0..10).find_map(|n| connect(n).ok()); }
         let Some(line) = &mut pipe else { continue };
@@ -71,7 +70,9 @@ fn serve(songs: &Receiver<Option<Song>>, api: &WebApi) {
         }
         if song.is_none() { (pipe, shown) = (None, None); continue; }
         let twin = twin.as_ref().and_then(|(_, _, track)| track.as_ref());
-        match ask(line, 1, &message(song.as_ref(), twin)) { Ok(_) => { shown = song.clone(); std::thread::sleep(PAUSE); } Err(_) => (pipe, shown) = (None, None) }
+        let answer = ask(line, 1, &message(song.as_ref(), twin));
+        crate::system::log(&format!("discord: {}, cover {}", answer.as_ref().map_or_else(|e| e.to_string(), |_| "shown".into()), twin.is_some()));
+        match answer { Ok(_) => { shown = song.clone(); std::thread::sleep(PAUSE); } Err(_) => (pipe, shown) = (None, None) }
     }
 }
 
