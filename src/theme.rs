@@ -6,7 +6,7 @@ pub struct Theme { pub sky_top: Rgb, pub sky_bottom: Rgb, pub stars: bool, pub t
 
 impl Default for Theme {
     fn default() -> Theme {
-        Theme { sky_top: [0, 0, 0], sky_bottom: [0x14, 0x2b, 0x44], stars: true, text: [255; 3], subtext: [0xad, 0xb5, 0xbd], button: [0xff, 0xf3, 0xc4], card: [0x15, 0x22, 0x38], row: [0x19; 3] }
+        Theme { sky_top: [0, 0, 0], sky_bottom: [0x14, 0x2b, 0x44], stars: true, text: [255; 3], subtext: [0xad, 0xb5, 0xbd], button: [0xff, 0xf3, 0xc4], card: [0x15, 0x22, 0x38], row: [0x8f, 0xbc, 0xff] }
     }
 }
 

@@ -11,6 +11,11 @@ pub fn draw(ui: &Ui) {
     let (d, shift) = (ui.d, columns(ui.s).shift);
     let (center, _) = cover(ui.s);
     let Some(track) = &ui.s.now.track else { return };
+    // the halves of the covers beside
+    let ((x, y), radius) = cover(ui.s);
+    let near = 0.55 * radius;
+    if ui.s.prev.is_some() { ui.hit(rect(x - radius - 60.0, y - near, 56.0, 2.0 * near), Action::Before); }
+    if ui.s.next.is_some() { ui.hit(rect(x + radius + 4.0, y - near, 56.0, 2.0 * near), Action::Next); }
     let name = d.width(&track.name, BODY).max(d.width(&track.artist_names(), SMALL)).min(260.0);
     let left = center.0 - (name + 38.4) / 2.0;
     d.text(&track.name, BODY, rect(left, 294.42, 260.0, 20.0), ui.text());

@@ -42,6 +42,9 @@ impl Change {
 
 pub const LIKED: &str = "liked";
 
+/// Whether Spotify can be asked to play this list. Others, as `spotify:webapi:…`, are only names for what plays just now.
+pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate::own::OWN || ["playlist", "album", "artist", "show"].iter().any(|kind| context.starts_with(&format!("spotify:{kind}:"))) || context.ends_with(":collection") }
+
 /// Something with a cover that can be opened: a playlist, an album, an artist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card { pub uri: String, pub name: String, pub below: String, pub cover: String, pub year: String, pub round: bool, pub mine: String }
@@ -186,11 +189,11 @@ pub enum Action {
     WindowMenu, Back, Forward, Themes, Home, Account, Minimize, Maximize, Close,
     PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
-    Save, Previous, Next, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
+    Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(String), Copy(String), SaveTrack(String), PickPlaylist(String), AddTo(String, String), RemoveTrack(String, String),
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
-    Wave, SaveCut, DeleteCut, TryCut, CloseCut,
+    Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, Nothing,
 }
@@ -201,7 +204,7 @@ pub struct State {
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
     pub lists: HashMap<String, List>, pub order: Order, pub rows: Vec<usize>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
-    pub now: Now, pub next: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub tier: String,
+    pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub tier: String,
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
@@ -209,7 +212,7 @@ pub struct State {
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
     pub first: bool, pub no_key: bool, pub unpaired: bool, // the first start: what Soloist still needs
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
-    pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, // of the song that plays
+    pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, // of the song that plays
     pub editing: Option<(String, String)>, // the file whose name and cover are being changed: its address and the cover
     pub shift: i32, // milliseconds by which the lyrics of this song come later than written
     pub mouse: (f32, f32), pub hits: Vec<(crate::draw::Rect, Action)>, pub hover: Vec<(Action, f32)>, pub now_ms: u64, // hover: what is lit by the mouse, and how much
@@ -361,6 +364,11 @@ mod tests {
         let list = |uri: &str, mine| (uri.to_string(), List { uri: uri.into(), mine, tracks: vec![Track { uri: format!("in {uri}"), ..Default::default() }], ..Default::default() });
         let state = State { lists: HashMap::from([list("spotify:playlist:a", true), list("spotify:playlist:b", false), list("spotify:album:c", true)]), ..Default::default() };
         assert_eq!(["in spotify:playlist:a", "in spotify:playlist:b", "in spotify:album:c", "x"].map(|uri| state.is_mine(uri)), [true, false, false, false]);
+    }
+
+    #[test]
+    fn only_lasting_lists_are_started_again() {
+        assert_eq!(["spotify:playlist:a", "spotify:user:me:collection", "", "rustify:local", "spotify:webapi:38qr", "spotify:station:track:x"].map(can_start), [true, true, true, true, false, false]);
     }
 
     #[test]

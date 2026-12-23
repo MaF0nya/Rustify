@@ -19,9 +19,28 @@ const REACH: usize = 32; // notes on each side of a place that are compared: 8 s
 const APART: usize = 32; // notes between two changes
 const READ: std::time::Duration = std::time::Duration::from_millis(20); // Windows keeps only 30 ms of this sound, whatever is asked for
 
+/// How loud the song is, five milliseconds a number; 0: not heard yet.
+pub type Wave = Arc<Mutex<Vec<u8>>>;
+pub const FINE: u32 = 5;
+const DRIFT: i64 = 40; // milliseconds by which the clock may be wrong before the sound is put to another place
+
+/// The loudest moment between two times, if at least a half of it was heard.
+pub fn loudest(wave: &[u8], from: u32, to: u32) -> Option<u8> {
+    let (from, to) = ((from / FINE) as usize, (to / FINE) as usize);
+    let part = wave.get(from..to.max(from + 1).min(wave.len()))?;
+    if part.is_empty() || part.iter().filter(|l| **l > 0).count() * 2 < part.len() { return None; }
+    part.iter().copied().max()
+}
+
+/// Whether almost all of a song was heard; `cut` milliseconds of it are never played.
+pub fn complete(wave: &[u8], cut: u32) -> bool { !wave.is_empty() && (wave.iter().filter(|l| **l > 0).count() + (cut / FINE) as usize) * 100 >= wave.len() * 90 }
+
+/// Decibels as a number from 1 to 255.
+fn level(decibels: f32) -> u8 { ((decibels + 42.0) * 6.6).clamp(1.0, 255.0) as u8 }
+
 /// What plays now, told by the window.
 #[derive(Clone, Default)]
-pub struct Now { pub uri: String, pub length: u32, pub position: Position, pub playing: bool, pub volume: u8, pub cut: u32 }
+pub struct Now { pub uri: String, pub length: u32, pub position: Position, pub playing: bool, pub volume: u8, pub cut: u32, pub known: bool, pub wave: Wave }
 
 type Note = [f32; FEATURES];
 
@@ -95,13 +114,35 @@ fn hear(shared: &Mutex<Now>, post: &Post) -> Result<()> {
     let (mut sound, mut fresh, mut told) = (vec![0f32; WINDOW], 0usize, 0);
     let hop = (RATE * STEP / 1000) as usize;
     let mut on = true;
+    let grain = (RATE * FINE) as f32 / 1000.0; // samples in one number of the fine curve
+    let mut end: Option<i64> = None; // the moment of the song at which the last sample was heard
     loop {
-        if on { for _ in 0..5 { std::thread::sleep(READ); fresh += read(&capture, &mut sound)?; } } else { std::thread::sleep(std::time::Duration::from_millis(500)); }
+        let mut came = 0;
+        if on { for _ in 0..5 { std::thread::sleep(READ); came += read(&capture, &mut sound)?; } fresh += came; } else { std::thread::sleep(std::time::Duration::from_millis(500)); }
         let now = shared.lock().unwrap().clone();
         if now.uri != song.uri { break; }
         if now.playing != on { on = now.playing; unsafe { if on { client.Start()? } else { client.Stop()? } } }
-        if !on { continue; }
+        if !on { end = None; continue; }
         let at = now.position.now(sky::now_ms() as u64, now.length);
+        // the samples follow each other without a gap, only the clock trembles: so the place goes on from the last one
+        if now.playing && now.volume > 0 && at > 0 {
+            let guess = end.map(|e| e + came as i64 * 1000 / RATE as i64).filter(|g| (g - at as i64).abs() < DRIFT).map_or(at as i64, |g| g + (at as i64 - g) / 16);
+            end = Some(guess);
+            let (new, mut wave) = (&sound[sound.len() - came..], now.wave.lock().unwrap());
+            for (n, piece) in new.chunks(grain as usize).enumerate() {
+                let ms = guess - ((came as f32 - n as f32 * grain.floor()) * 1000.0 / RATE as f32) as i64;
+                let loud = (piece.iter().map(|s| s * s).sum::<f32>() / piece.len() as f32).sqrt() / loudness(now.volume) as f32;
+                if ms >= 0 && let Some(place) = wave.get_mut((ms / FINE as i64) as usize) { *place = level(20.0 * loud.max(1e-6).log10()); }
+            }
+        } else { end = None; }
+        if now.known {
+            // the parts were found another time, only the fine curve is missing
+            fresh = 0;
+            let from = sound.len() - WINDOW;
+            sound.drain(..from);
+            if complete(&now.wave.lock().unwrap(), now.cut) { post.send(Event::Heard(song.uri.clone())); break; }
+            continue;
+        }
         while fresh >= hop {
             fresh -= hop;
             let end = sound.len() - fresh;
@@ -187,7 +228,7 @@ impl Fourier {
 /// The places where the song changes, and a bar of loudness for every second.
 fn parts(notes: &[Option<Note>]) -> Parts {
     let per_second = 1000 / STEP as usize;
-    let loud = notes.chunks(per_second).map(|c| { let known: Vec<f32> = c.iter().flatten().map(|n| n[20]).collect(); if known.is_empty() { 0 } else { ((known.iter().sum::<f32>() / known.len() as f32 + 42.0) * 6.6).clamp(1.0, 255.0) as u8 } }).collect();
+    let loud = notes.chunks(per_second).map(|c| { let known: Vec<f32> = c.iter().flatten().map(|n| n[20]).collect(); if known.is_empty() { 0 } else { level(known.iter().sum::<f32>() / known.len() as f32) } }).collect();
     let known: Vec<&Note> = notes.iter().flatten().collect();
     if known.len() < 4 * REACH { return Parts { marks: vec![], loud }; }
     // every feature counts from its own middle and in its own steps
@@ -229,6 +270,13 @@ fn parts(notes: &[Option<Note>]) -> Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fine_curve_knows_what_was_heard() {
+        let wave = [vec![9u8; 90], vec![0; 10]].concat();
+        assert_eq!((loudest(&wave, 0, 50), loudest(&wave, 440, 500), loudest(&wave, 460, 500), loudest(&wave, 900, 950)), (Some(9), None, None, None));
+        assert!(complete(&wave, 0) && !complete(&wave[20..], 0) && complete(&wave[20..], 50) && !complete(&[], 0));
+    }
 
     /// Tones with a beat, `seconds` long.
     fn music(tones: &[f32], loud: f32, seconds: f32) -> Vec<f32> {

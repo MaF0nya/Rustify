@@ -90,7 +90,7 @@ fn list(ui: &Ui, side: crate::model::Side) {
             if line.bottom() < area.y || line.y > area.bottom() { continue; }
             let action = if devices { Action::Device(ui.s.devices[n].id.clone()) } else { Action::QueueRow(n) };
             let on = ui.on(&action);
-            if on > 0.0 { d.fill(line, 4.0, Color(ui.t.row, on)); }
+            if on > 0.0 { d.fill(line, 8.0, Color(ui.t.row, 0.16 * on)); }
             let picture = rect(line.x + 8.0, line.y + 8.0, 40.0, 40.0);
             let (name, below, color) = if devices {
                 let device = &ui.s.devices[n];

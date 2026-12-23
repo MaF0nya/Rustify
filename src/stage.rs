@@ -1,6 +1,6 @@
 //! The interface in pieces that can move: the panes of the window, what is left of them for a moment after a change, and the sheets that lie over
 //! everything. A pane that changes is drawn anew only once; the old and the new picture are moved by Windows.
-use crate::motion::{self, Glide, ease, fade, opacity};
+use crate::motion::{self, Glide, Swing, ease, fade, opacity};
 use crate::window::{draw_in, draw_on, new_surface};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::{Common::*, *};
@@ -177,128 +177,169 @@ impl Stage {
     }
 }
 
-/// The round cover: it turns while the music plays, and rolls away when another song comes.
-pub struct Wheel { pub root: IDCompositionVisual2, disc: Option<Disc>, gone: Vec<(IDCompositionVisual2, f64)> }
+/// The covers: that of the song in the middle, half of the one before at its left and of the next one at its right. When another song comes, all of them
+/// roll on by one place. The middle one sways a little while the music plays, and its light breathes.
+pub struct Wheel { pub root: IDCompositionVisual2, discs: Vec<Disc>, gone: Vec<(IDCompositionVisual2, f64)>, seat: Seat }
 
-struct Disc { outer: IDCompositionVisual2, inner: IDCompositionVisual2, song: String, size: u32, center: (f32, f32), angle: f32, speed: f32, since: f64, roll: Option<(Glide, f32)> }
+/// What a disc shows: the address of the song and that of its picture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Face { pub song: String, pub picture: String }
 
-pub const TURN: f32 = 360.0 / 25.0; // degrees a second
+/// The pictures of a disc: whole, and faded out for its places at the left and at the right.
+#[derive(Clone)]
+pub struct Skin { pub whole: IDCompositionSurface, pub sides: Option<[IDCompositionSurface; 2]> }
+
+/// Where the discs are, in pixels: the middle, how far the others are from it, the radius, the side of the pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seat { pub center: (f32, f32), pub gap: f32, pub radius: f32, pub side: u32, pub alone: bool }
+
+pub const SMALL: f32 = 0.6; // the discs at the sides against the middle one
+pub const TILT: f32 = 50.0; // degrees: as far as they have rolled
 const ROLL: f32 = 0.75; // seconds
 
+struct Disc {
+    face: Face, place: i32, side: u32, outer: IDCompositionVisual2, inner: IDCompositionVisual2, whole: IDCompositionVisual2, sides: Vec<IDCompositionVisual2>, glow: Option<IDCompositionVisual2>,
+    x: Glide, y: Glide, seen: Glide, full: Glide, tilt: Swing, size: Swing, light: Swing,
+}
+
+impl Seat {
+    fn x(&self, place: i32) -> f32 { self.center.0 + self.gap * place as f32 }
+    fn seen(&self, place: i32) -> f32 { if place == 0 || place.abs() == 1 && !self.alone { 1.0 } else { 0.0 } }
+}
+
 impl Disc {
-    /// The angle now and how fast it grows.
-    fn angle(&self, now: f64) -> f32 {
-        self.angle + self.speed * (now - self.since) as f32 + self.roll.map_or(0.0, |(way, radius)| (way.at(now).0 - way.to()) / radius * 180.0 / std::f32::consts::PI)
+    /// Sends it to a place; `time` 0 puts it there at once.
+    fn go(&mut self, composition: &IDCompositionDesktopDevice, seat: &Seat, place: i32, seen: f32, playing: bool, time: f32) -> Result<()> {
+        let middle = place == 0;
+        let size = if middle { 1.0 } else { SMALL };
+        let time = time.max(1e-3);
+        self.place = place;
+        self.x.go(seat.x(place), time, 0.0, 0.0);
+        self.y.go(seat.center.1, time, 0.0, 0.0);
+        self.seen.go(seen, time * if seen > 0.0 { 0.8 } else { 1.0 }, 0.0, 0.0);
+        self.full.go(if middle { 1.0 } else { 0.0 }, time, 0.0, 0.0);
+        self.size.go(size, time, playing && middle);
+        self.tilt.go(TILT * place.clamp(-1, 1) as f32, time, playing && middle);
+        self.light.go(if playing && middle { 0.25 } else { 0.0 }, time.max(0.6), playing && middle);
+        self.move_on(composition)
     }
 
-    /// Rolls along `way` (pixels from its place) and keeps turning.
-    fn turn(&mut self, composition: &IDCompositionDesktopDevice) -> Result<()> {
+    /// The music starts or stops.
+    fn play(&mut self, composition: &IDCompositionDesktopDevice, playing: bool) -> Result<()> {
+        self.size.go(1.0, 0.6, playing);
+        self.tilt.go(0.0, 0.6, playing);
+        self.light.go(if playing { 0.25 } else { 0.0 }, 0.6, playing);
+        self.move_on(composition)
+    }
+
+    fn move_on(&self, composition: &IDCompositionDesktopDevice) -> Result<()> {
+        let half = self.side as f32 / 2.0;
         unsafe {
-            let turn = composition.CreateRotateTransform()?;
-            let half = self.size as f32 / 2.0;
-            turn.SetCenterX2(half)?;
-            turn.SetCenterY2(half)?;
-            let now = motion::now();
-            let mut pieces = Vec::new();
-            if let Some((way, radius)) = self.roll.filter(|r| r.0.ends() > now) {
-                // the way is a cubic, so the turning on it is one too
-                let degrees = 180.0 / std::f32::consts::PI / radius;
-                let mut p = way.piece(now);
-                p.value = self.angle(now);
-                p.speed = p.speed * degrees + self.speed;
-                (p.b, p.c) = (p.b * degrees, p.c * degrees);
-                pieces.push(p);
-                pieces.push(motion::Piece { at: (way.ends() - now) as f32, value: self.angle + self.speed * (way.ends() - self.since) as f32, speed: self.speed, ..Default::default() });
-            } else { pieces.push(motion::Piece { value: self.angle(now) % 360.0, speed: self.speed, ..Default::default() }); }
-            if self.speed == 0.0 && pieces.len() == 1 { turn.SetAngle2(pieces[0].value)?; }
-            else { turn.SetAngle(&motion::endless(composition, now, &pieces)?)?; }
-            self.inner.SetTransform(&turn)
+            for (way, across) in [(&self.x, true), (&self.y, false)] {
+                let curve = way.map(|v| v - half, (way.to() - half).round(), 1.0).curve(composition)?;
+                if across { self.outer.SetOffsetX(&curve)?; } else { self.outer.SetOffsetY(&curve)?; }
+            }
+            let (zoom, turn) = (composition.CreateScaleTransform()?, composition.CreateRotateTransform()?);
+            (zoom.SetCenterX2(half)?, zoom.SetCenterY2(half)?, turn.SetCenterX2(half)?, turn.SetCenterY2(half)?);
+            let size = self.size.curve(composition)?;
+            (zoom.SetScaleX(&size)?, zoom.SetScaleY(&size)?, turn.SetAngle(&self.tilt.curve(composition)?)?);
+            self.outer.SetTransform(&zoom)?;
+            self.inner.SetTransform(&turn)?;
+            fade(&self.outer, &self.seen.curve(composition)?)?;
+            fade(&self.whole, &self.full.curve(composition)?)?;
+            // under the whole picture lies the faded one of the side to which the disc goes or from which it comes
+            for (n, side) in self.sides.iter().enumerate() { if self.place != 0 { opacity(side, if (n == 0) == (self.place < 0) { 1.0 } else { 0.0 })?; } }
+            if let Some(glow) = &self.glow { fade(glow, &self.light.curve(composition)?)?; }
         }
+        Ok(())
     }
 }
 
 impl Wheel {
-    pub fn create(composition: &IDCompositionDesktopDevice) -> Result<Wheel> { Ok(Wheel { root: unsafe { composition.CreateVisual()? }, disc: None, gone: vec![] }) }
+    pub fn create(composition: &IDCompositionDesktopDevice) -> Result<Wheel> { Ok(Wheel { root: unsafe { composition.CreateVisual()? }, discs: vec![], gone: vec![], seat: Seat::default() }) }
 
-
-    /// The part of the window in which the cover may be seen.
+    /// The part of the window in which the covers may be seen.
     pub fn frame(&self, place: Option<RECT>) -> Result<()> { unsafe { match place { Some(place) => self.root.SetClip2(&area(place)), None => self.root.SetClip(None) } } }
 
-    /// Another cover. `toward` 1: the old one rolls away to the left and the new one comes from the right; -1: the other way; 0: at once.
-    /// `reach` is how many pixels they roll; `size` the side of the picture with its ring, `radius` that of the disc itself.
+    pub fn has(&self, face: &Face, side: u32) -> bool { self.discs.iter().any(|d| d.face == *face && d.side == side) }
+
+    /// Shows the covers before, of now and after. `toward` 1: they roll to the left, -1: to the right, 0: nothing rolls. `skins` are the pictures of
+    /// the ones that are new here, `glow` the light behind the middle one.
     #[allow(clippy::too_many_arguments)]
-    pub fn put(&mut self, composition: &IDCompositionDesktopDevice, song: &str, surface: Option<&IDCompositionSurface>, size: u32, radius: f32, center: (f32, f32), toward: f32, reach: f32, playing: bool, show: bool) -> Result<()> {
+    pub fn put(&mut self, composition: &IDCompositionDesktopDevice, faces: &[Option<Face>; 3], skins: &mut Vec<(Face, Skin)>, glow: &IDCompositionSurface, seat: Seat, toward: i32, playing: bool) -> Result<()> {
         let now = motion::now();
-        let old = self.disc.take();
-        let mut angle = 0.0;
-        let mut grown = None;
-        if let Some(mut old) = old {
-            if old.song == song { angle = old.angle(now) % 360.0; grown = Some((old.size as f32 / size as f32, old.center)); }
-            if toward != 0.0 {
-                let mut way = Glide::still(old.roll.map_or(0.0, |r| r.0.at(now).0 - r.0.to()));
-                (old.angle, old.since) = (old.angle(now), now);
-                way.go(-toward * reach, ROLL, 0.0, 0.0);
-                old.angle += way.to() / radius * 180.0 / std::f32::consts::PI;
-                old.roll = Some((way, radius));
-                old.turn(composition)?;
-                unsafe { old.outer.SetOffsetX(&way.map(|v| v + old.center.0 - old.size as f32 / 2.0, way.to() + old.center.0 - old.size as f32 / 2.0, 1.0).curve(composition)?)?; }
-                fade(&old.outer, &ease(composition, 1.0, 0.0, ROLL, 0.0)?)?;
-                self.gone.push((old.outer, now + ROLL as f64));
-            } else if grown.is_none() && surface.is_some() {
-                fade(&old.outer, &ease(composition, 1.0, 0.0, 0.3, 0.3)?)?;
-                self.gone.push((old.outer, now + 0.3));
-            } else { unsafe { self.root.RemoveVisual(&old.outer)?; } }
-        }
-        let Some(surface) = surface else { return Ok(()) };
-        unsafe {
-            let (outer, inner) = (composition.CreateVisual()?, composition.CreateVisual()?);
-            outer.AddVisual(&inner, false, None)?;
-            inner.SetContent(surface)?;
-            inner.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
-            self.root.AddVisual(&outer, false, None)?;
-            let half = size as f32 / 2.0;
-            let (left, top) = ((center.0 - half).round(), (center.1 - half).round());
-            let mut roll = None;
-            outer.SetOffsetY2(top)?;
-            if toward != 0.0 {
-                let mut way = Glide::still(toward * reach);
-                way.go(0.0, ROLL, 0.0, 0.0);
-                outer.SetOffsetX(&way.map(|v| v + left, left, 1.0).curve(composition)?)?;
-                fade(&outer, &ease(composition, 0.0, 1.0, ROLL * 0.8, 0.0)?)?;
-                roll = Some((way, radius));
-            } else { outer.SetOffsetX2(left)?; }
-            if let Some((scale, from)) = grown.filter(|_| show) {
-                // the same cover in another view goes from its old place to the new one
-                let time = 0.45;
-                let zoom = composition.CreateScaleTransform()?;
-                (zoom.SetCenterX2(half)?, zoom.SetCenterY2(half)?);
-                let way = ease(composition, scale, 1.0, time, 0.5)?;
-                (zoom.SetScaleX(&way)?, zoom.SetScaleY(&way)?);
-                outer.SetTransform(&zoom)?;
-                slide(composition, &outer, ((from.0 - half).round(), (from.1 - half).round()), (left, top), time, 0.5)?;
+        let grown = self.seat.side != seat.side && !self.discs.is_empty(); // the same covers in another view
+        let mut old = std::mem::take(&mut self.discs);
+        let from = old.iter().find(|d| d.place == 0).map(|d| (d.face.song.clone(), d.x.at(now).0, d.y.at(now).0, d.side as f32 * d.size.at(now) / seat.side as f32));
+        let time = if toward != 0 { ROLL } else { 0.35 };
+        // the middle one first: it gets the nearest disc if a song is there twice
+        for place in [0, -1, 1] {
+            let Some(face) = &faces[(place + 1) as usize] else { continue };
+            let known = (0..old.len()).filter(|n| old[*n].face == *face && old[*n].side == seat.side).min_by_key(|n| (old[*n].place - toward - place).abs());
+            if let Some(n) = known {
+                let mut disc = old.remove(n);
+                disc.go(composition, &seat, place, seat.seen(place), playing, time)?;
+                self.discs.push(disc);
+                continue;
             }
-            let mut disc = Disc { outer, inner, song: song.into(), size, center, angle, speed: if playing { TURN } else { 0.0 }, since: now, roll };
-            disc.turn(composition)?;
-            self.disc = Some(disc);
+            let Some(n) = skins.iter().position(|s| s.0 == *face) else { continue };
+            // the same song twice needs its pictures twice
+            let skin = if faces.iter().flatten().filter(|f| *f == face).count() > 1 { skins[n].1.clone() } else { skins.remove(n).1 };
+            let mut disc = self.make(composition, face, skin, glow, &seat, place + toward)?;
+            if let Some((_, x, y, size)) = from.as_ref().filter(|f| grown && place == 0 && f.0 == face.song) {
+                // it goes from its old place in the window to the new one
+                (disc.x, disc.y, disc.seen, disc.full) = (Glide::still(*x), Glide::still(*y), Glide::still(1.0), Glide::still(1.0));
+                disc.size = Swing::still(*size, BREATH.0, BREATH.1, true);
+                disc.go(composition, &seat, 0, 1.0, playing, 0.45)?;
+            } else { disc.go(composition, &seat, place, seat.seen(place), playing, time)?; }
+            self.discs.push(disc);
         }
+        for mut disc in old {
+            if grown { unsafe { self.root.RemoveVisual(&disc.outer)?; } continue; }
+            let place = disc.place - toward;
+            disc.go(composition, &seat, place, 0.0, false, time)?;
+            self.gone.push((disc.outer, now + time as f64));
+        }
+        // the middle one lies over the others
+        if let Some(disc) = self.discs.iter().find(|d| d.place == 0) { unsafe { self.root.RemoveVisual(&disc.outer)?; self.root.AddVisual(&disc.outer, false, None)?; } }
+        self.seat = seat;
         Ok(())
     }
 
-    /// The window has another size, or the music starts or stops.
-    pub fn keep(&mut self, composition: &IDCompositionDesktopDevice, center: (f32, f32), playing: bool) -> Result<()> {
-        let Some(disc) = &mut self.disc else { return Ok(()) };
-        if disc.center != center {
-            let half = disc.size as f32 / 2.0;
-            unsafe { disc.outer.SetOffsetX2((center.0 - half).round())?; disc.outer.SetOffsetY2((center.1 - half).round())?; }
-            opacity(&disc.outer, 1.0)?;
-            disc.center = center;
+    fn make(&self, composition: &IDCompositionDesktopDevice, face: &Face, skin: Skin, glow: &IDCompositionSurface, seat: &Seat, place: i32) -> Result<Disc> {
+        unsafe {
+            let new = |content: &IDCompositionSurface, into: &IDCompositionVisual2| -> Result<IDCompositionVisual2> {
+                let visual = composition.CreateVisual()?;
+                visual.SetContent(content)?;
+                visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+                into.AddVisual(&visual, false, None)?;
+                Ok(visual)
+            };
+            let (outer, inner) = (composition.CreateVisual()?, composition.CreateVisual()?);
+            let light = new(glow, &outer)?;
+            opacity(&light, 0.0)?;
+            outer.AddVisual(&inner, false, None)?;
+            let sides = skin.sides.iter().flatten().map(|s| new(s, &inner)).collect::<Result<Vec<_>>>()?;
+            let whole = new(&skin.whole, &inner)?;
+            for side in &sides { opacity(side, 0.0)?; }
+            opacity(&outer, 0.0)?;
+            self.root.AddVisual(&outer, false, None)?;
+            let middle = place == 0;
+            Ok(Disc { face: face.clone(), place, side: seat.side, outer, inner, whole, sides, glow: Some(light),
+                x: Glide::still(seat.x(place)), y: Glide::still(seat.center.1), seen: Glide::still(0.0), full: Glide::still(if middle { 1.0 } else { 0.0 }),
+                tilt: Swing::still(TILT * place.clamp(-1, 1) as f32, 2.2, 9.0, false), size: Swing::still(if middle { 1.0 } else { SMALL }, BREATH.0, BREATH.1, true), light: Swing::still(0.0, 0.35, BREATH.1, true) })
         }
-        let speed = if playing { TURN } else { 0.0 };
-        if disc.speed == speed { return Ok(()); }
-        let now = motion::now();
-        disc.angle += disc.speed * (now - disc.since) as f32;
-        (disc.since, disc.speed) = (now, speed);
-        disc.turn(composition)
+    }
+
+    /// The window has another size, or the music starts or stops. True if the discs were moved.
+    pub fn keep(&mut self, composition: &IDCompositionDesktopDevice, seat: Seat, playing: bool) -> Result<bool> {
+        let moved = self.seat != seat;
+        self.seat = seat;
+        for disc in &mut self.discs {
+            if moved { let place = disc.place; disc.go(composition, &seat, place, seat.seen(place), playing, 0.0)?; }
+            else if disc.place == 0 && disc.size.on() != playing { disc.play(composition, playing)?; }
+        }
+        Ok(moved)
     }
 
     pub fn sweep(&mut self) -> Result<bool> {
@@ -307,6 +348,8 @@ impl Wheel {
         Ok(!self.gone.is_empty())
     }
 }
+
+const BREATH: (f32, f32) = (0.008, 4.5); // how much the cover grows with every breath, and how long one takes
 
 /// The green columns that jump next to the track that plays.
 pub struct Jumpers { pub root: IDCompositionVisual2, shown: Option<((f32, f32), RECT, f32)> }

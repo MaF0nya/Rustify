@@ -30,13 +30,6 @@ impl Glide {
         ((3.0 * way - 2.0 * self.speed * t) / (t * t), (self.speed * t - 2.0 * way) / (t * t * t))
     }
 
-    /// What is left of the way from a moment on.
-    pub fn piece(&self, now: f64) -> Piece {
-        let (b, c) = self.shape();
-        let t = ((now - self.start) as f32).max(0.0);
-        rest(&[Piece { at: 0.0, value: self.from, speed: self.speed, b, c }], t)[0].from_zero()
-    }
-
     /// The value at a moment and its speed.
     pub fn at(&self, now: f64) -> (f32, f32) {
         let t = (now - self.start) as f32;
@@ -64,20 +57,46 @@ impl Glide {
     }
 }
 
+/// A value that goes somewhere and, when `on`, swings there for ever: around its goal, or only above it (`up`), like breathing.
+#[derive(Clone, Copy, Debug)]
+pub struct Swing { way: Glide, begin: f64, on: bool, wide: f32, period: f32, up: bool }
+
+impl Swing {
+    pub fn still(value: f32, wide: f32, period: f32, up: bool) -> Swing { Swing { way: Glide::still(value), begin: 0.0, on: false, wide, period, up } }
+
+    pub fn on(&self) -> bool { self.on }
+
+    pub fn at(&self, now: f64) -> f32 {
+        if !self.on || now < self.begin { return self.way.at(now).0; }
+        let turn = std::f32::consts::TAU * ((now - self.begin) % self.period as f64) as f32 / self.period;
+        self.way.to() + self.wide * if self.up { 1.0 - turn.cos() } else { turn.sin() }
+    }
+
+    pub fn go(&mut self, to: f32, time: f32, on: bool) {
+        let now = now();
+        if self.on && now >= self.begin { self.way = Glide::still(self.at(now)); }
+        self.way.go(to, time, 0.0, 0.0);
+        (self.begin, self.on) = (self.way.ends(), on);
+    }
+
+    pub fn curve(&self, composition: &IDCompositionDesktopDevice) -> Result<IDCompositionAnimation> {
+        unsafe {
+            let (b, c) = self.way.shape();
+            let (way, end) = (self.way, self.way.time.max(1e-3) as f64);
+            let animation = composition.CreateAnimation()?;
+            animation.SetAbsoluteBeginTime((way.start * frequency()) as i64)?;
+            animation.AddCubic(0.0, way.from, way.speed, b, c)?;
+            if !self.on { animation.End(end, way.to)?; }
+            else if self.up { animation.AddSinusoidal(end, way.to + self.wide, self.wide, 1.0 / self.period, -90.0)?; }
+            else { animation.AddSinusoidal(end, way.to, self.wide, 1.0 / self.period, 0.0)?; }
+            Ok(animation)
+        }
+    }
+}
+
 /// A piece of a curve: from `at` seconds on `value + speed·t + b·t² + c·t³`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Piece { pub at: f32, pub value: f32, pub speed: f32, pub b: f32, pub c: f32 }
-impl Piece { fn from_zero(self) -> Piece { Piece { at: 0.0, ..self } } }
-
-/// A curve that begins at a moment of the clock and never ends.
-pub fn endless(composition: &IDCompositionDesktopDevice, start: f64, pieces: &[Piece]) -> Result<IDCompositionAnimation> {
-    unsafe {
-        let animation = composition.CreateAnimation()?;
-        animation.SetAbsoluteBeginTime((start * frequency()) as i64)?;
-        for p in pieces { animation.AddCubic(p.at as f64, p.value, p.speed, p.b, p.c)?; }
-        Ok(animation)
-    }
-}
 
 /// A curve that begins at a moment of the clock and stands still after its `end`.
 pub fn curve(composition: &IDCompositionDesktopDevice, start: f64, pieces: &[Piece], end: (f32, f32)) -> Result<IDCompositionAnimation> {
@@ -134,6 +153,17 @@ mod tests {
         let way = Glide { from: 10.0, speed: 0.0, to: 110.0, start: 5.0, time: 2.0 };
         assert_eq!([4.0, 5.0, 6.0, 7.0, 9.0].map(|t| way.at(t).0), [10.0, 10.0, 60.0, 110.0, 110.0]);
         assert!(way.at(6.99).1 < 3.0);
+    }
+
+    #[test]
+    fn a_swing_begins_where_the_way_ends_and_stops_from_where_it_is() {
+        let mut swing = Swing { way: Glide { from: 0.0, speed: 0.0, to: 10.0, start: 5.0, time: 2.0 }, begin: 7.0, on: true, wide: 2.0, period: 4.0, up: true };
+        assert_eq!([5.0, 7.0, 9.0, 11.0].map(|t| swing.at(t).round()), [0.0, 10.0, 14.0, 10.0]);
+        swing.up = false;
+        assert_eq!([7.0, 8.0, 10.0].map(|t| swing.at(t).round()), [10.0, 12.0, 8.0]);
+        swing.begin = now() - 1.0;
+        swing.go(10.0, 1.0, false);
+        assert!((swing.way.from - 12.0).abs() < 0.1);
     }
 
     #[test]

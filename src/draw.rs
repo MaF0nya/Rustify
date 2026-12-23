@@ -30,7 +30,7 @@ impl Color {
     pub fn fade(self, by: f32) -> Color { Color(self.0, self.1 * by) }
     /// Somewhere between two colours.
     pub fn mix(self, to: Color, part: f32) -> Color { let at = |a: f32, b: f32| a + (b - a) * part; Color(std::array::from_fn(|i| at(self.0[i] as f32, to.0[i] as f32).round() as u8), at(self.1, to.1)) }
-    fn d2d(self) -> D2D1_COLOR_F { D2D1_COLOR_F { r: self.0[0] as f32 / 255.0, g: self.0[1] as f32 / 255.0, b: self.0[2] as f32 / 255.0, a: self.1 } }
+    pub fn d2d(self) -> D2D1_COLOR_F { D2D1_COLOR_F { r: self.0[0] as f32 / 255.0, g: self.0[1] as f32 / 255.0, b: self.0[2] as f32 / 255.0, a: self.1 } }
 }
 pub const WHITE: Color = Color([255; 3], 1.0);
 pub const BLACK: Color = Color([0; 3], 1.0);

@@ -43,7 +43,7 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect) {
     let area = rect(c.left, y, c.right - c.left, ROW);
     let on = ui.on(&Action::Row(n)); // the mouse is over the row
     ui.hit(area.cut(seen), Action::Row(n));
-    if on > 0.0 { d.fill(area, 4.0, Color(ui.t.row, on)); }
+    if on > 0.0 { d.fill(area, 8.0, Color(ui.t.row, 0.16 * on)); }
     let playing = if let Page::List(_) = ui.s.page { ui.s.playing_row == Some(n) } else { ui.s.now.track.as_ref().is_some_and(|t| t.uri == track.uri) };
     let pale = if ui.s.can_play(track) { 1.0 } else { 0.4 };
     let pale = if track.uri.starts_with("demo") { 1.0 } else { pale };

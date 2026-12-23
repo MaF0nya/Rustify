@@ -11,7 +11,7 @@ use crate::motion;
 use crate::own::{self, OWN, Own};
 use crate::panel::{Panel, Press};
 use crate::soloist::{Command, Heard, Playback, Sound};
-use crate::stage::Shift;
+use crate::stage::{self, Face, Seat, Shift};
 use crate::store::{Settings, Store};
 use crate::system;
 use crate::theme::Theme;
@@ -59,16 +59,16 @@ pub struct App {
     panel: Option<Panel>, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
     file: Option<FileSound>, file_number: usize, faded: bool,
     fields: Vec<ui::Written>, selecting: bool, doubled: Option<Instant>, caret: Option<(Field, Input)>, in_front: bool,
-    before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool, own: Own,
+    before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool, wave_known: bool, trail: Vec<Track>, own: Own,
 }
 
 /// What the mouse holds of a cut that is being chosen.
 #[derive(Clone, Copy, PartialEq)]
-enum Grab { End(bool), New(u32), Click(u32) }
+enum Grab { End(bool), New(u32), Click(u32), Look }
 
 /// What is on the turning cover, how large it is, and in which view.
 #[derive(Clone, Default, PartialEq)]
-struct Disc { song: String, picture: String, size: u32, view: (bool, bool) }
+struct Disc { faces: [Option<Face>; 3], side: u32, view: (bool, bool) }
 
 /// What the picture before showed: where it differs from the next one, the change is played.
 #[derive(Clone, PartialEq)]
@@ -89,7 +89,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, own: Own::default() };
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default() };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
         Ok(app)
@@ -146,7 +146,7 @@ impl App {
     pub fn tell_windows(&mut self) {
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
-        let has = now.track.as_ref().is_some_and(|t| t.cover_large == self.disc.picture); // it is on the disc, so it is on the disk
+        let has = now.track.as_ref().is_some_and(|t| self.disc.faces[1].as_ref().is_some_and(|f| f.picture == t.cover_large)); // it is on the disc, so it is on the disk
         let _ = panel.show(now, self.active || self.file.is_some() || self.start_uri.is_some() || !now.playing, |address| store.bytes("pictures", address), has);
     }
 
@@ -248,7 +248,11 @@ impl App {
     }
 
     /// Takes away what has finished its movement.
-    pub fn faded(&mut self) { if !matches!(self.layers.sweep(), Ok(true)) { unsafe { let _ = KillTimer(Some(self.window), FADED); } } let _ = self.layers.commit(); }
+    pub fn faded(&mut self) {
+        let moving = matches!(self.layers.sweep(), Ok(true));
+        let _ = self.layers.commit();
+        if !moving { unsafe { let _ = KillTimer(Some(self.window), FADED); } self.layers.trim(); }
+    }
 
     /// Shows the lyrics where the song is. Windows moves them; this is only needed when another line begins or the song jumps.
     pub fn words(&mut self) -> Result<()> {
@@ -355,37 +359,59 @@ impl App {
         }
     }
 
-    /// Puts the cover on the disc, lets it roll away when another song comes, and lets Windows turn it while the music plays.
+    /// Puts the covers on their discs and lets them roll on when another song comes. Windows moves them.
     fn turn(&mut self) -> Result<()> {
         let ((x, y), radius) = player::cover(&self.state);
         let scale = self.scale();
         let (size, ring) = ((radius * 2.0 * scale).round() as u32, (ROLLED * scale).ceil() as u32);
-        let new = Disc { song: self.state.now.track.as_ref().map(|t| t.uri.clone()).unwrap_or_default(), picture: self.state.now.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default(), size, view: (self.state.cinema, self.state.mini) };
-        let center = (x * scale, y * scale);
+        // they are seen in the right column, or in the left part of the large view
+        let (panes, cinema) = (ui::panes(&self.state), self.state.cinema);
+        let way = if cinema { rect(0.0, 0.0, panes[0].w.min(panes[4].w), self.state.height) } else { rect(panes[2].x, 0.0, panes[2].w, panes[2].bottom() + 40.0) }; // the light reaches behind the title
+        let edge = (x - way.x).min(way.right() - x) * scale; // from the middle to the side of the column
+        let seat = Seat { center: (x * scale, y * scale), gap: if cinema { way.w / 2.0 * scale } else { edge * 0.86 }, radius: size as f32 / 2.0, side: size + 2 * ring, alone: cinema };
         let playing = self.state.now.playing && (self.demo.is_none() || self.state.now.position.moving);
-        let Layers { composition, wheel, .. } = &mut self.layers;
-        if self.disc == new { return wheel.keep(composition, center, playing); }
-        let light = if new.view.0 { crate::draw::WHITE } else { self.theme.text.into() };
-        let mut bytes = None;
-        if !new.picture.is_empty() {
-            let key = (new.picture.clone(), size, size);
+        let face = |t: Option<&Track>| t.map(|t| Face { song: t.uri.clone(), picture: if t.cover_large.is_empty() { t.cover.clone() } else { t.cover_large.clone() } });
+        let now = face(self.state.now.track.as_ref());
+        let beside = |t: &Option<Track>| face(t.as_ref().filter(|_| now.is_some() && !cinema));
+        let mut faces = [beside(&self.state.prev), now.clone(), beside(&self.state.next)];
+        // covers that were asked for while the user hurried through the songs, and are not needed any more
+        self.assets.pictures.borrow_mut().retain(|key, entry| entry.1 < u64::MAX / 2 || faces.iter().flatten().any(|f| f.picture == key.0) && [size, backdrop::SIDE].contains(&key.1));
+        let mut found = vec![];
+        for n in 0..3 {
+            let Some(face) = &faces[n] else { continue };
+            if face.picture.is_empty() || self.layers.wheel.has(face, seat.side) || found.iter().any(|f: &(Face, _)| f.0 == *face) { continue; }
+            let key = (face.picture.clone(), size, size);
             let mut pictures = self.assets.pictures.borrow_mut();
             match pictures.remove(&key).map(|p| p.0) { // its pixels are on the disc soon
-                Some(Picture::Pixels(found)) => bytes = Some(found),
-                Some(Picture::Missing) => {}
-                Some(_) => { pictures.insert(key, (Picture::Asked, u64::MAX / 2)); return Ok(()); }
-                None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); self.assets.wanted.borrow_mut().push(key); drop(pictures); self.fetch(); return Ok(()); }
+                Some(Picture::Pixels(pixels)) => { found.push((face.clone(), pixels)); continue; }
+                Some(Picture::Missing) => { found.push((face.clone(), vec![])); continue; }
+                Some(_) => { pictures.insert(key, (Picture::Asked, u64::MAX / 2)); }
+                None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); self.assets.wanted.borrow_mut().push(key); drop(pictures); self.fetch(); }
             }
+            // the others come when their picture is there; without the middle one nothing changes yet
+            if n == 1 { for (face, pixels) in found { self.assets.pictures.borrow_mut().insert((face.picture, size, size), (Picture::Pixels(pixels), u64::MAX / 2)); } return Ok(()); }
+            faces[n] = None;
         }
-        let surface = if self.state.now.track.is_some() { Some(window::disc(composition, &self.assets, scale, size, ring, bytes.as_deref(), light, self.theme.card.into())?) } else { None };
-        let (same, first, view) = (self.disc.song == new.song, self.disc.size == 0, self.disc.view != new.view);
-        let toward = if same || first || view { 0.0 } else { std::mem::replace(&mut self.toward, 1.0) };
-        // it rolls through the right column, or through the left part of the large view
-        let panes = ui::panes(&self.state);
-        let way = if new.view.0 { rect(0.0, 0.0, panes[0].w.min(panes[4].w), self.state.height) } else { rect(panes[2].x, 0.0, panes[2].w, panes[2].bottom()) };
-        let reach = (way.w / 2.0 + radius * 0.6) * scale;
-        if view || toward == 0.0 { wheel.frame(None)?; } else { wheel.frame(Some(pixels(way, scale)))?; }
-        wheel.put(composition, &new.song, surface.as_ref(), size + 2 * ring, size as f32 / 2.0, center, toward, reach, playing, view && !first)?;
+        let new = Disc { faces, side: seat.side, view: (cinema, self.state.mini) };
+        let Layers { composition, wheel, .. } = &mut self.layers;
+        if self.disc == new {
+            if wheel.keep(composition, seat, playing)? { wheel.frame(Some(pixels(way, scale)))?; }
+            return Ok(());
+        }
+        let light = if cinema { crate::draw::WHITE } else { self.theme.text.into() };
+        let mut skins = vec![];
+        for face in new.faces.iter().flatten() {
+            if wheel.has(face, seat.side) || skins.iter().any(|s: &(Face, _)| s.0 == *face) { continue; }
+            let bytes = found.iter().find(|f| f.0 == *face).map(|f| f.1.as_slice()).filter(|b| !b.is_empty());
+            let fade = (!cinema).then(|| (-0.4 * seat.radius, (edge - seat.gap) / stage::SMALL));
+            skins.push((face.clone(), window::disc(composition, &self.assets, scale, size, ring, bytes, light, self.theme.card.into(), fade)?));
+        }
+        let song = |d: &Disc| d.faces[1].as_ref().map(|f| f.song.clone());
+        let (same, first, view) = (song(&self.disc) == song(&new), song(&self.disc).is_none(), self.disc.side != new.side || self.disc.view != new.view);
+        let toward = if same || first || view { 0 } else { std::mem::replace(&mut self.toward, 1.0) as i32 };
+        wheel.frame(if view { None } else { Some(pixels(way, scale)) })?;
+        let glow = window::glow(composition, seat.side, seat.radius, light)?;
+        wheel.put(composition, &new.faces, &mut skins, &glow, seat, toward, playing)?;
         self.disc = new;
         Ok(())
     }
@@ -512,11 +538,12 @@ impl App {
             match event {
                 Event::Picture(key, pixels) => if let Some(entry) = self.assets.pictures.borrow_mut().get_mut(&key) { entry.0 = pixels.map_or(Picture::Missing, Picture::Pixels); },
                 Event::Parts(uri, parts, whole) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
-                    if whole { self.store.keep("parts", &uri, &parts); self.parts_known = true; self.ear = None; }
+                    if whole { self.store.keep("parts", &uri, &parts); self.parts_known = true; }
                     // the guess by the lyrics covers the whole song, what was heard so far does not
                     if whole || !matches!(&self.state.lyrics, Lyrics::Timed(_)) { self.state.parts.marks = parts.marks; }
                     self.state.parts.loud = parts.loud;
                 },
+                Event::Heard(uri) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.keep_wave(); self.wave_known = true; self.ear = None; },
                 Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
                 Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard) }
                 Event::Press(press) => self.media(press),
@@ -813,6 +840,11 @@ impl App {
 
     fn set_track(&mut self, track: Track) {
         if self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri) { return; }
+        // back to the song before: its cover comes from the left
+        let is = |t: &Option<Track>| t.as_ref().is_some_and(|t| t.uri == track.uri);
+        if is(&self.state.prev) && !is(&self.state.next) { self.toward = -1.0; }
+        self.keep_wave();
+        if self.trail.last().is_some_and(|t| t.uri == track.uri) { self.trail.pop(); } else if let Some(old) = self.state.now.track.clone() { self.trail.push(old); if self.trail.len() > 100 { self.trail.remove(0); } }
         let track = self.known(&track.uri).cloned().unwrap_or(track);
         if self.start_uri.is_some() || self.queued_by_user().is_none_or(|t| t.uri != track.uri) { self.state.left_at = track.uri.clone(); } // else it is put in between
         // the user has chosen another song than the one that waits in Spotify's queue: it cannot be taken out, only skipped later
@@ -825,6 +857,9 @@ impl App {
         (self.before, self.trial, self.grab, self.marked, self.state.cutter) = (None, None, None, None, None);
         let known = self.store.read("parts", &uri);
         self.parts_known = known.is_some();
+        let wave = self.store.bytes("waves", &uri).filter(|w| w.len() == (track.ms / listen::FINE) as usize).unwrap_or_else(|| vec![0; (track.ms / listen::FINE) as usize]);
+        self.wave_known = listen::complete(&wave, 0);
+        self.state.wave = listen::Wave::new(std::sync::Mutex::new(wave));
         self.state.parts = known.unwrap_or_default();
         self.state.cuts = self.store.read("cuts", &uri).unwrap_or_default();
         self.state.shift = self.store.read("shifts", &uri).unwrap_or(0);
@@ -834,6 +869,12 @@ impl App {
         self.order_rows();
         self.find_next();
         self.send(Command::GetQueue);
+    }
+
+    /// Remembers what was heard of the song that plays, also when it was not all of it.
+    fn keep_wave(&self) {
+        let (Some(track), wave) = (&self.state.now.track, self.state.wave.lock().unwrap()) else { return };
+        if self.demo.is_none() && !self.wave_known && wave.iter().any(|l| *l > 0) { self.store.keep_bytes("waves", &track.uri, &wave); }
     }
 
     /// Looks for the lyrics of a song: here first, then in the net. `anew` when it has got another name.
@@ -866,6 +907,7 @@ impl App {
         // while a file plays, Spotify's own order stands still
         let queue: Vec<(Track, bool)> = self.state.queue.iter().filter(|q| q.1 || self.file.is_none()).cloned().collect();
         self.state.upcoming = upcoming(&queue, [self.ours.as_deref(), self.stale.as_deref()], self.in_order(false, 50));
+        self.state.prev = self.next_in_order(true).or_else(|| self.trail.last().cloned());
         self.state.next = if self.state.now.repeat == Repeat::Track { self.state.now.track.clone() } else { self.queued_by_user().cloned().or_else(|| self.next_in_order(false)).or_else(|| queue.first().map(|q| q.0.clone())) };
         // its cover comes from the net in time, so that it can roll in at once
         if let Some(address) = self.state.next.as_ref().map(|t| t.cover_large.clone()).filter(|a| a.starts_with("http") && self.store.bytes("pictures", a).is_none()) {
@@ -875,7 +917,9 @@ impl App {
     }
 
     /// Starts a song in its list on this computer.
-    fn start(&mut self, context: String, uri: Option<String>, ms: u32) {
+    fn start(&mut self, mut context: String, uri: Option<String>, ms: u32) {
+        // songs that were started by hand are in a list that lives only as long as they play: then a playlist with this song goes on
+        if !can_start(&context) && let Some(uri) = &uri { context = self.state.lists.values().find(|l| l.mine && l.tracks.iter().any(|t| t.uri == *uri)).map_or(String::new(), |l| context_of(&l.uri, &self.state.me.uri)); }
         let file = uri.as_ref().and_then(|uri| self.state.files.get(uri)).cloned();
         if file.is_none() && uri.as_ref().is_some_and(|uri| uri.contains(":local:")) { return self.say(NO_FILE); }
         self.file = None;
@@ -1089,8 +1133,8 @@ impl App {
     fn hear(&mut self, track: &Track) {
         if self.demo.is_some() { return; }
         let playing = self.state.now.playing && (self.active || self.file.is_some()) && self.start_uri.is_none();
-        let now = || listen::Now { uri: track.uri.clone(), length: track.ms, position: self.state.now.position, playing, volume: self.state.now.volume, cut: self.state.cuts.iter().map(|c| c.1 - c.0).sum() };
-        if self.parts_known { self.ear = None; return; }
+        let now = || listen::Now { uri: track.uri.clone(), length: track.ms, position: self.state.now.position, playing, volume: self.state.now.volume, cut: self.state.cuts.iter().map(|c| c.1 - c.0).sum(), known: self.parts_known, wave: self.state.wave.clone() };
+        if self.parts_known && self.wave_known { self.ear = None; return; }
         if let Some(ear) = self.ear.as_ref().filter(|e| e.hears(&track.uri)) { ear.tell(now()); }
         else if playing && track.ms > 20_000 { self.ear = Some(listen::Ear::listen(now(), self.post.clone())); }
     }
@@ -1118,10 +1162,13 @@ impl App {
 
     /// The moment of the song under the mouse; a mark that is not farther than `reach` units attracts it.
     fn under_mouse(&self, reach: f32) -> u32 {
-        let area = if self.state.cutter.as_ref().is_some_and(|c| c.open) { ui::cut::wave(&self.state) } else { player::progress(&self.state) };
         let length = self.state.length();
-        let ms = (((self.state.mouse.0 - area.x) / area.w).clamp(0.0, 1.0) * length as f32) as u32;
-        cuts::snap(&self.state.parts.marks, length, ms, (reach / area.w * length as f32) as u32)
+        let part = |area: Rect| (self.state.mouse.0 - area.x) / area.w;
+        let (area, ms, seen) = match self.state.cutter.as_ref().filter(|c| c.open) {
+            Some(cutter) => { let area = ui::cut::wave(&self.state); (area, cutter.at(part(area)), cutter.view.1 - cutter.view.0) }
+            None => { let area = player::progress(&self.state); (area, (part(area).clamp(0.0, 1.0) * length as f32) as u32, length) }
+        };
+        cuts::snap(&self.state.parts.marks, length, ms, (reach / area.w * seen as f32) as u32)
     }
 
     /// The right button on the bar of the song begins a cut, and pulls it.
@@ -1143,7 +1190,7 @@ impl App {
             old = self.state.cuts.iter().position(|c| (c.0..c.1).contains(&at));
             (from, to) = old.map_or_else(|| cuts::part(&self.state.parts.marks, self.state.length(), at), |n| self.state.cuts[n]);
         }
-        self.state.cutter = Some(Cutter { from, to, old, end: true, open: true });
+        self.state.cutter = Some(Cutter::open(from, to, old, self.state.length()));
         self.state.focus = None;
         self.dirty = true;
     }
@@ -1160,10 +1207,10 @@ impl App {
 
     /// The left button in the window: takes an end of the cut, or begins another one.
     fn take(&mut self) {
-        let (area, length) = (ui::cut::wave(&self.state), self.state.length());
+        let area = ui::cut::wave(&self.state);
         let ms = self.under_mouse(0.0);
         let Some(cutter) = &mut self.state.cutter else { return };
-        let away = |end: u32| (area.x + area.w * end as f32 / length as f32 - self.state.mouse.0).abs();
+        let away = { let c = cutter.clone(); let x = self.state.mouse.0; move |end: u32| (area.x + area.w * c.part(end) - x).abs() };
         let end = away(cutter.to) < away(cutter.from);
         if away(cutter.to).min(away(cutter.from)) <= 9.0 { cutter.end = end; self.grab = Some(Grab::End(end)); } else { self.grab = Some(Grab::Click(ms)); }
         self.dirty = true;
@@ -1174,9 +1221,14 @@ impl App {
         let Some(cutter) = &self.state.cutter else { return };
         let (from, to) = (cutter.from, cutter.to);
         match self.grab {
+            Some(Grab::Look) => {
+                let (area, length) = (ui::cut::whole(&self.state), self.state.length());
+                let ms = (((self.state.mouse.0 - area.x) / area.w).clamp(0.0, 1.0) * length as f32) as u32;
+                if let Some(cutter) = &mut self.state.cutter { cutter.look(ms, length); }
+            }
             Some(Grab::End(false)) => self.choose(ms.min(to.saturating_sub(cuts::SHORTEST)), to),
             Some(Grab::End(true)) => self.choose(from, ms.max(from + cuts::SHORTEST)),
-            Some(Grab::Click(start)) => if ms.abs_diff(start) as f32 > 4.0 / ui::cut::wave(&self.state).w * self.state.length() as f32 { self.grab = Some(Grab::New(start)); self.pull(); },
+            Some(Grab::Click(start)) => if ms.abs_diff(start) as f32 > 4.0 / ui::cut::wave(&self.state).w * (cutter.view.1 - cutter.view.0) as f32 { self.grab = Some(Grab::New(start)); self.pull(); },
             Some(Grab::New(start)) => if let Some(cutter) = &mut self.state.cutter { (cutter.from, cutter.to, cutter.end) = (start.min(ms), start.max(ms), ms >= start); if cutter.open { let (from, to) = (cutter.from, cutter.to); self.choose(from, to); } },
             None => {}
         }
@@ -1187,7 +1239,8 @@ impl App {
     fn click_wave(&mut self, ms: u32) {
         if let Some(n) = self.state.cuts.iter().position(|c| (c.0..c.1).contains(&ms)).filter(|n| self.state.cutter.as_ref().is_some_and(|c| c.old != Some(*n))) {
             let (from, to) = self.state.cuts[n];
-            (self.state.cutter, self.trial) = (Some(Cutter { from, to, old: Some(n), end: true, open: true }), None);
+            let view = self.state.cutter.as_ref().map_or((0, self.state.length()), |c| c.view);
+            (self.state.cutter, self.trial) = (Some(Cutter { view, ..Cutter::open(from, to, Some(n), 0) }), None);
             self.dirty = true;
         } else { self.seek(ms); }
     }
@@ -1197,6 +1250,8 @@ impl App {
         let Some(cutter) = &self.state.cutter else { return };
         let (from, to) = (cutter.from, cutter.to);
         if cutter.end { self.choose(from, to.saturating_add_signed(by).max(from + cuts::SHORTEST)); } else { self.choose(from.saturating_add_signed(by).min(to.saturating_sub(cuts::SHORTEST)), to); }
+        let length = self.state.length();
+        if let Some(cutter) = &mut self.state.cutter { cutter.follow(length); }
     }
 
     /// Alt+S: the first press marks the beginning, the second the end, as in the plugin.
@@ -1205,7 +1260,7 @@ impl App {
         let at = self.state.position();
         match self.marked.take().filter(|from| at > from + cuts::SHORTEST) {
             None => { self.marked = Some(at); self.say(&format!("Начало: {}. Alt+S ещё раз отметит конец", cuts::time(at))); }
-            Some(from) => { self.state.cutter = Some(Cutter { from, to: at, old: None, end: true, open: true }); self.dirty = true; }
+            Some(from) => { self.state.cutter = Some(Cutter::open(from, at, None, self.state.length())); self.dirty = true; }
         }
     }
 
@@ -1222,6 +1277,7 @@ impl App {
     pub fn press(&mut self) {
         self.pressed = self.under();
         if self.pressed == Some(Action::Wave) { return self.take(); }
+        if self.pressed == Some(Action::Look) { self.grab = Some(Grab::Look); return self.pull(); }
         if let Some(Action::Slide(bar)) = self.pressed { self.drag = Some(bar); return self.slide(bar); }
         if let Some(Action::Focus(field)) = self.pressed {
             // the third press selects everything, as in a browser
@@ -1272,7 +1328,12 @@ impl App {
         _ if self.state.mouse.0 > ui::columns(&self.state).side && (ui::TOP..340.0).contains(&self.state.mouse.1) => self.act(Action::TrackMenu), _ => {} } }
 
     pub fn wheel(&mut self, steps: f32) {
-        if self.state.cutter.is_some() { return self.nudge(steps as i32 * 100); }
+        if self.state.cutter.is_some() {
+            let (area, x, length) = (ui::cut::wave(&self.state), self.state.mouse.0, self.state.length());
+            if let Some(cutter) = &mut self.state.cutter { cutter.zoom(steps, ((x - area.x) / area.w).clamp(0.0, 1.0), length); }
+            self.dirty = true;
+            return;
+        }
         if self.state.menu.is_some() || self.state.dialog || self.state.ask_update || self.state.editing.is_some() { return; }
         self.frame = if self.moving() { self.frame } else { Instant::now() };
         if self.under() == Some(Action::Slide(Bar::Volume)) { let v = (self.state.now.volume as f32 + steps * 5.0).clamp(0.0, 100.0) as u8; return self.volume(v); }
@@ -1431,6 +1492,7 @@ impl App {
             Action::Mix => if let Page::List(uri) = self.state.page.clone() { self.state.now.shuffle = true; self.send(Command::Shuffle(true)); self.play_list(&uri); },
             Action::Previous => self.skip(true),
             Action::Next => self.skip(false),
+            Action::Before => if self.demo.is_some() { self.skip(true) } else if let Some(track) = self.state.prev.clone() { self.start(self.state.now.context.clone(), Some(track.uri), 0) },
             Action::Shuffle => { let on = !self.state.now.shuffle; self.state.now.shuffle = on; self.send(Command::Shuffle(on)); self.find_next(); }
             Action::Repeat => {
                 let mode = match self.state.now.repeat { Repeat::Off => Repeat::Context, Repeat::Context => Repeat::Track, Repeat::Track => Repeat::Off };
@@ -1459,6 +1521,7 @@ impl App {
                 (self.before, self.trial) = (from.checked_sub(3000), Some((from, to)));
                 if !self.state.now.playing { self.play_pause(); }
             },
+            Action::CutEnd(end) => { let length = self.state.length(); if let Some(cutter) = &mut self.state.cutter { cutter.near(end, length); } }
             Action::CloseCut => (self.state.cutter, self.trial) = (None, None),
             Action::Cinema => self.cinema(!self.state.cinema),
             Action::ShowLyrics => { self.show_side(Side::Lyrics); self.state.lyrics_folded = false; self.settings.folded = false; }
@@ -1526,7 +1589,7 @@ impl App {
             Action::Close | Action::Quit => unsafe { let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)); },
             Action::FullScreen => self.full_screen(),
             Action::Mini => self.mini(),
-            Action::Words | Action::Wave | Action::Row(_) | Action::Slide(_) | Action::CloseMenu | Action::Nothing | Action::Open(_) => {}
+            Action::Words | Action::Wave | Action::Look | Action::Row(_) | Action::Slide(_) | Action::CloseMenu | Action::Nothing | Action::Open(_) => {}
         }
     }
 
@@ -1600,13 +1663,14 @@ impl App {
             if self.state.typed(field) != before { self.typed(field); }
             return true;
         }
+        let length = self.state.length();
         if let Some(cutter) = self.state.cutter.as_mut().filter(|c| c.open) {
             match key {
                 ESCAPE => self.act(Action::CloseCut),
                 ENTER => self.act(Action::SaveCut),
                 DELETE => self.act(Action::DeleteCut),
-                TAB => cutter.end = !cutter.end,
-                LEFT | RIGHT => { let step = if shift { 1000 } else { 100 }; self.nudge(if key == LEFT { -step } else { step }) }
+                TAB => { let (end, length) = (!cutter.end, length); cutter.end = end; cutter.follow(length); }
+                LEFT | RIGHT => { let step = cutter.step() * if shift { 10 } else { 1 }; self.nudge(if key == LEFT { -step } else { step }) }
                 SPACE => self.play_pause(),
                 _ => return false,
             }

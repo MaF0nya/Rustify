@@ -5,7 +5,7 @@ use crate::backdrop::Backdrop;
 use crate::assets::Assets;
 use crate::draw::{Color, Draw};
 use crate::sky_layer::SkyLayer;
-use crate::stage::{Jumpers, Stage, Wheel};
+use crate::stage::{Jumpers, Skin, Stage, TILT, Wheel};
 pub use crate::surface::{client_size, draw_on, new_surface};
 use crate::verses::Verses;
 use std::mem::size_of;
@@ -147,35 +147,61 @@ pub fn draw_in(surface: &IDCompositionSurface, area: RECT, whole: bool, paint: i
     }
 }
 
-/// The cover, cut out as a disc of `size` pixels, with a ring of light around it that is `ring` pixels wide. Without a picture it is a plate with a note.
-pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f32, size: u32, ring: u32, pixels: Option<&[u8]>, light: Color, plate: Color) -> Result<IDCompositionSurface> {
-    let side = size + 2 * ring;
-    let surface = new_surface(composition, side as i32, side as i32)?;
-    let mut result = Ok(());
-    draw_on(&surface, |context| unsafe {
-        let made = (|| {
+/// The pictures of a cover, cut out as a disc of `size` pixels, with a ring of light around it that is `ring` pixels wide. Without a picture it is a
+/// plate with a note. For the places beside the middle one it fades out between `fade` pixels from its middle, away from the middle one.
+#[allow(clippy::too_many_arguments)]
+pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f32, size: u32, ring: u32, pixels: Option<&[u8]>, light: Color, plate: Color, fade: Option<(f32, f32)>) -> Result<Skin> {
+    let face = |fade: Option<(f32, f32, f32)>| paint(composition, size + 2 * ring, |context| unsafe {
+        let (half, middle) = (size as f32 / 2.0, size as f32 / 2.0 + ring as f32);
+        if let Some((from, to, angle)) = fade {
+            // the disc stands tilted there, so the direction is turned back
+            let (x, y) = (angle.to_radians().cos(), angle.to_radians().sin());
+            let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
+            let stops = context.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&[stop(0.0, 0.9), stop(0.3, 0.72), stop(0.7, 0.24), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let at = |d: f32| windows_numerics::Vector2 { X: middle + d * x, Y: middle + d * y };
+            let brush = context.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: at(from), endPoint: at(to) }, None, &stops)?;
+            let all = D2D_RECT_F { left: -1e5, top: -1e5, right: 1e5, bottom: 1e5 };
+            let layer = D2D1_LAYER_PARAMETERS1 { contentBounds: all, maskTransform: windows_numerics::Matrix3x2::identity(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(Some(brush.cast()?)), ..Default::default() };
+            context.PushLayer(&layer, None);
+            drop(std::mem::ManuallyDrop::into_inner(layer.opacityBrush));
+        }
+        let center = (middle / scale, middle / scale);
+        if let Some(pixels) = pixels {
             let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
-            let (half, middle) = (size as f32 / 2.0, side as f32 / 2.0);
-            let Some(pixels) = pixels else {
-                let d = Draw::new(context, assets, scale)?;
-                let center = (middle / scale, middle / scale);
-                d.circle(center, half / scale, plate);
-                d.icon("note24", center, half / scale * 0.6, light.fade(0.7));
-                d.halo(center, half / scale, light);
-                d.finish();
-                return Ok(());
-            };
             let bitmap = context.CreateBitmap(D2D_SIZE_U { width: size, height: size }, Some(pixels.as_ptr() as _), size * 4, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() })?;
             let brush = context.CreateBitmapBrush(&bitmap, None, None)?;
             brush.SetTransform(&windows_numerics::Matrix3x2::translation(ring as f32, ring as f32));
             context.FillEllipse(&D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: middle, Y: middle }, radiusX: half, radiusY: half }, &brush);
-            let d = Draw::new(context, assets, scale)?;
-            d.halo((middle / scale, middle / scale), half / scale, light);
-            d.finish();
-            Ok(())
-        })();
-        result = made;
-    })?;
+        }
+        let d = Draw::new(context, assets, scale)?;
+        if pixels.is_none() { d.circle(center, half / scale, plate); d.icon("note24", center, half / scale * 0.6, light.fade(0.7)); }
+        d.halo(center, half / scale, light);
+        d.finish();
+        if fade.is_some() { context.PopLayer(); }
+        Ok(())
+    });
+    let sides = match fade { Some((from, to)) => Some([face(Some((from, to, 180.0 + TILT)))?, face(Some((from, to, -TILT)))?]), None => None };
+    Ok(Skin { whole: face(None)?, sides })
+}
+
+/// The light that breathes behind the cover: as large as the picture of the disc.
+pub fn glow(composition: &IDCompositionDesktopDevice, side: u32, radius: f32, light: Color) -> Result<IDCompositionSurface> {
+    paint(composition, side, |context| unsafe {
+        let (middle, reach) = (side as f32 / 2.0, side as f32 / 2.0);
+        let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12).map(|i| { let t = i as f32 / 12.0; D2D1_GRADIENT_STOP { position: (radius + (reach - radius) * t) / reach, color: light.fade(0.8 * (1.0 - t) * (1.0 - t)).d2d() } }).collect();
+        let stops = context.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let center = windows_numerics::Vector2 { X: middle, Y: middle };
+        let brush = context.CreateRadialGradientBrush(&D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center, radiusX: reach, radiusY: reach, ..Default::default() }, None, &stops)?;
+        context.FillEllipse(&D2D1_ELLIPSE { point: center, radiusX: reach, radiusY: reach }, &brush);
+        Ok(())
+    })
+}
+
+/// A new square surface with something on it.
+fn paint(composition: &IDCompositionDesktopDevice, side: u32, paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>) -> Result<IDCompositionSurface> {
+    let surface = new_surface(composition, side as i32, side as i32)?;
+    let mut result = Ok(());
+    draw_on(&surface, |context| result = paint(context))?;
     result.map(|_| surface)
 }
 
