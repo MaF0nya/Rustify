@@ -1565,8 +1565,11 @@ impl App {
             Action::SortBy(order) => self.sort(if order == Order::Own { order.into() } else { self.state.order.pressed(order) }),
             // the menu stays open, so that several columns can be chosen
             Action::Columns | Action::Column(_) => {
-                if let Action::Column(what) = action { self.state.columns[what as usize] ^= true; self.settings.columns = self.state.columns; self.keep_settings(); }
-                let items = std::iter::once(("Столбцы", "", false, Action::Nothing)).chain(Column::ALL.map(|c| (c.words(), "", self.state.columns[c as usize], Action::Column(c)))).collect();
+                if let Action::Column(what) = action { self.state.columns[what as usize] ^= true; self.settings.columns = self.state.columns; self.keep_settings();
+                    let hidden = self.state.columns[what as usize] && what != Column::Length && self.state.list().is_some_and(|l| !ui::playlist::table(&self.state, l).cells.iter().any(|c| c.0 == what));
+                    if hidden { self.say(&format!("«{}» появится, когда окно станет шире", what.words())); } else { self.hush(); }
+                }
+                let items = std::iter::once(("Столбцы", "", false, Action::Columns)).chain(Column::ALL.map(|c| (c.words(), "", self.state.columns[c as usize], Action::Column(c)))).collect();
                 self.open_menu(items);
                 if let (Some(old), Some(new)) = (menu, &mut self.state.menu) && matches!(action, Action::Column(_)) { new.at = old.at; }
             }

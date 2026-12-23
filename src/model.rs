@@ -85,6 +85,8 @@ pub enum Column { Album, By, Added, Released, Length }
 impl Column {
     pub const ALL: [Column; 5] = [Column::Album, Column::By, Column::Added, Column::Released, Column::Length];
     pub fn words(self) -> &'static str { ["Альбом", "Добавлено пользователем", "Дата добавления", "Дата выпуска", "Длительность"][self as usize] }
+    /// The same for a narrow window.
+    pub fn short(self) -> &'static str { ["Альбом", "Добавил", "Дата", "Выпуск", ""][self as usize] }
     pub fn order(self) -> Order { [Order::Album, Order::By, Order::Added, Order::Released, Order::Length][self as usize] }
 }
 
@@ -96,17 +98,28 @@ pub fn day(date: &str) -> String {
     match n[..] { [year, month @ 1..=12, day] => format!("{day} {} {year} г.", MONTHS[month - 1]), _ => date.to_string() }
 }
 
-/// How long ago "2026-12-23T16:38:25Z" was; after four weeks the day itself.
-pub fn ago(date: &str, now_ms: u64) -> String {
+/// How long ago "2026-12-23T16:38:25Z" was; after four weeks the day itself. `short` for a narrow window: "2 нед.", "29.02.24".
+pub fn ago(date: &str, now_ms: u64, short: bool) -> String {
+    let just = if short { "сейчас" } else { "только что" };
     let n: Vec<i64> = date.split(['-', 'T', ':', 'Z', '.']).filter_map(|n| n.parse().ok()).collect();
-    let [year, month, d, hour, minute, ..] = n[..] else { return if date == "9" { "только что".into() } else { String::new() } };
+    let [year, month, d, hour, minute, ..] = n[..] else { return if date == "9" { just.into() } else { String::new() } };
     // the days since 1970, with years that begin in March
     let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d - 1 - 719_468;
     let minutes = (now_ms / 60_000) as i64 - (days * 1440 + hour * 60 + minute);
     let some = |n: i64, one, few, more| format!("{} назад", many(n as u32, one, few, more));
+    if short {
+        return match minutes {
+            ..1 => just.into(),
+            1..60 => format!("{minutes} мин."),
+            60..1440 => format!("{} ч.", minutes / 60),
+            1440..10_080 => format!("{} дн.", minutes / 1440),
+            10_080..40_320 => format!("{} нед.", minutes / 10_080),
+            _ => format!("{d:02}.{month:02}.{:02}", year % 100),
+        };
+    }
     match minutes {
-        ..1 => "только что".into(),
+        ..1 => just.into(),
         1..60 => some(minutes, "минуту", "минуты", "минут"),
         60..1440 => some(minutes / 60, "час", "часа", "часов"),
         1440..10_080 => some(minutes / 1440, "день", "дня", "дней"),
@@ -277,9 +290,9 @@ pub struct State {
 impl State {
     pub fn list(&self) -> Option<&List> { if let Page::List(uri) = &self.page { self.lists.get(uri) } else { None } }
     /// The name of somebody who has added a song.
-    pub fn person<'a>(&'a self, id: &'a str) -> &'a str {
+    pub fn person(&self, id: &str) -> &str {
         let named = self.people.get(id).map(String::as_str).or_else(|| self.lists.values().flat_map(|l| &l.people).find(|p| p.uri == id).map(|p| p.name.as_str()));
-        if id.is_empty() { "" } else { named.filter(|n| !n.is_empty()).unwrap_or(if self.me.uri == id { &self.me.name } else { id }) }
+        if id.is_empty() { "" } else { named.filter(|n| !n.is_empty()).unwrap_or(if self.me.uri == id { &self.me.name } else { "—" }) }
     }
     pub fn typed(&self, field: Field) -> &str { self.inputs.get(&field).map_or("", |i| i.text.as_str()) }
     /// The track in the `n`-th row of the page.
@@ -413,7 +426,9 @@ mod tests {
     #[test]
     fn dates_in_words() {
         let now = 1_798_043_905_000; // 2026-12-23 16:38:25
-        let ago = |date| ago(date, now);
+        let brief = |date| ago(date, now, true);
+        assert_eq!([brief("2026-12-23T16:38:00Z"), brief("2026-12-21T10:00:00Z"), brief("2026-12-09T10:00:00Z"), brief("2024-02-29T10:00:00Z")], ["сейчас", "2 дн.", "2 нед.", "29.02.24"]);
+        let ago = |date| ago(date, now, false);
         assert_eq!([ago("2026-12-23T16:38:00Z"), ago("2026-12-23T15:38:00Z"), ago("2026-12-21T10:00:00Z"), ago("2026-12-09T10:00:00Z"), ago("2026-12-16T10:00:00Z"), ago("2024-02-29T10:00:00Z")], ["только что", "1 час назад", "2 дня назад", "2 недели назад", "1 неделю назад", "29 февр. 2024 г."]);
         assert_eq!([ago("9"), ago(""), day("2024"), day("2024-05-03"), day("")], ["только что", "", "2024", "3 мая 2024 г.", ""]);
     }

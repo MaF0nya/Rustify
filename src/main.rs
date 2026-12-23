@@ -190,6 +190,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "demo")]
         let demo = if has("--sing") { Some(model::song()) } else if has("--sheet") { Some(model::sheet()) } else if has("--demo") { Some(model::demo()) } else { None };
         let live = demo.is_none();
+        let store = if live { store } else { store::Store { folder: std::env::temp_dir().join("rustify-demo") } }; // the demonstration never touches the data of the user
         if live && !only_one() { return Ok(()); }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(system::name()));
         if live { system::open_log(&folder.join("data/rustify.log")); }

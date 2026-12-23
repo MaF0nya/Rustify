@@ -11,10 +11,10 @@ const PALE: Color = Color([0xf0, 0xc3, 0xbd], 1.0);
 pub fn context_of(uri: &str, me: &str) -> String { if uri == LIKED { format!("spotify:user:{me}:collection") } else { uri.to_string() } }
 
 /// The columns beside the name that have room: where they begin and how wide they are; `name` is where the name ends.
-pub struct Table { pub name: f32, pub cells: Vec<(Column, f32, f32)>, pub length: bool }
+pub struct Table { pub name: f32, pub cells: Vec<(Column, f32, f32)>, pub length: bool, pub short: bool }
 
 /// Rows without a table, as in the search.
-pub fn plain(state: &State) -> Table { Table { name: columns(state).right - 160.9, cells: vec![], length: true } }
+pub fn plain(state: &State) -> Table { Table { name: columns(state).right - 160.9, cells: vec![], length: true, short: false } }
 
 pub fn table(state: &State, list: &List) -> Table {
     let c = columns(state);
@@ -36,6 +36,11 @@ pub fn table(state: &State, list: &List) -> Table {
         let part = (right - LEFT) / (6.0 + shown.iter().map(|w| parts(*w)).sum::<f32>());
         let wide = |what: Column| (parts(what) * part).max(least(what));
         let name = right - shown.iter().map(|w| wide(*w)).sum::<f32>();
+        // the last one is written shorter and stands close to the length
+        if name - LEFT < 230.0 && let [one] = shown[..] {
+            let (wide, end) = (80.0, c.right - if length { 90.0 } else { 44.0 });
+            return Table { name: end - wide - 10.0, cells: vec![(one, end - wide, wide + 16.0)], length, short: true };
+        }
         if name - LEFT < 230.0 && !shown.is_empty() {
             let last = [Column::Released, Column::Album, Column::By, Column::Added].into_iter().find(|w| shown.contains(w));
             shown.retain(|w| Some(*w) != last);
@@ -43,7 +48,7 @@ pub fn table(state: &State, list: &List) -> Table {
         }
         let mut x = name;
         let cells: Vec<_> = shown.iter().map(|w| { let cell = (*w, x, wide(*w)); x += cell.2; cell }).collect();
-        return Table { name: if cells.is_empty() { c.right - if length { 160.9 } else { 64.0 } } else { name - 16.0 }, cells, length };
+        return Table { name: if cells.is_empty() { c.right - if length { 160.9 } else { 64.0 } } else { name - 16.0 }, cells, length, short: false };
     }
 }
 
@@ -61,7 +66,7 @@ fn titles(ui: &Ui, table: &Table, y: f32) {
     d.text_at("#", NAME, rect(c.left, y, 32.9, HEAD), ui.lit(&Action::SortBy(Order::Own)), Align::Right);
     ui.hit(rect(c.left, y, 40.0, HEAD), Action::SortBy(Order::Own));
     title("Название", LEFT, table.name - LEFT, Order::Name);
-    for (what, x, wide) in &table.cells { title(what.words(), *x, *wide, what.order()); }
+    for (what, x, wide) in &table.cells { title(if table.short { what.short() } else { what.words() }, *x, *wide, what.order()); }
     if table.length {
         let (chosen, action) = (sort.by == Order::Length, Action::SortBy(Order::Length));
         d.icon("clock16", (c.right - 56.4, y + HEAD / 2.0 - 0.6), 16.0, if chosen { ui.text() } else { ui.lit(&action) });
@@ -152,8 +157,8 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
                 }
             }
             Column::By => { d.text(ui.s.person(&track.added_by), BODY, place, quiet); }
-            Column::Added => { d.text(&ago(&track.added_at, ui.s.now_ms), BODY, place, quiet); }
-            Column::Released => { d.text(&day(&track.released), BODY, place, quiet); }
+            Column::Added => { d.text(&ago(&track.added_at, ui.s.now_ms, table.short), BODY, place, quiet); }
+            Column::Released => { d.text(&if table.short { track.released.chars().take(4).collect() } else { day(&track.released) }, BODY, place, quiet); }
             Column::Length => {}
         }
     }
