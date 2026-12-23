@@ -41,24 +41,21 @@ pub fn draw(ui: &Ui) {
 pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect) {
     let (d, c) = (ui.d, columns(ui.s));
     let area = rect(c.left, y, c.right - c.left, ROW);
-    let mouse = seen.holds(ui.s.mouse.0, ui.s.mouse.1) && area.holds(ui.s.mouse.0, ui.s.mouse.1);
-    let mouse = mouse && ui.s.menu.is_none() && !ui.s.dialog;
+    let on = ui.on(&Action::Row(n)); // the mouse is over the row
     ui.hit(area.cut(seen), Action::Row(n));
-    if mouse { d.fill(area, 4.0, Color(ui.t.row, 1.0)); }
+    if on > 0.0 { d.fill(area, 4.0, Color(ui.t.row, on)); }
     let playing = if let Page::List(_) = ui.s.page { ui.s.playing_row == Some(n) } else { ui.s.now.track.as_ref().is_some_and(|t| t.uri == track.uri) };
     let pale = if ui.s.can_play(track) { 1.0 } else { 0.4 };
     let pale = if track.uri.starts_with("demo") { 1.0 } else { pale };
 
     let number = (57.7, y + 27.3);
-    if mouse && pale == 1.0 {
-        d.icon(if playing && ui.s.now.playing { "pause16" } else { "play16" }, number, 16.0, ui.text());
+    let button = if pale == 1.0 { on } else { 0.0 };
+    if button > 0.0 {
+        d.icon(if playing && ui.s.now.playing { "pause16" } else { "play16" }, number, 16.0, ui.text().fade(button));
         ui.hit(Rect::around(number, 28.0, 28.0).cut(seen), Action::PlayRow(n));
-    } else if playing && ui.s.now.playing {
-        bars(ui.d, ui.s.now_ms, number);
-        if seen.holds(number.0, y) && seen.holds(number.0, y + ROW - 1.0) { ui.bars.set(Some(number)); }
-    } else {
-        d.text_at(&(n + 1).to_string(), NAME.even(), rect(c.left - 10.0, y, 39.6, 53.9), if playing { ui.accent() } else { ui.dim() }, Align::Right);
     }
+    if playing && ui.s.now.playing { if button < 0.5 { ui.bars.set(Some((number, seen))); } }
+    else if button < 1.0 { d.text_at(&(n + 1).to_string(), NAME.even(), rect(c.left - 10.0, y, 39.6, 53.9), if playing { ui.accent() } else { ui.dim() }.fade(1.0 - button), Align::Right); }
     let cover = rect(82.16, y + 8.0, 40.0, 40.0);
     ui.cover(&track.cover, cover, 4.0);
     let (left, right) = (134.2, c.right - 160.9);
@@ -75,29 +72,19 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect) {
         if i > 0 { x += d.text(", ", BODY, rect(x, line - 10.0, 20.0, 20.0), ui.dim().fade(pale)) + 3.4; }
         let area = rect(x, line - 10.0, (right - x).max(0.0), 20.0);
         let action = Action::Open(artist.uri.clone());
-        let on = !artist.uri.is_empty() && mouse && ui.on(&action) && rect(x, area.y, d.width(&artist.name, BODY), 20.0).holds(ui.s.mouse.0, ui.s.mouse.1);
-        let w = d.text(&artist.name, BODY, area, if mouse { ui.text() } else { ui.dim() }.fade(pale));
-        if on { d.fill(rect(x, line + 7.0, w, 0.9), 0.0, ui.text()); }
+        let line_on = if !artist.uri.is_empty() && on > 0.0 && rect(x, area.y, d.width(&artist.name, BODY), 20.0).holds(ui.s.mouse.0, ui.s.mouse.1) { ui.on(&action) } else { 0.0 };
+        let w = d.text(&artist.name, BODY, area, ui.dim().mix(ui.text(), on).fade(pale));
+        if line_on > 0.0 { d.fill(rect(x, line + 7.0, w, 0.9), 0.0, ui.text().fade(line_on)); }
         if !artist.uri.is_empty() { ui.hit(rect(x, area.y, w, 20.0).cut(seen), action); }
         x += w;
     }
     d.text_at(&clock(track.ms + 500), BODY.even(), rect(c.right - 105.0, y, 59.6, 55.4), ui.dim().fade(pale), Align::Right);
     let adding = ui.s.page == Page::Search && ui.s.add_to.is_some();
-    if mouse || adding {
+    if on > 0.0 || adding {
         let (name, action) = if adding { ("plus16", Action::RowAdd(n)) } else { ("dots16", Action::RowMenu(n)) };
         let center = (c.right - 24.0, y + 28.0);
-        d.icon(name, center, 16.0, if ui.on(&action) { ui.text() } else { ui.dim() });
+        d.icon(name, center, 16.0, ui.lit(&action).fade(if adding { 1.0 } else { on }));
         ui.hit(Rect::around(center, 32.0, 32.0).cut(seen), action);
-    }
-}
-
-/// The green columns that jump next to the playing track.
-pub fn bars(d: &Draw, now_ms: u64, center: (f32, f32)) {
-    const GREEN: Color = Color([0x1e, 0xd7, 0x60], 1.0);
-    for i in 0..4 {
-        let wave = ((now_ms % 1_000_000) as f32 / (170.0 + 37.0 * i as f32) + i as f32 * 1.9).sin() * 0.5 + 0.5;
-        let high = 3.0 + 9.0 * wave;
-        d.fill(rect(center.0 - 7.0 + 3.7 * i as f32, center.1 + 6.0 - high, 2.7, high), 0.0, GREEN);
     }
 }
 
@@ -126,7 +113,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let people: Vec<Named> = list.people.iter().map(known).filter(|p| !p.name.is_empty()).collect();
     for (i, person) in people.iter().enumerate() {
         if i > 0 { d.text("и", BODY, rect(at + 3.6, line - 9.2, 20.0, 20.0), ui.dim()); at += 7.2 + d.width("и", BODY); }
-        let w = d.text(&person.name, BODY, rect(at, line - 9.2, wide, 20.0), if ui.on(&Action::Open(person.uri.clone())) { ui.text() } else { ui.dim() });
+        let w = d.text(&person.name, BODY, rect(at, line - 9.2, wide, 20.0), ui.lit(&Action::Open(person.uri.clone())));
         if person.uri.contains(":artist:") { ui.hit(rect(at, line - 9.2, w, 20.0), Action::Open(person.uri.clone())); }
         at += w;
     }
@@ -138,20 +125,23 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let line = 290.7 + y;
     let here = ui.s.now.playing && ui.s.now.context == context_of(&list.uri, &ui.s.me.uri);
     let play = Action::PlayList(list.uri.clone());
-    d.circle((56.8, line), if ui.on(&play) { 25.0 } else { 24.1 }, ui.accent());
+    d.circle((56.8, line), 24.1 + 0.9 * ui.on(&play), ui.accent());
     d.icon(if here { "pause24" } else { "play24" }, (56.8, line), 24.0, Color(ui.t.sky_bottom, 1.0));
     ui.hit(Rect::around((56.8, line), 48.0, 48.0), play);
     if let Some(track) = &ui.s.now.track {
         let frame = rect(96.76, 266.6 + y, 37.27, 47.3);
         ui.cover(&track.cover, frame.grow(-3.0), 4.0);
-        d.border(frame, 6.0, 1.8, if ui.on(&Action::ShowPlaying) { ui.text() } else { ui.text().fade(0.7) });
+        d.border(frame, 6.0, 1.8, ui.text().fade(0.7 + 0.3 * ui.on(&Action::ShowPlaying)));
         ui.hit(frame, Action::ShowPlaying);
     }
     ui.button("shuffle24", (162.97, line), 24.0, 36.0, if ui.s.now.shuffle { ui.accent() } else { ui.dim() }, Action::Shuffle);
     if ui.s.now.shuffle { d.circle((162.97, line + 17.6), 2.0, ui.accent()); }
-    let kept = list.tracks.iter().filter(|t| ui.s.cached.contains(&t.uri)).count() * 2 > list.tracks.len();
-    ui.button("downloaded24", (203.14, line), 24.0, 36.0, if kept { ui.accent() } else { ui.dim().fade(0.5) }, Action::ListArrow);
-    ui.button("dots24", (241.9, line), 24.0, 36.0, ui.dim(), Action::ListMenu);
+    let own = list.uri == crate::own::OWN;
+    if !own { // these two are about Spotify
+        let kept = list.tracks.iter().filter(|t| ui.s.cached.contains(&t.uri)).count() * 2 > list.tracks.len();
+        ui.button("downloaded24", (203.14, line), 24.0, 36.0, if kept { ui.accent() } else { ui.dim().fade(0.5) }, Action::ListArrow);
+        ui.button("dots24", (241.9, line), 24.0, 36.0, ui.dim(), Action::ListMenu);
+    }
     let icon = c.right - 15.5;
     ui.button("list16", (icon, line - 0.9), 16.0, 28.0, ui.dim(), Action::OrderMenu);
     if ui.s.focus == Some(Field::Find) || !ui.s.typed(Field::Find).is_empty() {
@@ -162,7 +152,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
     } else {
         let words = ui.s.order.words();
         let order = d.width(words, BODY);
-        d.text_at(words, BODY, rect(icon - 217.3, line - 10.4, 200.0, 20.0), if ui.on(&Action::OrderMenu) { ui.text() } else { ui.dim() }, Align::Right);
+        d.text_at(words, BODY, rect(icon - 217.3, line - 10.4, 200.0, 20.0), ui.lit(&Action::OrderMenu), Align::Right);
         ui.hit(rect(icon - 16.4 - order, line - 16.0, order + 28.0, 32.0), Action::OrderMenu);
         ui.button("search16", (icon - 181.15, line - 0.9), 16.0, 32.0, ui.dim(), Action::Focus(Field::Find));
     }
@@ -170,10 +160,10 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let mut x = c.left;
     let row = rect(c.left, 330.47 + y, c.right + 13.6 - c.left, 31.9);
     d.faded(row, 0.0, 20.0, true, || for (icon, words, action) in [("plus16", "Добавить", Action::Add), ("mix16", "Создать микс", Action::Mix), ("pencil16", "Название и сведения", Action::Details)] {
-        if !list.mine && action != Action::Mix { continue; }
+        if own || !list.mine && action != Action::Mix { continue; }
         let wide = 36.0 + d.width(words, BODY_BOLD) + 16.0;
         let chip = rect(x, row.y, wide, row.h);
-        d.fill(chip, 16.0, ui.text().fade(if ui.on(&action) { 0.16 } else { 0.1 }));
+        d.fill(chip, 16.0, ui.text().fade(0.1 + 0.06 * ui.on(&action)));
         d.icon(icon, (x + 19.6, chip.center().1), 16.0, ui.text());
         d.text(words, BODY_BOLD, rect(x + 35.9, chip.y, wide, chip.h), ui.text());
         ui.hit(chip, action);

@@ -8,7 +8,7 @@ pub mod playlist;
 pub mod side;
 mod top_bar;
 
-use crate::assets::{Face, Style, style};
+use crate::assets::{Assets, Face, Style, style};
 use crate::draw::*;
 use crate::model::*;
 use crate::theme::Theme;
@@ -20,15 +20,15 @@ pub const BODY_BOLD: Style = style(Face::Bold, 14);
 pub const NAME: Style = style(Face::Text, 16);
 
 pub struct Ui<'a> {
-    pub d: &'a Draw<'a>, pub s: &'a State, pub t: &'a Theme, pub hits: RefCell<Vec<(Rect, Action)>>, hover: Option<Action>,
-    side_height: Cell<f32>, page_height: Cell<f32>, line: Cell<Option<(usize, f32, f32)>>, only: Option<(usize, f32)>, bars: Cell<Option<(f32, f32)>>, fields: RefCell<Vec<Written>>,
+    pub d: &'a Draw<'a>, pub s: &'a State, pub t: &'a Theme, pub hits: RefCell<Vec<(Rect, Action)>>,
+    side_height: Cell<f32>, page_height: Cell<f32>, bars: Cell<Option<((f32, f32), Rect)>>, fields: RefCell<Vec<Written>>,
 }
 
 /// The text in a field: where it begins, how it looks, and what it is.
 pub type Written = (Field, f32, Style, String);
 
-/// What the picture tells about itself: what can be pressed, how high its parts are, where the sung line and the jumping bars are, and the texts in the fields.
-pub struct Drawn { pub hits: Vec<(Rect, Action)>, pub side_height: f32, pub page_height: f32, pub line: Option<(usize, f32, f32)>, pub bars: Option<(f32, f32)>, pub fields: Vec<Written> }
+/// What the picture tells about itself: what can be pressed, how high its parts are, where the jumping bars are and in which part they are seen, and the texts in the fields.
+pub struct Drawn { pub hits: Vec<(Rect, Action)>, pub side_height: f32, pub page_height: f32, pub bars: Option<((f32, f32), Rect)>, pub fields: Vec<Written> }
 
 /// Where the columns are, in units. The right column keeps its width, the left one takes the rest.
 #[derive(Clone, Copy)]
@@ -41,17 +41,21 @@ pub const TOP: f32 = 64.0; // the height of the top bar
 
 impl<'a> Ui<'a> {
     fn new(state: &'a State, d: &'a Draw<'a>, theme: &'a Theme) -> Ui<'a> {
-        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), hover: hit(state, state.mouse.0, state.mouse.1), side_height: Cell::new(0.0), page_height: Cell::new(0.0), line: Cell::new(None), only: None, bars: Cell::new(None), fields: Default::default() }
+        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), side_height: Cell::new(0.0), page_height: Cell::new(0.0), bars: Cell::new(None), fields: Default::default() }
     }
+    fn drawn(self) -> Drawn { Drawn { hits: self.hits.into_inner(), side_height: self.side_height.get(), page_height: self.page_height.get(), bars: self.bars.get(), fields: self.fields.into_inner() } }
     pub fn text(&self) -> Color { self.t.text.into() }
     pub fn dim(&self) -> Color { self.t.subtext.into() }
     pub fn accent(&self) -> Color { self.t.button.into() }
-    pub fn on(&self, action: &Action) -> bool { self.hover.as_ref() == Some(action) }
+    /// How much something is lit because the mouse is over it: 0 to 1, it comes and goes softly.
+    pub fn on(&self, action: &Action) -> f32 { self.s.hover.iter().find(|h| h.0 == *action).map_or(0.0, |h| h.1 * h.1 * (3.0 - 2.0 * h.1)) }
+    /// A colour that becomes the one of the text under the mouse.
+    pub fn lit(&self, action: &Action) -> Color { self.dim().mix(self.text(), self.on(action)) }
     pub fn hit(&self, area: Rect, action: Action) { if area.w > 0.0 && area.h > 0.0 { self.hits.borrow_mut().push((area, action)); } }
 
     /// An icon to press: brighter under the mouse.
     pub fn button(&self, name: &str, center: (f32, f32), size: f32, reach: f32, color: Color, action: Action) {
-        let color = if self.on(&action) && color == self.dim() { self.text() } else { color };
+        let color = if color == self.dim() { self.lit(&action) } else { color };
         self.d.icon(name, center, size, color);
         self.hit(Rect::around(center, reach, reach), action);
     }
@@ -69,8 +73,8 @@ impl<'a> Ui<'a> {
         let on = self.on(&Action::Slide(bar));
         self.d.fill(area, area.h / 2.0, self.text().fade(0.3));
         let filled = rect(area.x, area.y, area.w * part.clamp(0.0, 1.0), area.h);
-        if filled.w > 0.0 { self.d.fill(filled, area.h / 2.0, if on { self.accent() } else { self.text() }); }
-        if on { self.d.circle((filled.right(), area.center().1), 6.0, WHITE); }
+        if filled.w > 0.0 { self.d.fill(filled, area.h / 2.0, self.text().mix(self.accent(), on)); }
+        if on > 0.0 { self.d.circle((filled.right(), area.center().1), 6.0 * on, WHITE); }
         self.hit(area.grow(6.0), Action::Slide(bar));
     }
 
@@ -112,12 +116,55 @@ pub fn draw(state: &State, d: &Draw, theme: &Theme) -> Drawn {
     let ui = Ui::new(state, d, theme);
     if state.cinema { cinema::draw(&ui); } else { window(&ui); }
     top_bar::draw(&ui);
-    front::message(&ui);
-    if state.dialog { front::details(&ui); }
-    if state.ask_update { front::update(&ui); }
-    if let Some(cutter) = state.cutter.as_ref().filter(|c| c.open) { cut::window(&ui, cutter); }
-    if let Some(menu) = &state.menu { front::menu(&ui, menu); }
-    Drawn { hits: ui.hits.into_inner(), side_height: ui.side_height.get(), page_height: ui.page_height.get(), line: ui.line.get(), bars: ui.bars.get(), fields: ui.fields.into_inner() }
+    ui.drawn()
+}
+
+/// How many sheets can lie over the window: the message, the two dialogs, the window of a cut, the one of a file, the menu.
+pub const SHEETS: usize = 6;
+pub const MENU: usize = 5;
+
+/// Where a sheet lies while it is open, and whether everything behind it is dark.
+pub fn sheet_area(state: &State, assets: &Assets, n: usize) -> Option<(Rect, bool)> {
+    match n {
+        0 => (!state.message.is_empty()).then(|| (front::message_area(state, assets), false)),
+        1 => state.dialog.then(|| (front::dialog_area(state, 260.0), true)),
+        2 => state.ask_update.then(|| (front::dialog_area(state, 168.0), true)),
+        3 => state.cutter.as_ref().filter(|c| c.open).map(|_| (cut::window_area(state), true)),
+        4 => state.editing.as_ref().map(|_| (front::dialog_area(state, 260.0), true)),
+        _ => state.menu.as_ref().map(|menu| (front::menu_area(state, assets, menu), false)),
+    }
+}
+
+pub fn sheet(state: &State, d: &Draw, theme: &Theme, n: usize) -> Drawn {
+    let ui = Ui::new(state, d, theme);
+    match n {
+        0 => front::message(&ui),
+        1 => front::details(&ui),
+        2 => front::update(&ui),
+        3 => if let Some(cutter) = &state.cutter { cut::window(&ui, cutter) },
+        4 => if let Some((_, cover)) = &state.editing { front::song(&ui, cover) },
+        _ => if let Some(menu) = &state.menu { front::menu(&ui, menu) },
+    }
+    ui.drawn()
+}
+
+/// Draws only the slider of the song with its times.
+pub fn times(state: &State, d: &Draw, theme: &Theme) { player::times(&Ui::new(state, d, theme), player::progress(state)); }
+
+/// The parts of the window that change on their own: the top bar, the page, the cover, the name of the song, the buttons, the lyrics or a list, the next song.
+/// In the large view: what is above the name, the name, what is below it, the lyrics, and nothing else.
+pub fn panes(state: &State) -> [Rect; 7] {
+    let (w, h) = (state.width, state.height);
+    if state.cinema {
+        let title = cinema::title(state);
+        let left = if w < 1100.0 { w } else { w * 0.45 };
+        let none = rect(0.0, 0.0, 0.0, 0.0);
+        return [rect(0.0, 0.0, left, title.y), none, none, rect(0.0, title.y, left, title.h + 2.0), rect(0.0, title.bottom() + 2.0, left, h - title.bottom() - 2.0), rect(left, 0.0, w - left, h), none];
+    }
+    let x = if state.mini { 0.0 } else { columns(state).side - 14.5 };
+    let part = |from: f32, to: f32| rect(x, from, w - x, (to - from).max(0.0));
+    let below = (h - 80.0).max(448.0);
+    [rect(0.0, 0.0, w, TOP), rect(0.0, TOP, x, h - TOP), part(TOP, 291.0), part(291.0, 334.0), part(334.0, 448.0), part(448.0, below), part(below, h)]
 }
 
 /// The page, the lyrics and the player.
@@ -133,7 +180,14 @@ fn window(ui: &Ui) {
     player::draw(ui);
 }
 
-/// Draws only the lyrics; with `only` (the number of a line and its place) not more than that line and its neighbours.
-pub fn lyrics(state: &State, d: &Draw, theme: &Theme, only: Option<(usize, f32)>) { let ui = Ui { only, ..Ui::new(state, d, theme) }; if state.cinema { cinema::lyrics(&ui) } else { side::lyrics(&ui) } }
-
 pub fn hit(state: &State, x: f32, y: f32) -> Option<Action> { state.hits.iter().rev().find(|h| h.0.holds(x, y)).map(|h| h.1.clone()) }
+
+/// What the mouse lights up: the thing itself and the row it is in.
+pub fn under(state: &State) -> Vec<Action> {
+    let mut found: Vec<Action> = Vec::new();
+    for (_, action) in state.hits.iter().rev().filter(|h| h.0.holds(state.mouse.0, state.mouse.1)) {
+        if found.is_empty() || matches!(action, Action::Row(_)) { found.push(action.clone()); }
+        if matches!(action, Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Nothing) { break; }
+    }
+    found
+}

@@ -1,7 +1,7 @@
 //! The sky behind everything. The stars that stay, the four groups of glows and the six shooting stars
 //! are pictures that Windows itself moves and fades on every frame of the monitor; this program only
 //! tells it, about twice a minute, what happens in the next minute.
-use crate::window::{draw_on, new_surface};
+use crate::surface::{draw_on, new_surface};
 use sky::{PERIODS, TWINKLES};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{Common::*, *};
@@ -80,7 +80,7 @@ impl SkyLayer {
             let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info);
             let monitor = info.rcMonitor;
             let (width, height) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
-            let (mut at, size) = (POINT::default(), crate::window::client_size(window));
+            let (mut at, size) = (POINT::default(), crate::surface::client_size(window));
             let _ = ClientToScreen(window, &mut at);
             if self.painted != Some((width, height)) {
                 let (still, glows) = sky::paint(width as usize, height as usize);

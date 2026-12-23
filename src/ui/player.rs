@@ -9,10 +9,8 @@ pub fn volume(state: &State) -> Rect { rect(645.37 + columns(state).shift, 415.5
 
 pub fn draw(ui: &Ui) {
     let (d, shift) = (ui.d, columns(ui.s).shift);
-    let (center, radius) = cover(ui.s);
+    let (center, _) = cover(ui.s);
     let Some(track) = &ui.s.now.track else { return };
-    d.clipped(rect(center.0 - 160.0, 64.0, 320.0, 230.0), || d.halo(center, radius, ui.text()));
-    if track.cover_large.is_empty() { d.icon("note24", center, 64.0, ui.dim()); }
     let name = d.width(&track.name, BODY).max(d.width(&track.artist_names(), SMALL)).min(260.0);
     let left = center.0 - (name + 38.4) / 2.0;
     d.text(&track.name, BODY, rect(left, 294.42, 260.0, 20.0), ui.text());
@@ -56,7 +54,7 @@ pub fn buttons(ui: &Ui, middle: f32, line: f32) {
     ui.button("shuffle16", (middle - 88.57, line), 16.0, 32.0, if shuffled { ui.accent() } else { ui.dim() }, Action::Shuffle);
     if shuffled { d.circle((middle - 88.57, line + 14.0), 2.0, ui.accent()); }
     ui.button("previous16", (middle - 47.7, line), 16.0, 32.0, ui.dim(), Action::Previous);
-    d.circle((middle, line), if ui.on(&Action::PlayPause) { 16.8 } else { 16.0 }, WHITE);
+    d.circle((middle, line), 16.0 + 0.8 * ui.on(&Action::PlayPause), WHITE);
     d.icon(if ui.s.now.playing { "pause16" } else { "play16" }, (middle, line), 16.0, Color(ui.t.sky_bottom, 1.0));
     ui.hit(Rect::around((middle, line), 32.0, 32.0), Action::PlayPause);
     ui.button("next16", (middle + 47.8, line), 16.0, 32.0, ui.dim(), Action::Next);

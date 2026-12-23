@@ -1,21 +1,29 @@
 //! What lies over the pages: menus, the window for the name of a playlist, the short message, the first sign-in.
 use super::*;
 
+const SHADOW: f32 = 8.0; // around a menu
+
+pub fn menu_area(state: &State, assets: &Assets, menu: &Menu) -> Rect {
+    let ticks = menu.items.iter().any(|i| i.on);
+    let wide = menu.items.iter().map(|i| assets.width(&i.words, BODY)).fold(120.0, f32::max).min(320.0) + 62.0 + if ticks { 24.0 } else { 0.0 };
+    let high = menu.items.len() as f32 * 40.0 + 8.0;
+    rect(menu.at.0.min(state.width - wide - 8.0).max(8.0), menu.at.1.min(state.height - high - 8.0).max(8.0), wide, high).grow(SHADOW)
+}
+
 pub fn menu(ui: &Ui, menu: &Menu) {
     let d = ui.d;
     let ticks = menu.items.iter().any(|i| i.on);
-    let wide = menu.items.iter().map(|i| d.width(&i.words, BODY)).fold(120.0, f32::max).min(320.0) + 62.0 + if ticks { 24.0 } else { 0.0 };
-    let high = menu.items.len() as f32 * 40.0 + 8.0;
-    let area = rect(menu.at.0.min(ui.s.width - wide - 8.0).max(8.0), menu.at.1.min(ui.s.height - high - 8.0).max(8.0), wide, high);
+    let area = menu_area(ui.s, d.assets, menu).grow(-SHADOW);
+    let wide = area.w;
     ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseMenu);
     for i in 1..=4 { d.fill(area.grow(i as f32 * 2.0), 6.0 + i as f32 * 2.0, BLACK.fade(0.12)); }
     d.fill(area, 6.0, ui.t.card.into());
     for (i, item) in menu.items.iter().enumerate() {
         let line = rect(area.x + 4.0, area.y + 4.0 + i as f32 * 40.0, wide - 8.0, 40.0);
-        let on = ui.on(&item.action) && item.action != Action::Nothing;
-        if on { d.fill(line, 4.0, ui.text().fade(0.1)); }
+        let on = if item.action == Action::Nothing { 0.0 } else { ui.on(&item.action) };
+        if on > 0.0 { d.fill(line, 4.0, ui.text().fade(0.1 * on)); }
         let color = if item.action == Action::Nothing { ui.dim() } else { ui.text() };
-        if !item.icon.is_empty() { d.icon(item.icon, (line.x + 20.0, line.center().1), 16.0, if on { ui.text() } else { ui.dim() }); }
+        if !item.icon.is_empty() { d.icon(item.icon, (line.x + 20.0, line.center().1), 16.0, ui.dim().mix(ui.text(), on)); }
         d.text(&item.words, BODY, rect(line.x + 40.0, line.y, wide - 60.0 - if ticks { 24.0 } else { 0.0 }, 40.0), color);
         if item.on { d.icon("check16", (line.right() - 18.0, line.center().1), 16.0, ui.accent()); }
         ui.hit(line, item.action.clone());
@@ -23,11 +31,15 @@ pub fn menu(ui: &Ui, menu: &Menu) {
 }
 
 /// One line at the bottom of the window.
+pub fn message_area(state: &State, assets: &Assets) -> Rect {
+    let room = if state.mini || state.cinema { state.width } else { columns(state).side - 16.0 };
+    let wide = (assets.width(&state.message, BODY) + 32.0).min(room - 32.0);
+    rect((room - wide) / 2.0 + 8.0, if state.cinema { 14.0 } else { state.height - 64.0 }, wide, 40.0)
+}
+
 pub fn message(ui: &Ui) {
-    if ui.s.message.is_empty() { return; }
-    let room = if ui.s.mini || ui.s.cinema { ui.s.width } else { columns(ui.s).side - 16.0 };
-    let wide = (ui.d.width(&ui.s.message, BODY) + 32.0).min(room - 32.0);
-    let area = rect((room - wide) / 2.0 + 8.0, if ui.s.cinema { 14.0 } else { ui.s.height - 64.0 }, wide, 40.0);
+    let area = message_area(ui.s, ui.d.assets);
+    let wide = area.w;
     ui.d.fill(area, 8.0, ui.accent());
     ui.d.text(&ui.s.message, BODY, rect(area.x + 16.0, area.y, wide - 32.0, 40.0), BLACK);
     ui.hit(area, Action::Nothing);
@@ -42,19 +54,20 @@ fn field(ui: &Ui, field: Field, area: Rect, hint: &str) {
 pub fn pill(ui: &Ui, words: &str, right: f32, y: f32, main: bool, action: Action) -> f32 {
     let wide = ui.d.width(words, BODY_BOLD) + 40.0;
     let area = rect(right - wide, y, wide, 40.0);
-    let area = if ui.on(&action) { area.grow(1.0) } else { area };
+    let area = area.grow(ui.on(&action));
     if main { ui.d.fill(area, 20.0, ui.accent()); }
     ui.d.text_at(words, BODY_BOLD, area, if main { BLACK } else { ui.text() }, Align::Center);
     ui.hit(area, action);
     right - wide - 8.0
 }
 
+pub fn dialog_area(state: &State, high: f32) -> Rect { rect((state.width - 440.0) / 2.0, (state.height - high) / 2.0, 440.0, high) }
+
 /// The name and the description of a playlist.
 pub fn details(ui: &Ui) {
     let d = ui.d;
     ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
-    d.fill(rect(0.0, 0.0, ui.s.width, ui.s.height), 0.0, BLACK.fade(0.6));
-    let area = rect((ui.s.width - 440.0) / 2.0, (ui.s.height - 260.0) / 2.0, 440.0, 260.0);
+    let area = dialog_area(ui.s, 260.0);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let (x, wide) = (area.x + 24.0, area.w - 48.0);
@@ -65,12 +78,32 @@ pub fn details(ui: &Ui) {
     pill(ui, "Отмена", next, area.y + 196.0, false, Action::CloseDialog);
 }
 
+/// The name, the artist and the cover of a file.
+pub fn song(ui: &Ui, cover: &str) {
+    let d = ui.d;
+    ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
+    let area = dialog_area(ui.s, 260.0);
+    d.fill(area, 8.0, ui.t.card.into());
+    ui.hit(area, Action::Nothing);
+    let x = area.x + 24.0;
+    d.text("Локальный трек", crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, 380.0, 32.0), ui.text());
+    let picture = rect(x, area.y + 68.0, 100.0, 100.0);
+    ui.cover(cover, picture, 6.0);
+    let on = ui.on(&Action::PickCover);
+    if on > 0.0 { d.fill(picture, 6.0, BLACK.fade(0.55 * on)); d.icon("pencil16", picture.center(), 24.0, WHITE.fade(on)); }
+    ui.hit(picture, Action::PickCover);
+    let (left, wide) = (x + 116.0, area.right() - 24.0 - x - 116.0);
+    field(ui, Field::Song, rect(left, area.y + 68.0, wide, 44.0), "Название");
+    field(ui, Field::Singer, rect(left, area.y + 124.0, wide, 44.0), "Исполнитель");
+    let next = pill(ui, "Сохранить", area.right() - 24.0, area.y + 196.0, true, Action::SaveSong);
+    pill(ui, "Отмена", next, area.y + 196.0, false, Action::CloseDialog);
+}
+
 /// The question before a new version is put in place.
 pub fn update(ui: &Ui) {
     let d = ui.d;
     ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
-    d.fill(rect(0.0, 0.0, ui.s.width, ui.s.height), 0.0, BLACK.fade(0.6));
-    let area = rect((ui.s.width - 440.0) / 2.0, (ui.s.height - 168.0) / 2.0, 440.0, 168.0);
+    let area = dialog_area(ui.s, 168.0);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let (x, wide) = (area.x + 24.0, area.w - 48.0);

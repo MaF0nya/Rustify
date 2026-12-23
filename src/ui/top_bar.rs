@@ -9,7 +9,7 @@ pub fn draw(ui: &Ui) {
     if ui.s.update {
         let (area, words) = (rect(51.0, middle - 16.0, 132.0, 32.0), "Доступно обновление");
         let [style, small] = [12, 11].map(|size| crate::assets::style(Face::Bold, size)); // Segoe UI is wider than the font of Spotify
-        d.text(words, if d.width(words, style) <= area.w { style } else { small }, area, Color(if ui.on(&Action::Update) { [0xff, 0x8a, 0x8a] } else { [0xff, 0x4d, 0x4d] }, 1.0));
+        d.text(words, if d.width(words, style) <= area.w { style } else { small }, area, Color([0xff, 0x4d, 0x4d], 1.0).mix(Color([0xff, 0x8a, 0x8a], 1.0), ui.on(&Action::Update)));
         ui.hit(area, Action::Update);
     } else if ui.s.busy {
         for i in 0..8 {
@@ -23,7 +23,7 @@ pub fn draw(ui: &Ui) {
     let right = ((ui.s.width + wide) / 2.0).min(ui.s.width - 282.97);
     let left = ((ui.s.width - wide) / 2.0).max(244.41);
     let round = |x, name, size, action: Action| {
-        d.circle((x, middle), if ui.on(&action) { 25.0 } else { 24.0 }, ui.t.card.into());
+        d.circle((x, middle), 24.0 + ui.on(&action), ui.t.card.into());
         ui.button(name, (x, middle), size, 48.0, ui.dim(), action);
     };
     round(left - 31.95, "cart24", 24.0, Action::Themes);
@@ -32,12 +32,12 @@ pub fn draw(ui: &Ui) {
     d.fill(field, 24.0, ui.t.card.into());
     let focused = ui.s.focus == Some(Field::Search);
     if focused { d.border(field, 24.0, 1.8, ui.text()); }
-    d.icon("search24", (field.x + 23.6, middle), 24.0, if focused || ui.on(&Action::Focus(Field::Search)) { ui.text() } else { ui.dim() });
+    d.icon("search24", (field.x + 23.6, middle), 24.0, if focused { ui.text() } else { ui.lit(&Action::Focus(Field::Search)) });
     ui.hit(field, Action::Focus(Field::Search));
     ui.field(Field::Search, rect(field.x + 47.3, field.y, field.w - 71.0, 48.0), NAME, "Что хочешь включить?");
 
     let account = (ui.s.width - 162.87, middle);
-    d.circle(account, if ui.on(&Action::Account) { 25.0 } else { 24.0 }, ui.t.card.into());
+    d.circle(account, 24.0 + ui.on(&Action::Account), ui.t.card.into());
     d.circle(account, 16.0, Color([0xff, 0x64, 0x37], 1.0));
     let letter = ui.s.me.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
     d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
@@ -52,7 +52,8 @@ fn window_buttons(ui: &Ui) {
     for (from_right, action) in [(112.0, Action::Minimize), (68.0, Action::Maximize), (23.0, Action::Close)] {
         let center = (ui.s.width - from_right / ZOOM, 35.0 / ZOOM);
         let area = Rect::around(center, 40.9, 32.0);
-        if ui.on(&action) { d.fill(rect(area.x, 0.0, area.w, 48.0), 0.0, if action == Action::Close { Color([0xe8, 0x11, 0x23], 1.0) } else { ui.text().fade(0.1) }); }
+        let on = ui.on(&action);
+        if on > 0.0 { d.fill(rect(area.x, 0.0, area.w, 48.0), 0.0, if action == Action::Close { Color([0xe8, 0x11, 0x23], on) } else { ui.text().fade(0.1 * on) }); }
         let (l, t) = (d.snap(center.0 - 5.0 * pixel), d.snap(center.1 - 5.0 * pixel));
         let half = pixel / 2.0;
         match action {

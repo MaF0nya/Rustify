@@ -19,7 +19,6 @@ pub fn parse_lrc(text: &str) -> Vec<(u32, String)> {
     lines
 }
 
-pub fn line_at(lines: &[Line], ms: u32) -> Option<usize> { lines.iter().rposition(|l| l.from <= ms) }
 
 const PAUSE: u32 = 4000; // milliseconds without words that are shown as a pause
 
@@ -74,12 +73,27 @@ fn parse_words(file: &str) -> Vec<Line> {
 
 /// The best of the found texts: with a time for every word, then for every line, then without times; never of a version with another length.
 fn choose(found: &[Value], seconds: f64) -> Lyrics {
-    let near = |v: &&Value, by: f64| v["duration"].as_f64().is_some_and(|d| (d - seconds).abs() <= by);
-    let words = found.iter().filter(|v| v["hasWordSync"] == true && near(v, 2.0)).filter_map(|v| v["lyricsfile"].as_str()).map(parse_words);
+    let away = |v: &Value| v["duration"].as_f64().map_or(f64::MAX, |d| (d - seconds).abs());
+    let mut near: Vec<&Value> = found.iter().filter(|v| away(v) <= 3.0).collect();
+    near.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    let lines: Vec<(f64, Vec<(u32, String)>)> = near.iter().filter_map(|v| Some((away(v), parse_lrc(v["syncedLyrics"].as_str()?)))).filter(|l| !l.1.is_empty()).collect();
+    let words = near.iter().filter(|v| v["hasWordSync"] == true && away(v) <= 2.0).filter_map(|v| v["lyricsfile"].as_str()).map(parse_words);
     if let Some(lines) = words.into_iter().find(|l| l.iter().any(|l| l.words.len() > 1)) { return Lyrics::Timed(with_pauses(lines)); }
-    let mut fits = found.iter().filter(|v| near(v, 3.0));
-    if let Some(lines) = fits.clone().filter_map(|v| v["syncedLyrics"].as_str()).map(parse_lrc).find(|l| !l.is_empty()) { return Lyrics::Timed(with_pauses(timed(lines))); }
-    fits.find_map(|v| v["plainLyrics"].as_str().filter(|t| !t.trim().is_empty())).map_or(Lyrics::Missing, |t| Lyrics::Plain(t.lines().map(str::to_string).collect()))
+    if let Some(best) = agreed(&lines) { return Lyrics::Timed(with_pauses(timed(lines[best].1.clone()))); }
+    near.iter().find_map(|v| v["plainLyrics"].as_str().filter(|t| !t.trim().is_empty())).map_or(Lyrics::Missing, |t| Lyrics::Plain(t.lines().map(str::to_string).collect()))
+}
+
+/// Of several versions of the times the one that most others confirm: a version that somebody has made for another cut of the song stands alone.
+fn agreed(all: &[(f64, Vec<(u32, String)>)]) -> Option<usize> {
+    let first = all.first()?.0;
+    let same = |a: &[(u32, String)], b: &[(u32, String)]| {
+        let mut apart: Vec<u32> = a.iter().filter(|l| !l.1.is_empty()).filter_map(|l| b.iter().filter(|o| o.1 == l.1).map(|o| o.0.abs_diff(l.0)).min()).collect();
+        apart.sort();
+        apart.get(apart.len() / 2).is_some_and(|ms| *ms < 300)
+    };
+    let count = |n: usize| all.iter().filter(|o| same(&all[n].1, &o.1)).count();
+    // only versions that are as near in length as the nearest one; of equals the first
+    (0..all.len()).filter(|n| all[*n].0 <= first + 1.0).rev().max_by_key(|n| count(*n))
 }
 
 /// `Err` when there is no answer, then it is worth to try later.
@@ -111,7 +125,6 @@ mod tests {
     fn empty_line_is_a_pause() {
         let lines = timed(parse_lrc("[00:01.00]a\n[00:02.00]\n[00:03]c"));
         assert_eq!(lines[1], Line { from: 2000, to: 3000, words: vec![] });
-        assert_eq!([500, 1000, 2500, 9000].map(|ms| line_at(&lines, ms)), [None, Some(0), Some(1), Some(2)]);
     }
 
     #[test]
@@ -128,7 +141,14 @@ mod tests {
         let lines = parse_words(file);
         assert_eq!(lines[0], Line { from: 100, to: 900, words: vec![(100, "It's ".into()), (500, "\"me\"".into())] });
         assert_eq!((lines[1].clone(), lines[2].words.len(), lines.len()), (Line { from: 1000, to: 2000, words: vec![(1000, "only a line".into())] }, 0, 3));
-        assert_eq!([50, 100, 300, 700, 5000].map(|ms| lines[0].word_at(ms)), [None, Some((0, 0.0)), Some((0, 0.5)), Some((1, 0.5)), Some((1, 1.0))]);
+    }
+
+    #[test]
+    fn takes_the_times_that_others_confirm() {
+        let v = |d: f64, late: u32| json!({ "duration": d, "syncedLyrics": format!("[00:0{}.00]a\n[00:1{}.00]b", 1 + late, late) });
+        let begins = |found: &[Value]| if let Lyrics::Timed(lines) = choose(found, 129.0) { lines[0].from } else { 0 };
+        assert_eq!(begins(&[v(129.0, 3), v(129.0, 1), v(129.4, 1)]), 2000);
+        assert_eq!(begins(&[v(131.5, 1), v(131.5, 1), v(129.0, 2)]), 3000); // these belong to another cut
     }
 
     #[test]

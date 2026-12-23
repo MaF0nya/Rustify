@@ -10,7 +10,7 @@ pub fn bar(ui: &Ui, area: Rect) {
     let (d, s) = (ui.d, ui.s);
     let length = s.length();
     let (on, x) = (ui.on(&Action::Slide(Bar::Progress)), |ms: u32| area.x + area.w * ms.min(length) as f32 / length as f32);
-    let area = if on { Rect { y: area.y - 0.5, h: area.h + 1.0, ..area } } else { area };
+    let area = Rect { y: area.y - 0.5 * on, h: area.h + on, ..area };
     let now = x(s.position());
     let ends: Vec<u32> = s.parts.marks.iter().copied().filter(|m| *m < length).chain([length]).collect();
     let mut left = area.x;
@@ -19,7 +19,7 @@ pub fn bar(ui: &Ui, area: Rect) {
         if right > left {
             let radius = (area.h / 2.0).min((right - left) / 2.0);
             d.fill(rect(left, area.y, right - left, area.h), radius, ui.text().fade(0.3));
-            if now > left { d.fill(rect(left, area.y, now.min(right) - left, area.h), radius.min((now.min(right) - left) / 2.0), if on { ui.accent() } else { ui.text() }); }
+            if now > left { d.fill(rect(left, area.y, now.min(right) - left, area.h), radius.min((now.min(right) - left) / 2.0), ui.text().mix(ui.accent(), on)); }
         }
         left = x(*end) + 1.0;
     }
@@ -33,18 +33,17 @@ pub fn bar(ui: &Ui, area: Rect) {
         d.fill(plate, 4.0, ui.t.card.into());
         d.text_at(&words, SMALL.even(), plate, ui.text(), Align::Center);
     }
-    if on { d.circle((now, area.center().1), 6.0, WHITE); }
+    if on > 0.0 { d.circle((now, area.center().1), 6.0 * on, WHITE); }
     ui.hit(area.grow(6.0), Action::Slide(Bar::Progress));
 }
 
-fn window_area(state: &State) -> Rect { let wide = (state.width - 48.0).min(760.0); rect((state.width - wide) / 2.0, (state.height - 300.0) / 2.0, wide, 300.0) }
+pub fn window_area(state: &State) -> Rect { let wide = (state.width - 48.0).min(760.0); rect((state.width - wide) / 2.0, (state.height - 300.0) / 2.0, wide, 300.0) }
 /// The large picture of the song.
 pub fn wave(state: &State) -> Rect { let area = window_area(state); rect(area.x + 24.0, area.y + 92.0, area.w - 48.0, 88.0) }
 
 pub fn window(ui: &Ui, cutter: &cuts::Cutter) {
     let (d, s) = (ui.d, ui.s);
     ui.hit(rect(0.0, 0.0, s.width, s.height), Action::CloseCut);
-    d.fill(rect(0.0, 0.0, s.width, s.height), 0.0, BLACK.fade(0.6));
     let area = window_area(s);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);

@@ -112,14 +112,6 @@ pub struct Line { pub from: u32, pub to: u32, pub words: Vec<(u32, String)> }
 
 impl Line {
     pub fn text(&self) -> String { self.words.iter().map(|w| w.1.as_str()).collect() }
-    /// The word that is sung, and how much of it is over (0 to 1).
-    pub fn word_at(&self, ms: u32) -> Option<(usize, f32)> {
-        let n = self.words.iter().rposition(|w| w.0 <= ms)?;
-        let (from, to) = (self.words[n].0, self.words.get(n + 1).map_or(self.to, |w| w.0));
-        Some((n, ((ms - from) as f32 / to.saturating_sub(from).max(1) as f32).min(1.0)))
-    }
-    /// Whether its picture changes while it is sung.
-    pub fn moves(&self) -> bool { self.words.len() != 1 }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -133,7 +125,7 @@ pub enum Bar { Progress, Volume, Side }
 pub enum Side { #[default] Lyrics, Queue, Devices }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Field { Search, Find, Client, Key, Name, About }
+pub enum Field { Search, Find, Client, Key, Name, About, Song, Singer }
 
 /// A line of text that is being typed. `caret` counts letters; what lies between it and `anchor` is selected.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -194,11 +186,12 @@ pub enum Action {
     WindowMenu, Back, Forward, Themes, Home, Account, Minimize, Maximize, Close,
     PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
-    Save, Previous, Next, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), QueueRow(usize), Device(String), Slide(Bar),
+    Save, Previous, Next, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(String), Copy(String), SaveTrack(String), PickPlaylist(String), AddTo(String, String), RemoveTrack(String, String),
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, DeleteCut, TryCut, CloseCut,
+    EditSong(String), PickCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, Nothing,
 }
 
@@ -209,7 +202,7 @@ pub struct State {
     pub lists: HashMap<String, List>, pub order: Order, pub rows: Vec<usize>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
     pub now: Now, pub next: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub tier: String,
-    pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32,
+    pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
     pub busy: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
@@ -217,7 +210,9 @@ pub struct State {
     pub first: bool, pub no_key: bool, pub unpaired: bool, // the first start: what Soloist still needs
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
     pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, // of the song that plays
-    pub mouse: (f32, f32), pub hits: Vec<(crate::draw::Rect, Action)>, pub now_ms: u64,
+    pub editing: Option<(String, String)>, // the file whose name and cover are being changed: its address and the cover
+    pub shift: i32, // milliseconds by which the lyrics of this song come later than written
+    pub mouse: (f32, f32), pub hits: Vec<(crate::draw::Rect, Action)>, pub hover: Vec<(Action, f32)>, pub now_ms: u64, // hover: what is lit by the mouse, and how much
 }
 
 impl State {

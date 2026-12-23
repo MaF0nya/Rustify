@@ -33,7 +33,8 @@ impl Flow<'_, '_> {
                 for (i, card) in line.iter().enumerate() {
                     let area = rect(c.left + i as f32 * (wide + 16.0), self.y, wide, wide + 50.0);
                     let action = Action::Open(card.uri.clone());
-                    if self.ui.on(&action) { d.fill(area.grow(8.0), 6.0, self.ui.text().fade(0.08)); }
+                    let on = self.ui.on(&action);
+                    if on > 0.0 { d.fill(area.grow(8.0), 6.0, self.ui.text().fade(0.08 * on)); }
                     let cover = rect(area.x, area.y, wide, wide);
                     if card.uri == LIKED { d.fill(cover, 4.0, Color([0x50, 0x38, 0xa0], 1.0)); d.icon("heart24", cover.center(), 56.0, WHITE); }
                     else { self.ui.cover(&card.cover, cover, if card.round { wide / 2.0 } else { 4.0 }); }
@@ -68,6 +69,7 @@ pub fn home(ui: &Ui) {
     flow(ui, |f| {
         f.head("Плейлисты", HEAD);
         let mut cards = vec![Card { uri: LIKED.into(), name: "Любимые треки".into(), below: ui.s.me.name.clone(), ..Default::default() }];
+        if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.name.clone(), below: many(own.total, "трек", "трека", "треков"), cover: own.cover.clone(), ..Default::default() }); }
         cards.extend(ui.s.cards.iter().cloned());
         f.cards(&cards);
         if !ui.s.recent.is_empty() { f.head("Недавно играло", HEAD); f.tracks(&ui.s.recent); }

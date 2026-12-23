@@ -1,6 +1,7 @@
 //! The lyrics over the whole window, after Beautiful Lyrics: the turning cover and the player beside them, or above and below in a narrow window.
 use super::*;
 use crate::assets::{Face, style};
+use crate::verses::Look;
 
 /// Where everything stands.
 struct Plan { cover: ((f32, f32), f32), words: Rect, title: Rect, center: bool, progress: Rect, buttons: f32 }
@@ -22,12 +23,11 @@ fn plan(state: &State) -> Plan {
 pub fn cover(state: &State) -> ((f32, f32), f32) { plan(state).cover }
 pub fn progress(state: &State) -> Rect { plan(state).progress }
 pub fn words(state: &State) -> Rect { plan(state).words }
+pub fn title(state: &State) -> Rect { plan(state).title }
 
 pub fn draw(ui: &Ui) {
     let (d, plan) = (ui.d, plan(ui.s));
     let Some(track) = &ui.s.now.track else { return };
-    d.halo(plan.cover.0, plan.cover.1, WHITE);
-    if track.cover_large.is_empty() { d.icon("note24", plan.cover.0, plan.cover.1 * 0.6, ui.dim()); }
     let (side, large) = if plan.center { (Align::Center, 28) } else { (Align::Left, 22) };
     d.text_at(&track.name, style(Face::Title, large), rect(plan.title.x, plan.title.y, plan.title.w, 32.0), WHITE, side);
     d.text_at(&track.artist_names(), NAME, rect(plan.title.x, plan.title.y + 32.0, plan.title.w, 22.0), WHITE.fade(0.7), side);
@@ -37,44 +37,19 @@ pub fn draw(ui: &Ui) {
     lyrics(ui);
 }
 
-/// The lines around the one that is sung; the farther away, the fainter.
 pub fn lyrics(ui: &Ui) {
-    let (d, area) = (ui.d, words(ui.s));
-    let large = if ui.s.width < 1100.0 { 30 } else { 38 };
-    let (look, line) = (style(Face::Title, large), large as f32 * 1.24);
-    let note = |words: &str| { d.text_at(words, style(Face::Title, 24), area, WHITE.fade(0.6), Align::Center); };
-    let lines = match &ui.s.lyrics {
-        Lyrics::None => return,
-        Lyrics::Loading => return note("Ищу текст…"),
-        Lyrics::Missing => return note("Текста этого трека нет"),
-        Lyrics::Timed(lines) => lines,
-        Lyrics::Plain(lines) => {
-            d.faded(area, 40.0, 60.0, false, || {
-                let mut y = area.y + 30.0 - ui.s.side_scroll;
-                for words in lines { y += d.paragraph(words, look, line, area.x, y, area.w, WHITE.fade(if y > area.bottom() || y < area.y - 300.0 { 0.0 } else { 0.85 })) + 14.0; }
-                ui.side_height.set(y + 60.0 + ui.s.side_scroll - area.y);
-            });
-            return;
-        }
-    };
-    let at = ui.s.position();
-    let current = crate::lyrics::line_at(lines, at);
-    let gap = large as f32 * 0.55;
-    let (first, last, mut y) = side::some_lines(ui, lines, area, area.y + 40.0, look, line, gap);
-    // the soft edges are not needed for a line in the middle
-    let middle = ui.only.is_some() && y > area.y + 60.0 && y + 6.0 * line < area.bottom() - 110.0;
-    let paint = || {
-        for (i, sung) in lines.iter().enumerate().take(last).skip(first) {
-            let away = (i as f32 - current.map_or(-1.0, |c| c as f32)).abs();
-            let action = Action::Lyric(sung.from);
-            let light = if ui.on(&action) { 0.9 } else { (0.52 - 0.06 * (away - 1.0)).max(0.2) };
-            let high = side::verse(ui, sung, (Some(i) == current).then_some(at), look, line, rect(area.x, y, area.w, 0.0), (WHITE, WHITE.fade(light)), y > area.y - 300.0 && y < area.bottom());
-            if Some(i) == current { ui.line.set(Some((i, y + ui.s.side_scroll - area.y, high))); }
-            if y + high > area.y && y < area.bottom() { ui.hit(rect(area.x, y, area.w, high).cut(area), action); }
-            y += high + gap;
-        }
-        // the last lines can stand in the middle too
-        ui.side_height.set(y + area.h * 0.5 + ui.s.side_scroll - area.y);
-    };
-    if middle { d.clipped(area, paint) } else { d.faded(area, 60.0, 110.0, false, paint) }
+    let area = words(ui.s);
+    let note = |words: &str| { ui.d.text_at(words, style(Face::Title, 24), area, WHITE.fade(0.6), Align::Center); };
+    match &ui.s.lyrics {
+        Lyrics::None => {}
+        Lyrics::Loading => note("Ищу текст…"),
+        Lyrics::Missing => note("Текста этого трека нет"),
+        Lyrics::Timed(_) | Lyrics::Plain(_) => ui.hit(area, Action::Words),
+    }
+}
+
+/// How the lyrics look in the large view.
+pub fn look(state: &State, scale: f32) -> Look {
+    let large = if state.width < 1100.0 { 30 } else { 38 };
+    Look { area: words(state), style: style(Face::Title, large), line: large as f32 * 1.24, gap: large as f32 * 0.55, top: 40.0, light: WHITE, dim: 0.45, large: true, scale }
 }

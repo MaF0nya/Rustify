@@ -49,7 +49,7 @@ impl FileSound {
 impl Drop for FileSound { fn drop(&mut self) { let _ = self.0.Close(); } }
 
 /// The folders where Spotify looks for files too: "Music" and "Downloads".
-fn folders() -> Vec<PathBuf> {
+pub fn folders() -> Vec<PathBuf> {
     [FOLDERID_Music, FOLDERID_Downloads].iter().filter_map(|id| unsafe {
         let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let text = path.to_string().ok();
@@ -58,11 +58,13 @@ fn folders() -> Vec<PathBuf> {
     }).collect()
 }
 
-fn collect(folder: &Path, songs: &mut Vec<PathBuf>) {
+pub fn is_song(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp3", "m4a", "mp4", "aac", "flac", "wav", "ogg", "opus", "wma"].contains(&e.to_lowercase().as_str())) }
+
+pub fn collect(folder: &Path, songs: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let (Ok(kind), path) = (entry.file_type(), entry.path()) else { continue };
         if kind.is_dir() { collect(&path, songs); }
-        else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp3", "m4a", "mp4", "aac", "flac", "wav", "ogg", "opus", "wma"].contains(&e.to_lowercase().as_str())) { songs.push(path); }
+        else if is_song(&path) { songs.push(path); }
     }
 }
 

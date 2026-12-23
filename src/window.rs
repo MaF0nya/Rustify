@@ -2,7 +2,12 @@
 //! From the bottom up: the sky, the turning cover, the interface. Windows puts them together, so only
 //! what changes is drawn.
 use crate::backdrop::Backdrop;
+use crate::assets::Assets;
+use crate::draw::{Color, Draw};
 use crate::sky_layer::SkyLayer;
+use crate::stage::{Jumpers, Stage, Wheel};
+pub use crate::surface::{client_size, draw_on, new_surface};
+use crate::verses::Verses;
 use std::mem::size_of;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{Common::*, *};
@@ -79,9 +84,10 @@ pub struct Layers {
     target: Option<IDCompositionTarget>,
     pub sky: SkyLayer,
     pub backdrop: Backdrop,
-    pub cover: IDCompositionVisual2,
-    interface: IDCompositionVisual2,
-    surface: Option<(IDCompositionSurface, (i32, i32))>,
+    pub wheel: Wheel,
+    pub stage: Stage,
+    pub verses: Verses,
+    pub jumpers: Jumpers,
 }
 
 impl Layers {
@@ -94,12 +100,13 @@ impl Layers {
             let device = factory.CreateDevice(&dxgi)?;
             let composition: IDCompositionDesktopDevice = DCompositionCreateDevice2(&device)?;
             let target = composition.CreateTargetForHwnd(window, true)?;
-            let (root, cover, interface) = (composition.CreateVisual()?, composition.CreateVisual()?, composition.CreateVisual()?);
+            let root = composition.CreateVisual()?;
             let sky = SkyLayer::create(&composition)?;
             let backdrop = Backdrop::create(&composition)?;
-            for layer in [&sky.root, &backdrop.root, &cover, &interface] { root.AddVisual(layer, false, None)?; }
+            let (wheel, stage, verses, jumpers) = (Wheel::create(&composition)?, Stage::create(&composition, crate::ui::SHEETS)?, Verses::create(&composition)?, Jumpers::create(&composition)?);
+            for layer in [&sky.root, &backdrop.root, &wheel.root, &stage.root, &verses.root, &jumpers.root, &stage.over] { root.AddVisual(layer, false, None)?; }
             target.SetRoot(&root)?;
-            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, cover, interface, surface: None })
+            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers })
         }
     }
 
@@ -118,67 +125,53 @@ impl Layers {
     /// Gives back the memory of pictures that were only needed to fill a surface.
     pub fn trim(&self) { unsafe { self.device.ClearResources(0); self.dxgi.Trim(); } }
 
-    /// Draws the interface. `paint` gets a cleared surface of the window's size, in pixels.
-    pub fn draw(&mut self, size: (i32, i32), paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
-        if size.0 <= 0 || size.1 <= 0 { return Ok(()); }
-        if self.surface.as_ref().is_none_or(|s| s.1 != size) {
-            let surface = new_surface(&self.composition, size.0, size.1)?;
-            unsafe { self.interface.SetContent(&surface)?; }
-            self.surface = Some((surface, size));
-        }
-        draw_on(&self.surface.as_ref().unwrap().0, paint)
-    }
-
     /// Waits until the picture that was given last is on the screen.
     pub fn wait(&self) -> Result<()> { unsafe { self.composition.WaitForCommitCompletion() } }
 
-    /// Draws a small part of the interface anew; `part` in pixels.
-    pub fn draw_part(&self, part: RECT, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
-        let Some((surface, size)) = &self.surface else { return Ok(()) };
-        let part = RECT { left: part.left.max(0), top: part.top.max(0), right: part.right.min(size.0), bottom: part.bottom.min(size.1) };
-        if part.left >= part.right || part.top >= part.bottom { return Ok(()); }
-        unsafe {
-            let mut at = POINT::default();
-            let context: ID2D1DeviceContext = surface.BeginDraw(Some(&part), &mut at)?;
-            context.SetDpi(96.0, 96.0);
-            context.SetTransform(&windows_numerics::Matrix3x2::translation((at.x - part.left) as f32, (at.y - part.top) as f32));
-            let here = D2D_RECT_F { left: part.left as f32, top: part.top as f32, right: part.right as f32, bottom: part.bottom as f32 };
-            context.PushAxisAlignedClip(&here, D2D1_ANTIALIAS_MODE_ALIASED);
-            context.Clear(Some(&D2D1_COLOR_F::default()));
-            paint(&context);
-            context.PopAxisAlignedClip();
-            surface.EndDraw()
-        }
-    }
+    /// Forgets what has faded or rolled away. True while something is still on its way.
+    pub fn sweep(&mut self) -> Result<bool> { Ok(self.stage.sweep()? | self.wheel.sweep()? | self.verses.sweep()? | self.backdrop.sweep()?) }
 }
 
-pub fn new_surface(composition: &IDCompositionDesktopDevice, width: i32, height: i32) -> Result<IDCompositionSurface> {
-    unsafe { composition.CreateSurface(width as u32, height as u32, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED) }
-}
-
-pub fn draw_on(surface: &IDCompositionSurface, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+/// Draws the part `area` of a larger picture: all of the surface (`whole`), or only this place of it.
+pub fn draw_in(surface: &IDCompositionSurface, area: RECT, whole: bool, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
     unsafe {
         let mut at = POINT::default();
-        let context: ID2D1DeviceContext = surface.BeginDraw(None, &mut at)?;
+        let context: ID2D1DeviceContext = surface.BeginDraw(if whole { None } else { Some(&area) }, &mut at)?;
         context.SetDpi(96.0, 96.0);
-        context.SetTransform(&windows_numerics::Matrix3x2::translation(at.x as f32, at.y as f32));
+        context.SetTransform(&windows_numerics::Matrix3x2::translation((at.x - area.left) as f32, (at.y - area.top) as f32));
+        context.PushAxisAlignedClip(&D2D_RECT_F { left: area.left as f32, top: area.top as f32, right: area.right as f32, bottom: area.bottom as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
         context.Clear(Some(&D2D1_COLOR_F::default()));
         paint(&context);
+        context.PopAxisAlignedClip();
         surface.EndDraw()
     }
 }
 
-/// The cover, cut out as a disc.
-pub fn disc(composition: &IDCompositionDesktopDevice, size: u32, pixels: &[u8]) -> Result<IDCompositionSurface> {
-    let surface = new_surface(composition, size as i32, size as i32)?;
+/// The cover, cut out as a disc of `size` pixels, with a ring of light around it that is `ring` pixels wide. Without a picture it is a plate with a note.
+pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f32, size: u32, ring: u32, pixels: Option<&[u8]>, light: Color, plate: Color) -> Result<IDCompositionSurface> {
+    let side = size + 2 * ring;
+    let surface = new_surface(composition, side as i32, side as i32)?;
     let mut result = Ok(());
     draw_on(&surface, |context| unsafe {
         let made = (|| {
             let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+            let (half, middle) = (size as f32 / 2.0, side as f32 / 2.0);
+            let Some(pixels) = pixels else {
+                let d = Draw::new(context, assets, scale)?;
+                let center = (middle / scale, middle / scale);
+                d.circle(center, half / scale, plate);
+                d.icon("note24", center, half / scale * 0.6, light.fade(0.7));
+                d.halo(center, half / scale, light);
+                d.finish();
+                return Ok(());
+            };
             let bitmap = context.CreateBitmap(D2D_SIZE_U { width: size, height: size }, Some(pixels.as_ptr() as _), size * 4, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() })?;
             let brush = context.CreateBitmapBrush(&bitmap, None, None)?;
-            let half = size as f32 / 2.0;
-            context.FillEllipse(&D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: half, Y: half }, radiusX: half, radiusY: half }, &brush);
+            brush.SetTransform(&windows_numerics::Matrix3x2::translation(ring as f32, ring as f32));
+            context.FillEllipse(&D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: middle, Y: middle }, radiusX: half, radiusY: half }, &brush);
+            let d = Draw::new(context, assets, scale)?;
+            d.halo((middle / scale, middle / scale), half / scale, light);
+            d.finish();
             Ok(())
         })();
         result = made;
@@ -220,12 +213,6 @@ pub unsafe fn whole_window(window: HWND, area: &mut RECT) {
         let more = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
         area.left += x + more; area.right -= x + more; area.top += y + more; area.bottom -= y + more;
     }
-}
-
-pub fn client_size(window: HWND) -> (i32, i32) {
-    let mut r = RECT::default();
-    unsafe { let _ = GetClientRect(window, &mut r); }
-    (r.right, r.bottom)
 }
 
 #[cfg(test)]

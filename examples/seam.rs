@@ -2,24 +2,22 @@
 //! Two own windows stand side by side on the second monitor, over everything else: on the left a black one with the
 //! real starry-sky over it, on the right the sky of Rustify. In every frame of the monitor the heads of the
 //! stars are looked for in both windows and compared with the formula. Nothing outside of the two windows is read.
-#[path = "../src/backdrop.rs"]
-#[allow(dead_code)]
-mod backdrop;
 #[path = "../src/sky_layer.rs"]
 #[allow(dead_code)]
 mod sky_layer;
+#[path = "../src/surface.rs"]
+#[allow(dead_code)]
+mod surface;
 #[path = "../src/theme.rs"]
 #[allow(dead_code)]
 mod theme;
-#[path = "../src/window.rs"]
-#[allow(dead_code)]
-mod window;
 
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::{Common::*, *};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Performance::*;
@@ -42,9 +40,14 @@ fn main() -> Result<()> {
         let make = |class, left: i32, style| CreateWindowExW(style | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class, w!(""), WS_POPUP, left, 0, 960, 1032, None, None, None, None);
         let (left, right) = (make(w!("SeamTest"), 1920, WINDOW_EX_STYLE(0))?, make(w!("Rustify"), 2880, WS_EX_NOREDIRECTIONBITMAP)?);
         let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        let mut layers = window::Layers::create(right, &factory)?;
-        layers.sky.place(&layers.composition, right, [0; 3], [0; 3], true)?;
-        layers.commit()?;
+        let mut plain = None;
+        D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut plain), None, None)?;
+        let composition: IDCompositionDesktopDevice = DCompositionCreateDevice2(&factory.CreateDevice(&plain.unwrap().cast::<IDXGIDevice>()?)?)?;
+        let target = composition.CreateTargetForHwnd(right, true)?;
+        let mut layer = sky_layer::SkyLayer::create(&composition)?;
+        target.SetRoot(&layer.root)?;
+        layer.place(&composition, right, [0; 3], [0; 3], true)?;
+        composition.Commit()?;
         for w in [left, right] { let _ = ShowWindow(w, SW_SHOWNOACTIVATE); let _ = UpdateWindow(w); }
         let mut sky = std::process::Command::new(program).arg((left.0 as isize).to_string()).spawn().expect("starry-sky does not start");
 

@@ -154,6 +154,26 @@ impl Assets {
         }
     }
 
+    pub fn width(&self, text: &str, style: Style) -> f32 {
+        let mut size = DWRITE_TEXT_METRICS::default();
+        if let Ok(layout) = self.layout(text, style, 10_000.0, None) { unsafe { let _ = layout.GetMetrics(&mut size); } }
+        size.width
+    }
+
+    /// In how many rows a text stands.
+    pub fn rows(&self, text: &str, style: Style, width: f32, line: f32) -> u32 {
+        let mut size = DWRITE_TEXT_METRICS::default();
+        if let Ok(layout) = self.layout(text, style, width, Some(line)) { unsafe { let _ = layout.GetMetrics(&mut size); } }
+        size.lineCount.max(1)
+    }
+
+    /// Where some letters of a text in several rows stand: one place, or more when they go on in the next row.
+    pub fn places(&self, text: &str, style: Style, width: f32, line: f32, first: u32, count: u32) -> Vec<crate::draw::Rect> {
+        let (mut pieces, mut found) = ([DWRITE_HIT_TEST_METRICS::default(); 8], 0);
+        if let Ok(layout) = self.layout(text, style, width, Some(line)) { unsafe { let _ = layout.HitTestTextRange(first, count, 0.0, 0.0, Some(&mut pieces), &mut found); } }
+        pieces[..(found as usize).min(8)].iter().map(|p| crate::draw::rect(p.left, p.top, p.width, p.height)).collect()
+    }
+
     /// The letter of a one-line text before which a caret would stand at `x`.
     pub fn letter_at(&self, text: &str, style: Style, x: f32) -> usize {
         let Ok(layout) = self.layout(text, style, 10_000.0, None) else { return 0 };

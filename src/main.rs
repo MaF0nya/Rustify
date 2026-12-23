@@ -8,16 +8,21 @@ mod draw;
 mod listen;
 mod lyrics;
 mod model;
+mod motion;
+mod own;
 mod panel;
 mod pictures;
 mod setup;
 mod sky_layer;
 mod soloist;
+mod stage;
 mod store;
+mod surface;
 mod system;
 mod theme;
 mod update;
 mod ui;
+mod verses;
 mod web_api;
 mod window;
 mod work;
@@ -34,7 +39,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
-use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, SetCurrentProcessExplicitAppUserModelID};
 use windows::core::{HSTRING, Result};
 
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
@@ -70,7 +75,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
             WM_NCHITTEST => {
                 let mut at = point(b);
                 let _ = ScreenToClient(window, &mut at);
-                let button = with(|app| ui::hit(&app.state, at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten();
+                let button = with(|app| app.at(at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten();
                 if button == Some(Action::Maximize) { return LRESULT(HTMAXBUTTON as isize); } // Windows shows its layouts there
                 LRESULT(match window::hit_test(at.x, at.y, window::client_size(window), GetDpiForWindow(window), button.is_some()) {
                     Hit::Client => HTCLIENT, Hit::Caption => HTCAPTION,
@@ -100,7 +105,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 let mut at = POINT::default();
                 let _ = GetCursorPos(&mut at);
                 let _ = ScreenToClient(window, &mut at);
-                let shape = match with(|app| ui::hit(&app.state, at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten() {
+                let shape = match with(|app| app.at(at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten() {
                     // the buttons of the window have an arrow everywhere in Windows, a row is played by a double click
                     None | Some(Action::Nothing | Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Row(_) | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
                     Some(Action::Focus(_)) => IDC_IBEAM,
@@ -120,6 +125,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
             WM_XBUTTONUP => { let back = a.0 >> 16 & 0xffff == 1; with(|app| app.act(if back { Action::Back } else { Action::Forward })); LRESULT(1) }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if a.0 as u32 == HTMAXBUTTON => DONE,
             WM_NCLBUTTONUP if a.0 as u32 == HTMAXBUTTON => { let _ = ShowWindow(window, if IsZoomed(window).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); DONE }
+            WM_DROPFILES => {
+                let files = HDROP(a.0 as _);
+                let paths = (0..DragQueryFileW(files, u32::MAX, None)).map(|n| { let mut name = vec![0; DragQueryFileW(files, n, None) as usize + 1]; DragQueryFileW(files, n, Some(&mut name)); name.pop(); std::path::PathBuf::from(String::from_utf16_lossy(&name)) }).collect();
+                DragFinish(files);
+                with(|app| app.dropped(paths));
+                DONE
+            }
             WM_MOUSEWHEEL => { let steps = (a.0 >> 16) as i16 as f32 / 120.0; with(|app| app.wheel(steps)); DONE }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let (control, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
@@ -139,6 +151,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::LATER => app.later(),
                     app::CARET => app.blink(),
                     app::SING => app.sing(),
+                    app::FADED => app.faded(),
                     app::LEAP => { let _ = KillTimer(Some(window), app::LEAP); app.tick() }
                     _ => app.search(),
                 });
@@ -190,6 +203,7 @@ fn main() -> Result<()> {
         let app = App::new(window, folder, settings, store, demo)?;
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with(|app| { app.place()?; app.layers.trim(); Ok::<_, windows::core::Error>(()) }).unwrap()?;
+        DragAcceptFiles(window, true);
         SetTimer(Some(window), app::SKY, sky_layer::RENEW, None);
         let _ = ShowWindow(window, if !live || has("--quiet") { SW_SHOWNOACTIVATE } else if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         let mut message = MSG::default();

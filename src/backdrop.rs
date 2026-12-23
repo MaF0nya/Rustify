@@ -1,5 +1,6 @@
 //! The living background behind the lyrics: four discs of the blurred cover that turn over each other, as in Beautiful Lyrics.
 //! All four show the same small picture, and Windows itself turns them: this program does nothing while they move.
+use crate::motion::{ease, fade, now};
 use crate::sky_layer::put;
 use crate::window::new_surface;
 use std::time::Instant;
@@ -13,25 +14,30 @@ const SOLID: f32 = 0.6; // up to this part of its radius a disc covers what is b
 /// Where a disc stands in the window (0 to 1), its radius in halves of the window's diagonal, degrees in a second, and how much it covers.
 const DISCS: [((f32, f32), f32, f32, f32); 4] = [((0.5, 0.5), 1.05 / SOLID, -5.0, 1.0), ((0.5, 0.5), 0.9, 9.0, 0.75), ((0.12, 0.25), 0.75, 14.0, 0.6), ((0.9, 0.8), 0.8, -11.0, 0.6)];
 
-pub struct Backdrop { pub root: IDCompositionVisual2, discs: Vec<IDCompositionVisual2>, shown: Option<(String, (i32, i32))>, since: Instant }
+pub struct Backdrop { pub root: IDCompositionVisual2, group: Option<IDCompositionVisual2>, discs: Vec<IDCompositionVisual2>, shown: Option<(String, (i32, i32))>, since: Instant, gone: Vec<(IDCompositionVisual2, f64)> }
+
+const CHANGE: f32 = 0.9; // seconds from one picture to the next
 
 impl Backdrop {
     pub fn create(composition: &IDCompositionDesktopDevice) -> Result<Backdrop> {
-        unsafe {
-            let root = composition.CreateVisual()?;
-            let mut discs = Vec::new();
-            for _ in DISCS { let disc = composition.CreateVisual()?; root.AddVisual(&disc, false, None)?; discs.push(disc); }
-            Ok(Backdrop { root, discs, shown: None, since: Instant::now() })
-        }
+        Ok(Backdrop { root: unsafe { composition.CreateVisual()? }, group: None, discs: vec![], shown: None, since: Instant::now(), gone: vec![] })
     }
 
     pub fn shows(&self, picture: &str, size: (i32, i32)) -> bool { self.shown.as_ref().is_some_and(|s| s.0 == picture && s.1 == size) }
 
     pub fn shows_picture(&self, picture: &str) -> bool { self.shown.as_ref().is_some_and(|s| s.0 == picture) }
 
-    pub fn hide(&mut self) -> Result<()> {
-        if self.shown.take().is_some() { for disc in &self.discs { unsafe { disc.SetContent(None)?; } } }
+    pub fn hide(&mut self, composition: &IDCompositionDesktopDevice) -> Result<()> {
+        self.shown = None;
+        let Some(group) = self.group.take() else { return Ok(()) };
+        fade(&group, &ease(composition, 1.0, 0.0, 0.35, 0.3)?)?;
+        self.gone.push((group, now() + 0.35));
         Ok(())
+    }
+
+    pub fn sweep(&mut self) -> Result<bool> {
+        for (group, _) in self.gone.extract_if(.., |g| g.1 <= now()) { unsafe { self.root.RemoveVisual(&group)?; } }
+        Ok(!self.gone.is_empty())
     }
 
     /// Shows a picture of `SIDE` × `SIDE` pixels, or with `None` fits the present one to another size of the window.
@@ -40,6 +46,16 @@ impl Backdrop {
             Some(pixels) => { let surface = new_surface(composition, SIDE as i32, SIDE as i32)?; put(&surface, SIDE as i32, SIDE as i32, &soften(pixels))?; Some(surface) }
             None => None,
         };
+        if surface.is_some() {
+            // the new picture comes over the old one, which stays below until it is covered
+            let group = unsafe { composition.CreateVisual()? };
+            self.discs.clear();
+            for _ in DISCS { unsafe { let disc = composition.CreateVisual()?; group.AddVisual(&disc, false, None)?; self.discs.push(disc); } }
+            unsafe { self.root.AddVisual(&group, false, None)?; }
+            let first = self.group.is_none();
+            fade(&group, &ease(composition, 0.0, 1.0, if first { 0.4 } else { CHANGE }, 0.0)?)?;
+            if let Some(old) = self.group.replace(group) { self.gone.push((old, now() + CHANGE as f64)); }
+        }
         let (w, h) = (size.0 as f32, size.1 as f32);
         for (disc, ((x, y), radius, speed, light)) in self.discs.iter().zip(DISCS) {
             let radius = radius * w.hypot(h) / 2.0;
