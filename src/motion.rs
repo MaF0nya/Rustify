@@ -170,9 +170,11 @@ mod tests {
     fn a_new_goal_takes_over_the_speed() {
         let mut way = Glide::still(0.0);
         way.go(100.0, 10.0, 0.0, 1.0);
-        let (at, speed) = way.at(way.start + 0.001);
+        let old = way;
+        std::thread::sleep(std::time::Duration::from_millis(1)); // the clock may still show the same moment
         way.go(200.0, 10.0, 3.0, 0.0);
-        assert!((way.at(way.start).0 - at).abs() < 1.0 && speed > 0.0 && way.speed > 0.0 && way.start <= now());
+        let (at, speed) = old.at(way.start); // however long it took until here
+        assert!((way.from - at).abs() < 0.01 && (way.speed - speed).abs() < 0.01 && speed > 0.0 && way.start <= now());
     }
 
     #[test]
