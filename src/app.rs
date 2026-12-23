@@ -161,7 +161,7 @@ impl App {
 
     /// Tells the media keys and the card in Windows what plays, and Discord.
     pub fn tell_windows(&mut self) {
-        if self.demo.is_none() { self.discord.show(&self.state.now, self.active || self.file.is_some(), &self.api); }
+        if self.demo.is_none() { self.discord.show(&self.state.now, self.active && self.settings.discord_all || self.file.is_some(), &self.api); }
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
         let has = now.track.as_ref().is_some_and(|t| self.disc.faces[1].as_ref().is_some_and(|f| f.picture == t.cover_large)); // it is on the disc, so it is on the disk
@@ -1783,6 +1783,7 @@ impl App {
                 if let Some(sound) = &self.sound { sound.quality(quality); }
                 self.say("Перезапускаю звук с новым качеством");
             },
+            Action::DiscordAll(all) => { (self.settings.discord_all, self.state.setup.discord_all) = (all, all); self.keep_settings(); }
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
             Action::CacheFolder => system::open(&self.folder.join("soloist/cache").to_string_lossy()),
             Action::Account => { let name = if self.state.me.name.is_empty() { "Аккаунт" } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), ("Выйти из аккаунта", "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }

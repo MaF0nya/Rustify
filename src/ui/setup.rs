@@ -158,6 +158,13 @@ fn program(page: &mut Page) {
         let area = page.row(words, 42.0, action);
         page.ui.d.icon(icon, (area.right() - 8.0, area.center().1), 16.0, page.ui.dim());
     }
+    page.y += 24.0;
+    page.head("Показывать в Discord");
+    let all = page.ui.s.setup.discord_all;
+    page.choice("Только локальные треки", !all, Action::DiscordAll(false));
+    page.choice("Всю музыку", all, Action::DiscordAll(true));
+    page.y += 6.0;
+    page.note(if all { "Чтобы статус был один, открой в настройках Discord подключённый Spotify и выключи его показ в статусе" } else { "Остальную музыку показывает сам Spotify, если он подключён к Discord" });
     page.y += 12.0;
     page.note(&format!("Rustify {}", crate::update::MINE));
 }

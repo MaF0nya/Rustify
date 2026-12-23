@@ -243,7 +243,7 @@ pub const FADE: u16 = 3000; // the longest pause that fades, in milliseconds
 /// What the page with the settings shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Setup {
-    pub tab: Tab, pub quality: u8, pub fade: u16, pub theme: String, pub themes: Vec<(String, crate::theme::Theme)>, pub autostart: bool,
+    pub tab: Tab, pub quality: u8, pub fade: u16, pub theme: String, pub themes: Vec<(String, crate::theme::Theme)>, pub autostart: bool, pub discord_all: bool,
     pub keys: [Option<Combo>; 6], pub taken: [bool; 6], pub waits: Option<usize>, // which of them another program has; for which one new keys are awaited
 }
 
@@ -319,7 +319,7 @@ pub enum Action {
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
-    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Rebind(usize), KeysBack, ThemesFolder,
+    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),

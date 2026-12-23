@@ -1,4 +1,4 @@
-//! What plays here in the user's Discord status: songs of Spotify and files from the disk. (Discord's own status for Spotify is switched off in Discord.)
+//! What plays here in the user's Discord status: files from the disk, and if the user wants it (`discord_all`) the songs of Spotify, which Discord else has from Spotify itself.
 //! Discord listens at a pipe on the same computer. The connection exists only while something plays, and Discord takes the song away when it ends.
 use crate::model::{Now, Track};
 use crate::web_api::WebApi;
