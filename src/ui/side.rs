@@ -51,8 +51,8 @@ pub fn lyrics(ui: &Ui) {
     let at = ui.s.position();
     let current = crate::lyrics::line_at(lines, at);
     d.clipped(area, || {
-        let mut y = area.y + 4.0 - ui.s.side_scroll;
-        for (i, sung) in lines.iter().enumerate() {
+        let (first, last, mut y) = some_lines(ui, lines, area, area.y + 4.0, WORDS, LINE, GAP);
+        for (i, sung) in lines.iter().enumerate().take(last).skip(first) {
             let action = Action::Lyric(sung.from);
             let seen = y < area.bottom() && y > area.y - 200.0;
             let high = verse(ui, sung, (Some(i) == current).then_some(at), WORDS, LINE, rect(area.x, y, area.w, 0.0), (ui.text(), if ui.on(&action) { ui.text() } else { ui.dim() }), seen);
@@ -62,7 +62,16 @@ pub fn lyrics(ui: &Ui) {
         }
         ui.side_height.set(y + 20.0 + ui.s.side_scroll - area.y);
     });
-    bar(ui, area);
+    if ui.only.is_none() { bar(ui, area); }
+}
+
+/// The lines that have to be drawn, and where the first of them stands; `top` is the place of the first line of the song.
+pub fn some_lines(ui: &Ui, lines: &[Line], area: Rect, top: f32, look: Style, line: f32, gap: f32) -> (usize, usize, f32) {
+    let Some((n, y)) = ui.only.filter(|o| o.0 < lines.len()) else { return (0, lines.len(), top - ui.s.side_scroll) };
+    let y = area.y + y - ui.s.side_scroll;
+    if n == 0 { return (0, lines.len().min(2), y); }
+    let before = verse(ui, &lines[n - 1], None, look, line, rect(area.x, y, area.w, 0.0), (WHITE, WHITE), false);
+    (n - 1, lines.len().min(n + 2), y - gap - before)
 }
 
 /// One line of the lyrics, `at` is given for the one that is sung: its words fill with light one after the other. Returns its height.

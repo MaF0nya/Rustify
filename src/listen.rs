@@ -17,6 +17,7 @@ const STEP: u32 = 250; // milliseconds between two notes
 const FEATURES: usize = 21; // 12 tones, 8 bands, the loudness
 const REACH: usize = 32; // notes on each side of a place that are compared: 8 seconds
 const APART: usize = 32; // notes between two changes
+const READ: std::time::Duration = std::time::Duration::from_millis(20); // Windows keeps only 30 ms of this sound, whatever is asked for
 
 /// What plays now, told by the window.
 #[derive(Clone, Default)]
@@ -24,7 +25,18 @@ pub struct Now { pub uri: String, pub length: u32, pub position: Position, pub p
 
 type Note = [f32; FEATURES];
 
-struct Song { uri: String, notes: Vec<Option<Note>> }
+struct Song { uri: String, notes: Vec<Option<Note>>, last: usize }
+
+impl Song {
+    /// Puts a note in its place. The sound comes in uneven portions, so now and then two notes fall into one place and the next one stays empty.
+    fn put(&mut self, place: usize, note: Note) {
+        for hole in self.last + 1..place { if place - self.last <= 3 && let Some(hole) = self.notes.get_mut(hole) { hole.get_or_insert(note); } }
+        if let Some(empty) = self.notes.get_mut(place) { *empty = Some(note); }
+        self.last = place;
+    }
+    /// Whether almost all of it was heard; `cut` milliseconds of it are never played.
+    fn whole(&self, cut: u32) -> bool { (self.notes.iter().flatten().count() + (cut / STEP) as usize) * 100 >= self.notes.len() * 90 }
+}
 
 /// Listens until another song plays or this one is known.
 pub struct Ear { now: Arc<Mutex<Now>> }
@@ -77,40 +89,29 @@ fn own_sound() -> Result<(IAudioClient, IAudioCaptureClient)> {
 
 fn hear(shared: &Mutex<Now>, post: &Post) -> Result<()> {
     let first = shared.lock().unwrap().clone();
-    let mut song = Song { uri: first.uri, notes: vec![None; (first.length / STEP) as usize + 1] };
+    let mut song = Song { uri: first.uri, notes: vec![None; (first.length / STEP) as usize + 1], last: 0 };
     let (client, capture) = own_sound()?;
     let fourier = Fourier::new();
     let (mut sound, mut fresh, mut told) = (vec![0f32; WINDOW], 0usize, 0);
     let hop = (RATE * STEP / 1000) as usize;
     let mut on = true;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(if on { 100 } else { 500 }));
+        if on { for _ in 0..5 { std::thread::sleep(READ); fresh += read(&capture, &mut sound)?; } } else { std::thread::sleep(std::time::Duration::from_millis(500)); }
         let now = shared.lock().unwrap().clone();
         if now.uri != song.uri { break; }
         if now.playing != on { on = now.playing; unsafe { if on { client.Start()? } else { client.Stop()? } } }
         if !on { continue; }
         let at = now.position.now(sky::now_ms() as u64, now.length);
-        unsafe {
-            while capture.GetNextPacketSize()? > 0 {
-                let (mut data, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
-                capture.GetBuffer(&mut data, &mut count, &mut flags, None, None)?;
-                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 { sound.resize(sound.len() + count as usize, 0.0); } else { sound.extend_from_slice(std::slice::from_raw_parts(data.cast::<f32>(), count as usize)); }
-                capture.ReleaseBuffer(count)?;
-                fresh += count as usize;
-            }
-        }
         while fresh >= hop {
             fresh -= hop;
             let end = sound.len() - fresh;
             let middle = ((fresh + WINDOW / 2) as u64 * 1000 / RATE as u64) as u32;
-            if now.playing && now.volume > 0 && at > middle && let Some(place) = song.notes.get_mut(((at - middle) / STEP) as usize) {
-                *place = fourier.note(&sound[end - WINDOW..end], loudness(now.volume) as f32);
-            }
+            if now.playing && now.volume > 0 && at > middle { song.put(((at - middle) / STEP) as usize, fourier.note(&sound[end - WINDOW..end], loudness(now.volume) as f32)); }
         }
         sound.drain(..sound.len() - WINDOW - fresh);
         // what is known already is shown while the song goes on
         let known = song.notes.iter().flatten().count();
-        let whole = (known + (now.cut / STEP) as usize) * 100 >= song.notes.len() * 93;
+        let whole = song.whole(now.cut);
         if known >= told + 60 || whole {
             told = known;
             post.send(Event::Parts(song.uri.clone(), parts(&song.notes), whole));
@@ -119,6 +120,20 @@ fn hear(shared: &Mutex<Now>, post: &Post) -> Result<()> {
     }
     unsafe { let _ = client.Stop(); }
     Ok(())
+}
+
+/// Takes what has come since the last time.
+fn read(capture: &IAudioCaptureClient, sound: &mut Vec<f32>) -> Result<usize> {
+    let before = sound.len();
+    unsafe {
+        while capture.GetNextPacketSize()? > 0 {
+            let (mut data, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
+            capture.GetBuffer(&mut data, &mut count, &mut flags, None, None)?;
+            if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 { sound.resize(sound.len() + count as usize, 0.0); } else { sound.extend_from_slice(std::slice::from_raw_parts(data.cast::<f32>(), count as usize)); }
+            capture.ReleaseBuffer(count)?;
+        }
+    }
+    Ok(sound.len() - before)
 }
 
 struct Fourier { turns: Vec<(f32, f32)>, shape: Vec<f32> }
@@ -148,10 +163,10 @@ impl Fourier {
         v[..WINDOW / 2].iter().map(|c| c.0.hypot(c.1)).collect()
     }
 
-    /// How a moment sounds; `None` for silence, which says nothing.
-    fn note(&self, sound: &[f32], volume: f32) -> Option<Note> {
+    /// How a moment sounds.
+    fn note(&self, sound: &[f32], volume: f32) -> Note {
         let loud = (sound.iter().map(|s| s * s).sum::<f32>() / sound.len() as f32).sqrt() / volume;
-        if loud < 1e-5 { return Some([0.0; FEATURES]).map(|mut n| { n[20] = -100.0; n }); }
+        if loud < 1e-5 { let mut silence = [0.0; FEATURES]; silence[20] = -100.0; return silence; }
         let spectrum = self.spectrum(sound);
         let mut note = [0f32; FEATURES];
         let mut bands = [1e-9f32; 8];
@@ -165,7 +180,7 @@ impl Fourier {
         let mean = bands.iter().map(|b| b.ln()).sum::<f32>() / 8.0;
         for (i, band) in bands.iter().enumerate() { note[12 + i] = band.ln() - mean; }
         note[20] = 20.0 * loud.log10();
-        Some(note)
+        note
     }
 }
 
@@ -221,7 +236,17 @@ mod tests {
     }
     pub(super) fn notes(sound: &[f32]) -> Vec<Option<Note>> {
         let (fourier, hop) = (Fourier::new(), (RATE * STEP / 1000) as usize);
-        (0..sound.len() / hop).map(|i| { let middle = i * hop; if middle < WINDOW / 2 || middle + WINDOW / 2 > sound.len() { None } else { fourier.note(&sound[middle - WINDOW / 2..middle + WINDOW / 2], 1.0) } }).collect()
+        (0..sound.len() / hop).map(|i| { let middle = i * hop; if middle < WINDOW / 2 || middle + WINDOW / 2 > sound.len() { None } else { Some(fourier.note(&sound[middle - WINDOW / 2..middle + WINDOW / 2], 1.0)) } }).collect()
+    }
+
+    #[test]
+    fn uneven_portions_leave_no_holes() {
+        let mut song = Song { uri: String::new(), notes: vec![None; 100], last: 0 };
+        for ms in (0..22_000u32).step_by(250) { song.put(((ms + ms / 250 % 3 * 100) / STEP) as usize, [1.0; FEATURES]); }
+        assert_eq!(song.notes.iter().take(87).flatten().count(), 87);
+        assert!(!song.whole(0) && song.whole(1000));
+        song.put(95, [1.0; FEATURES]); // somebody has jumped there: what lies between was not heard
+        assert!(song.notes[90].is_none());
     }
 
     #[test]
@@ -303,15 +328,11 @@ mod real {
         let (_client, capture) = own_sound().unwrap();
         let sound = crate::disk::FileSound::start(&file, 0, 100, |_| ()).unwrap();
         let mut heard = Vec::new();
-        for _ in 0..25 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            unsafe { while capture.GetNextPacketSize().unwrap() > 0 {
-                let (mut data, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
-                capture.GetBuffer(&mut data, &mut count, &mut flags, None, None).unwrap();
-                heard.extend_from_slice(std::slice::from_raw_parts(data.cast::<f32>(), count as usize));
-                capture.ReleaseBuffer(count).unwrap();
-            } }
-        }
+        for _ in 0..75 { std::thread::sleep(READ); read(&capture, &mut heard).unwrap(); } // it takes a moment until the first sound comes
+        let (begin, before) = (std::time::Instant::now(), heard.len());
+        for _ in 0..75 { std::thread::sleep(READ); read(&capture, &mut heard).unwrap(); }
+        let share = (heard.len() - before) as f32 / begin.elapsed().as_secs_f32() / RATE as f32;
+        assert!((0.95..1.05).contains(&share), "{share} of the sound has come");
         drop(sound);
         std::fs::remove_file(&file).unwrap();
         let strength = Fourier::new().spectrum(&heard[heard.len() - WINDOW..]);

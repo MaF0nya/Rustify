@@ -21,7 +21,7 @@ pub const NAME: Style = style(Face::Text, 16);
 
 pub struct Ui<'a> {
     pub d: &'a Draw<'a>, pub s: &'a State, pub t: &'a Theme, pub hits: RefCell<Vec<(Rect, Action)>>, hover: Option<Action>,
-    side_height: Cell<f32>, page_height: Cell<f32>, line: Cell<Option<(usize, f32, f32)>>, bars: Cell<Option<(f32, f32)>>, fields: RefCell<Vec<Written>>,
+    side_height: Cell<f32>, page_height: Cell<f32>, line: Cell<Option<(usize, f32, f32)>>, only: Option<(usize, f32)>, bars: Cell<Option<(f32, f32)>>, fields: RefCell<Vec<Written>>,
 }
 
 /// The text in a field: where it begins, how it looks, and what it is.
@@ -41,7 +41,7 @@ pub const TOP: f32 = 64.0; // the height of the top bar
 
 impl<'a> Ui<'a> {
     fn new(state: &'a State, d: &'a Draw<'a>, theme: &'a Theme) -> Ui<'a> {
-        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), hover: hit(state, state.mouse.0, state.mouse.1), side_height: Cell::new(0.0), page_height: Cell::new(0.0), line: Cell::new(None), bars: Cell::new(None), fields: Default::default() }
+        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), hover: hit(state, state.mouse.0, state.mouse.1), side_height: Cell::new(0.0), page_height: Cell::new(0.0), line: Cell::new(None), only: None, bars: Cell::new(None), fields: Default::default() }
     }
     pub fn text(&self) -> Color { self.t.text.into() }
     pub fn dim(&self) -> Color { self.t.subtext.into() }
@@ -133,7 +133,7 @@ fn window(ui: &Ui) {
     player::draw(ui);
 }
 
-/// Draws only the lyrics, to renew the line that is sung.
-pub fn lyrics(state: &State, d: &Draw, theme: &Theme) { let ui = Ui::new(state, d, theme); if state.cinema { cinema::lyrics(&ui) } else { side::lyrics(&ui) } }
+/// Draws only the lyrics; with `only` (the number of a line and its place) not more than that line and its neighbours.
+pub fn lyrics(state: &State, d: &Draw, theme: &Theme, only: Option<(usize, f32)>) { let ui = Ui { only, ..Ui::new(state, d, theme) }; if state.cinema { cinema::lyrics(&ui) } else { side::lyrics(&ui) } }
 
 pub fn hit(state: &State, x: f32, y: f32) -> Option<Action> { state.hits.iter().rev().find(|h| h.0.holds(x, y)).map(|h| h.1.clone()) }

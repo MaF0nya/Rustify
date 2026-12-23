@@ -59,18 +59,22 @@ pub fn lyrics(ui: &Ui) {
     };
     let at = ui.s.position();
     let current = crate::lyrics::line_at(lines, at);
-    d.faded(area, 60.0, 110.0, false, || {
-        let mut y = area.y + 40.0 - ui.s.side_scroll;
-        for (i, sung) in lines.iter().enumerate() {
+    let gap = large as f32 * 0.55;
+    let (first, last, mut y) = side::some_lines(ui, lines, area, area.y + 40.0, look, line, gap);
+    // the soft edges are not needed for a line in the middle
+    let middle = ui.only.is_some() && y > area.y + 60.0 && y + 6.0 * line < area.bottom() - 110.0;
+    let paint = || {
+        for (i, sung) in lines.iter().enumerate().take(last).skip(first) {
             let away = (i as f32 - current.map_or(-1.0, |c| c as f32)).abs();
             let action = Action::Lyric(sung.from);
             let light = if ui.on(&action) { 0.9 } else { (0.52 - 0.06 * (away - 1.0)).max(0.2) };
             let high = side::verse(ui, sung, (Some(i) == current).then_some(at), look, line, rect(area.x, y, area.w, 0.0), (WHITE, WHITE.fade(light)), y > area.y - 300.0 && y < area.bottom());
             if Some(i) == current { ui.line.set(Some((i, y + ui.s.side_scroll - area.y, high))); }
             if y + high > area.y && y < area.bottom() { ui.hit(rect(area.x, y, area.w, high).cut(area), action); }
-            y += high + large as f32 * 0.55;
+            y += high + gap;
         }
         // the last lines can stand in the middle too
         ui.side_height.set(y + area.h * 0.5 + ui.s.side_scroll - area.y);
-    });
+    };
+    if middle { d.clipped(area, paint) } else { d.faded(area, 60.0, 110.0, false, paint) }
 }

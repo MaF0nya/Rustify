@@ -200,11 +200,16 @@ impl App {
         let part = 1.0 - (-self.frame.elapsed().as_secs_f32().min(0.1) / slow).exp();
         self.frame = Instant::now();
         let ends = (self.page_end(), self.side_end());
+        let still = self.state.scroll == self.scroll_to;
         for (at, to, end) in [(&mut self.state.scroll, &mut self.scroll_to, ends.0), (&mut self.state.side_scroll, &mut self.side_to, ends.1)] {
             *to = to.clamp(0.0, end);
             *at = if (*to - *at).abs() < 0.4 { *to } else { *at + (*to - *at) * part };
         }
-        let _ = self.draw();
+        // only the lyrics glide: the rest of the window stays as it is until they stand
+        if !still || self.dirty || !self.moving() || !self.lyrics_seen() || !self.state.message.is_empty() { let _ = self.draw(); return; }
+        self.state.now_ms = sky::now_ms() as u64;
+        let area = ui::side::lyrics_area(&self.state);
+        self.draw_lyrics(crate::draw::rect(area.x - 14.0, area.y, self.state.width - area.x + 14.0, area.h), None);
     }
 
     /// Asks for the pictures that were missing.
@@ -286,11 +291,24 @@ impl App {
         Ok(())
     }
 
+    /// Whether the lyrics are there, and nothing lies over them.
+    fn lyrics_seen(&self) -> bool {
+        let s = &self.state;
+        (s.cinema || s.side == Side::Lyrics && !s.lyrics_folded && s.signed_in) && s.menu.is_none() && !s.dialog && !s.ask_update && s.cutter.is_none()
+    }
+
+    /// Draws the lyrics anew inside of `part`, and nothing else.
+    fn draw_lyrics(&self, part: Rect, only: Option<(usize, f32)>) {
+        let scale = self.scale();
+        let part = RECT { left: (part.x * scale).floor() as i32, top: (part.y * scale).ceil() as i32, right: (part.right() * scale).ceil() as i32, bottom: (part.bottom() * scale).floor() as i32 };
+        let _ = self.layers.draw_part(part, |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { ui::lyrics(&self.state, &d, &self.theme, only); d.finish(); });
+        let _ = self.layers.commit();
+    }
+
     /// Whether the line that is sung changes from picture to picture.
     fn singing(&self) -> bool {
         let s = &self.state;
-        let seen = s.cinema || s.side == Side::Lyrics && !s.lyrics_folded && s.signed_in;
-        seen && s.now.playing && s.menu.is_none() && !s.dialog && !s.ask_update && s.cutter.is_none() && unsafe { !IsIconic(self.window).as_bool() }
+        s.now.playing && self.lyrics_seen() && unsafe { !IsIconic(self.window).as_bool() }
             && self.line.is_some_and(|line| matches!(&s.lyrics, Lyrics::Timed(lines) if lines.get(line.0).is_some_and(Line::moves)))
     }
 
@@ -301,11 +319,8 @@ impl App {
         self.state.now_ms = sky::now_ms() as u64;
         let (Some((n, y, high)), Lyrics::Timed(lines)) = (self.line, &self.state.lyrics) else { return };
         if lyrics::line_at(lines, self.state.position()) != Some(n) { self.dirty = true; return; }
-        let (area, scale) = (ui::side::lyrics_area(&self.state), self.scale());
-        let part = crate::draw::rect(area.x - 14.0, area.y + y - self.state.side_scroll - 14.0, area.w + 14.0, high + 28.0).cut(crate::draw::rect(0.0, area.y, area.right(), area.h));
-        let part = RECT { left: (part.x * scale).floor() as i32, top: (part.y * scale).ceil() as i32, right: (part.right() * scale).ceil() as i32, bottom: (part.bottom() * scale).floor() as i32 };
-        let _ = self.layers.draw_part(part, |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { ui::lyrics(&self.state, &d, &self.theme); d.finish(); });
-        let _ = self.layers.commit();
+        let area = ui::side::lyrics_area(&self.state);
+        self.draw_lyrics(crate::draw::rect(area.x - 14.0, area.y + y - self.state.side_scroll - 14.0, area.w + 14.0, high + 28.0).cut(crate::draw::rect(0.0, area.y, area.right(), area.h)), Some((n, y)));
     }
 
     fn read_theme(&mut self) {

@@ -31,8 +31,9 @@ pub fn snap(marks: &[u32], length: u32, ms: u32, reach: u32) -> u32 {
     marks.iter().copied().chain([0, length]).min_by_key(|m| m.abs_diff(ms)).filter(|m| m.abs_diff(ms) <= reach).unwrap_or(ms)
 }
 
-/// The part of the song around a moment.
+/// The part of the song around a moment; ten seconds while no parts are known.
 pub fn part(marks: &[u32], length: u32, ms: u32) -> Cut {
+    if marks.is_empty() { return (ms.saturating_sub(5000), (ms + 5000).min(length)); }
     (marks.iter().copied().filter(|m| *m <= ms).max().unwrap_or(0), marks.iter().copied().filter(|m| *m > ms).min().unwrap_or(length))
 }
 
@@ -80,6 +81,7 @@ mod tests {
         let marks = [10_000, 30_000];
         assert_eq!([9_500, 12_000, 300, 59_900].map(|ms| snap(&marks, 60_000, ms, 1000)), [10_000, 12_000, 0, 60_000]);
         assert_eq!([part(&marks, 60_000, 500), part(&marks, 60_000, 10_000), part(&marks, 60_000, 45_000)], [(0, 10_000), (10_000, 30_000), (30_000, 60_000)]);
+        assert_eq!(part(&[], 60_000, 3000), (0, 8000));
         assert_eq!([time(62_449), time(59_960)], ["1:02,4", "1:00,0"]);
     }
 
