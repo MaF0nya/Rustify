@@ -128,6 +128,36 @@ pub fn paste() -> String {
     }
 }
 
+/// A picture that was copied: from a browser, as a screenshot, or as a file.
+pub fn paste_picture() -> Option<Vec<u8>> {
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let bytes = |format: u32| GetClipboardData(format).ok().map(|data| {
+            let memory = HGLOBAL(data.0);
+            let bytes = std::slice::from_raw_parts(GlobalLock(memory) as *const u8, GlobalSize(memory)).to_vec();
+            let _ = GlobalUnlock(memory);
+            bytes
+        });
+        let file = || GetClipboardData(15).ok().and_then(|data| { // CF_HDROP
+            let mut name = vec![0; 1024];
+            let long = windows::Win32::UI::Shell::DragQueryFileW(windows::Win32::UI::Shell::HDROP(data.0), 0, Some(&mut name)) as usize;
+            std::fs::read(String::from_utf16_lossy(&name[..long])).ok()
+        });
+        let found = bytes(RegisterClipboardFormatW(w!("PNG"))).or_else(|| bytes(8).and_then(|b| bitmap_file(&b))).or_else(file); // 8: CF_DIB
+        let _ = CloseClipboard();
+        found
+    }
+}
+
+/// Puts the head of a BMP file before a picture from the clipboard.
+fn bitmap_file(picture: &[u8]) -> Option<Vec<u8>> {
+    let n = |at: usize| Some(u32::from_le_bytes(picture.get(at..at + 4)?.try_into().ok()?));
+    let (head, bits, packed, colors) = (n(0)?, n(12)? >> 16, n(16)?, n(32)?);
+    let colors = if colors == 0 && bits <= 8 { 1 << bits } else { colors };
+    let start = 14 + head + colors * 4 + if packed == 3 && head == 40 { 12 } else { 0 }; // three masks
+    Some([b"BM", &(14 + picture.len() as u32).to_le_bytes()[..], &[0; 4], &start.to_le_bytes(), picture].concat())
+}
+
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 /// Whether the client starts together with Windows; `Some` changes it.
@@ -152,6 +182,48 @@ pub fn forget(key: &str) { unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bitmap_from_the_clipboard_becomes_a_file() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        for (packed, masks) in [(0u32, vec![]), (3, [0xff0000u32, 0xff00, 0xff].map(u32::to_le_bytes).concat())] {
+            let head = [40u32, 2, 2, 32 << 16 | 1, packed, 16, 0, 0, 0, 0].map(u32::to_le_bytes).concat();
+            let file = bitmap_file(&[head, masks, [10u8, 20, 30, 0].repeat(4)].concat()).unwrap();
+            assert_eq!(crate::pictures::decode(&file, 2, 2).unwrap()[..3], [10, 20, 30]);
+        }
+        assert!(bitmap_file(b"short").is_none());
+    }
+
+    /// In a window station of its own, whose clipboard is not the one of the user.
+    #[test]
+    #[ignore = "has to run alone"]
+    fn a_copied_picture_is_found() {
+        #[link(name = "user32")]
+        unsafe extern "system" { fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const u8) -> isize; fn SetProcessWindowStation(station: isize) -> i32; }
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let station = CreateWindowStationW(std::ptr::null(), 0, 0x37f, std::ptr::null());
+            assert!(station != 0 && SetProcessWindowStation(station) != 0);
+            assert!(paste_picture().is_none() && paste().is_empty()); // it is another clipboard indeed
+            let put = |format: u32, bytes: &[u8]| {
+                OpenClipboard(None).unwrap();
+                EmptyClipboard().unwrap();
+                let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory) as *mut u8, bytes.len());
+                let _ = GlobalUnlock(memory);
+                SetClipboardData(format, Some(HANDLE(memory.0))).unwrap();
+                CloseClipboard().unwrap();
+            };
+            let good = |what: &str| assert!(crate::pictures::cover(&paste_picture().expect(what)).is_ok(), "{what}");
+            put(8, &[[40u32, 2, 2, 32 << 16 | 1, 0, 16, 0, 0, 0, 0].map(u32::to_le_bytes).concat(), [10u8, 20, 30, 0].repeat(4)].concat());
+            good("a screenshot");
+            put(RegisterClipboardFormatW(w!("PNG")), include_bytes!("../assets/demo.png"));
+            good("from a browser");
+            let file = format!("{}/assets/demo.png\0\0", env!("CARGO_MANIFEST_DIR"));
+            put(15, &[[20u32, 0, 0, 0, 1].map(u32::to_le_bytes).concat(), file.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat());
+            good("a file");
+        }
+    }
 
     #[test]
     fn pkce_example_from_the_standard() {

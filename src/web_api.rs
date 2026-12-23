@@ -166,7 +166,7 @@ impl WebApi {
         if uri == LIKED {
             let first = self.get("/me/tracks?limit=1")?;
             let snapshot = format!("{} {}", first["total"], first["items"][0]["added_at"]);
-            if let Some(old) = old && old.snapshot == snapshot { return Ok(old.clone()); }
+            if let Some(old) = old && old.snapshot == snapshot && dated(old) { return Ok(old.clone()); }
             let tracks: Vec<Track> = self.rows("/me/tracks", 50)?.iter().map(row).collect();
             return Ok(List { uri: LIKED.into(), name: "Любимые треки".into(), kind: "Плейлист".into(), total: tracks.len() as u32, snapshot, tracks, ..Default::default() });
         }
@@ -182,7 +182,7 @@ impl WebApi {
         }
         let about = self.get(&format!("/playlists/{id}?fields=name,description,public,collaborative,owner(id,display_name),images,followers.total,snapshot_id"))?;
         let snapshot = words(&about["snapshot_id"]);
-        let tracks = match old { Some(old) if old.snapshot == snapshot && !snapshot.is_empty() => old.tracks.clone(), _ => self.rows(&format!("/playlists/{id}/items"), 100)?.iter().map(row).collect() };
+        let tracks = match old { Some(old) if old.snapshot == snapshot && !snapshot.is_empty() && dated(old) => old.tracks.clone(), _ => self.rows(&format!("/playlists/{id}/items"), 100)?.iter().map(row).collect() };
         let owner = Named { name: words(&about["owner"]["display_name"]), uri: words(&about["owner"]["id"]) };
         let mut people = vec![owner.clone()];
         for t in &tracks { if !t.added_by.is_empty() && !people.iter().any(|p| p.uri == t.added_by) { people.push(Named { name: String::new(), uri: t.added_by.clone() }); } }
@@ -246,10 +246,13 @@ fn image(images: &Value, size: u64) -> String {
     images.iter().filter(|i| i["width"].as_u64().is_some_and(|w| w >= size)).min_by_key(|i| i["width"].as_u64()).or(images.first()).map_or(String::new(), |i| words(&i["url"]))
 }
 
+/// Whether a kept list knows when its songs came out: older versions of this program did not ask for it.
+fn dated(list: &List) -> bool { list.tracks.iter().any(|t| !t.released.is_empty()) || list.tracks.iter().all(|t| t.local || t.album.name.is_empty()) }
+
 fn track(t: &Value) -> Track {
     let images = &t["album"]["images"];
     Track { uri: words(&t["uri"]), name: words(&t["name"]), artists: named(&t["artists"]), album: Named { name: words(&t["album"]["name"]), uri: words(&t["album"]["uri"]) }, cover: image(images, 44), cover_large: image(images, 242),
-        ms: t["duration_ms"].as_u64().unwrap_or(0) as u32, explicit: t["explicit"] == true, local: t["is_local"] == true, playable: t["uri"].is_string() && t["is_playable"] != false, ..Default::default() }
+        ms: t["duration_ms"].as_u64().unwrap_or(0) as u32, explicit: t["explicit"] == true, local: t["is_local"] == true, playable: t["uri"].is_string() && t["is_playable"] != false, released: words(&t["album"]["release_date"]), ..Default::default() }
 }
 
 /// A row of a playlist. A track that Spotify has lost stays as a row, so that the numbers are the same as in Spotify.

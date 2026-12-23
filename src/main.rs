@@ -2,6 +2,7 @@
 mod app;
 mod assets;
 mod backdrop;
+mod course;
 mod cuts;
 mod disk;
 mod draw;
@@ -107,7 +108,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 let _ = ScreenToClient(window, &mut at);
                 let shape = match with(|app| app.at(at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten() {
                     // the buttons of the window have an arrow everywhere in Windows, a row is played by a double click
-                    None | Some(Action::Nothing | Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Row(_) | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
+                    None | Some(Action::Nothing | Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Row(_) | Action::Columns | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
                     Some(Action::Focus(_)) => IDC_IBEAM,
                     Some(Action::Wave) => IDC_SIZEWE,
                     Some(Action::Open(uri)) if uri.is_empty() => IDC_ARROW,

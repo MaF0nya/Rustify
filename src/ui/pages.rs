@@ -51,7 +51,7 @@ impl Flow<'_, '_> {
 
     fn tracks(&mut self, tracks: &[Track]) {
         for (n, track) in tracks.iter().enumerate() {
-            if self.sees(playlist::ROW) { playlist::row(self.ui, track, n, self.y, self.seen); }
+            if self.sees(playlist::ROW) { playlist::row(self.ui, track, n, self.y, self.seen, &playlist::plain(self.ui.s)); }
             self.y += playlist::ROW;
         }
         self.y += 20.0;

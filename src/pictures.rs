@@ -25,6 +25,38 @@ pub fn cut(file: &[u8], piece: [i32; 4], width: u32, height: u32) -> Result<Vec<
     }
 }
 
+/// A cover to keep: the middle square of a picture as a JPEG, at most 640 pixels wide.
+pub fn cover(bytes: &[u8]) -> Result<Vec<u8>> {
+    unsafe {
+        let imaging: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = imaging.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let frame = imaging.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let side = w.min(h).clamp(1, 640);
+        let pixels: Vec<u8> = fit(&imaging, &frame.cast()?, None, side, side)?.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let into = windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal(Default::default(), true)?;
+        let encoder = imaging.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        encoder.Initialize(&into, WICBitmapEncoderNoCache)?;
+        let mut picture = None;
+        encoder.CreateNewFrame(&mut picture, std::ptr::null_mut())?;
+        let picture = picture.ok_or_else(windows::core::Error::empty)?;
+        picture.Initialize(None)?;
+        picture.SetSize(side, side)?;
+        picture.SetPixelFormat(&mut GUID_WICPixelFormat24bppBGR.clone())?;
+        picture.WritePixels(side, side * 3, &pixels)?;
+        picture.Commit()?;
+        encoder.Commit()?;
+        let mut size = 0;
+        into.Seek(0, STREAM_SEEK_CUR, Some(&mut size))?;
+        into.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut file = vec![0; size as usize];
+        into.Read(file.as_mut_ptr().cast(), file.len() as u32, None).ok()?;
+        Ok(file)
+    }
+}
+
 unsafe fn fit(imaging: &IWICImagingFactory, source: &IWICBitmapSource, piece: Option<[i32; 4]>, width: u32, height: u32) -> Result<Vec<u8>> {
     unsafe {
         let (mut w, mut h) = (0, 0);
@@ -56,5 +88,7 @@ mod tests {
         assert_eq!(cut(file, [36, 292, 53, 53], 53, 53).unwrap()[(5 * 53 + 26) * 4..][..4], [195, 243, 255, 255]); // the cream button: blue, green, red
         assert_eq!(decode(file, 40, 40).unwrap().len(), 6400);
         assert!(decode(b"no picture", 4, 4).is_err());
+        let small = cover(file).unwrap();
+        assert!(small.starts_with(&[0xff, 0xd8]) && small.len() < file.len() && decode(&small, 40, 40).is_ok() && cover(b"no picture").is_err());
     }
 }

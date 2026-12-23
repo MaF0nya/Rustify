@@ -366,6 +366,30 @@ mod real {
 
     #[test]
     #[ignore = "needs a sound device"]
+    fn the_fine_curve_is_in_its_place() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+        let file = std::env::temp_dir().join(format!("rustify-wave-{}.wav", std::process::id()));
+        let chunk = |name: &[u8], body: &[u8]| [name, &(body.len() as u32).to_le_bytes(), body].concat();
+        let format = [1u32 << 16 | 1, 44_100, 88_200, 16 << 16 | 2].map(u32::to_le_bytes).concat();
+        // nobody hears it: a tenth of a second of a very quiet tone in every second
+        let tone: Vec<u8> = (0..44_100 * 8).flat_map(|i| (((i as f32 * 2.0 * PI * 1000.0 / 44_100.0).sin() * if i % 44_100 < 4_410 { 16.0 } else { 0.0 }) as i16).to_le_bytes()).collect();
+        std::fs::write(&file, chunk(b"RIFF", &[b"WAVE".to_vec(), chunk(b"fmt ", &format), chunk(b"data", &tone)].concat())).unwrap();
+        let sound = crate::disk::FileSound::start(&file, 0, 100, |_| ()).unwrap();
+        let wave = Wave::new(Mutex::new(vec![0; 8000 / FINE as usize]));
+        let now = |uri: &str| { let ms = sound.position().unwrap_or(0); Now { uri: uri.into(), length: 8000, position: Position { ms, at: sky::now_ms() as u64, moving: true }, playing: true, volume: 10, cut: 0, known: true, wave: wave.clone() } };
+        let (post, _inbox) = Post::new(Default::default());
+        let ear = Ear::listen(now("a"), post);
+        for _ in 0..56 { std::thread::sleep(std::time::Duration::from_millis(125)); ear.tell(now("a")); }
+        drop((ear, sound));
+        std::fs::remove_file(&file).unwrap();
+        let wave = wave.lock().unwrap();
+        let begins: Vec<i32> = (3..7).map(|s| { let from = s * 200 - 100; (from..from + 200).find(|n| wave[*n] > 40).map_or(-1, |n| n as i32 * FINE as i32 - s as i32 * 1000) }).collect();
+        println!("the tones begin {begins:?} ms beside their places");
+        assert!(begins.iter().all(|b| b.abs() < 100));
+    }
+
+    #[test]
+    #[ignore = "needs a sound device"]
     fn hears_itself_and_nobody_else() {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let file = std::env::temp_dir().join(format!("rustify-ear-{}.wav", std::process::id()));

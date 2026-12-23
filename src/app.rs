@@ -18,13 +18,15 @@ use crate::theme::Theme;
 use crate::ui::{self, player, playlist::context_of};
 use crate::verses::Clock;
 use crate::web_api::{ApiError, WebApi};
-use crate::window::{self, Layers};
+use crate::window::{self, Layers, Needle};
+use crate::course::Course;
 use crate::work::{Event, Pool, Post};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc::Receiver};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -60,6 +62,7 @@ pub struct App {
     file: Option<FileSound>, file_number: usize, faded: bool,
     fields: Vec<ui::Written>, selecting: bool, doubled: Option<Instant>, caret: Option<(Field, Input)>, in_front: bool,
     before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool, wave_known: bool, trail: Vec<Track>, own: Own,
+    below: (usize, usize), over: bool, view: (bool, bool), awake: bool, // how much of what can be pressed is not on a sheet; whether only the sheets have to be drawn; which view was seen; whether something moved in the picture before
 }
 
 /// What the mouse holds of a cut that is being chosen.
@@ -89,9 +92,11 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default() };
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            below: (0, 0), over: false, view: (false, false), awake: false };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
+        app.state.loudness = app.state.now.volume as f32;
         Ok(app)
     }
 
@@ -101,6 +106,7 @@ impl App {
         self.own_files();
         self.state.cached = self.store.played();
         self.state.people = self.settings.people.clone();
+        self.state.columns = self.settings.columns;
         self.state.lyrics_folded = self.settings.folded;
         self.state.now.volume = self.settings.volume;
         self.state.signed_in = self.api.signed_in();
@@ -178,6 +184,9 @@ impl App {
         layers.stage.draw(&layers.composition, size, &panes, &shifts, |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { drawn = Some(ui::draw(&self.state, &d, &self.theme)); d.finish(); })?;
         if let Some(drawn) = drawn { self.take_in(drawn)?; }
         self.sheets()?;
+        self.run()?;
+        self.needle()?;
+        self.over = false;
         self.light_up(); // something else may have come under the mouse
         self.fetch();
         self.turn()?;
@@ -188,6 +197,7 @@ impl App {
 
     /// Keeps what a picture tells about itself.
     fn take_in(&mut self, drawn: ui::Drawn) -> Result<()> {
+        self.below = (drawn.hits.len(), drawn.fields.len());
         self.state.hits = drawn.hits;
         (self.side_height, self.page_height, self.bars) = (drawn.side_height, drawn.page_height, drawn.bars);
         self.fields = drawn.fields;
@@ -200,7 +210,12 @@ impl App {
     fn draw_part(&mut self, part: Rect) -> Result<()> {
         let (scale, mut drawn) = (self.scale(), None);
         self.layers.stage.draw_part(pixels(part, scale), |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { drawn = Some(ui::draw(&self.state, &d, &self.theme)); d.finish(); })?;
-        if let Some(drawn) = drawn { let sheets = self.state.hits.split_off(self.state.hits.iter().position(|h| h.1 == Action::Nothing || matches!(h.1, Action::CloseMenu | Action::CloseDialog | Action::CloseCut)).unwrap_or(self.state.hits.len())); let fields = std::mem::take(&mut self.fields); self.take_in(drawn)?; self.state.hits.extend(sheets); if self.fields.is_empty() { self.fields = fields; } }
+        if let Some(drawn) = drawn {
+            let sheets = (self.state.hits.split_off(self.below.0), self.fields.split_off(self.below.1));
+            self.take_in(drawn)?;
+            self.state.hits.extend(sheets.0);
+            self.fields.extend(sheets.1);
+        }
         Ok(())
     }
 
@@ -220,10 +235,77 @@ impl App {
         Ok(())
     }
 
+    /// Where the song is, for everything that Windows moves.
+    fn clock(&self) -> Clock {
+        let now = &self.state.now.position;
+        if !now.moving { return Clock::Stands { at: self.state.position() }; }
+        Clock::Runs { zero: motion::now() - (now.ms as f64 + sky::now_ms() - now.at as f64).max(0.0) / 1000.0 }
+    }
+
+    /// Lets the bar of the song and its seconds go on with the sound. True if something is new.
+    fn run(&mut self) -> Result<bool> {
+        let (bar, clock, scale, s) = (Action::Slide(Bar::Progress), self.clock(), self.scale(), &self.state);
+        let Layers { composition, course, digits, .. } = &mut self.layers;
+        if s.now.track.is_none() || !s.hits.iter().any(|h| h.1 == bar) { course.hide()?; digits.hide()?; return Ok(true); }
+        let (area, on, length, held) = (player::progress(s), ui::on(s, &bar), s.length(), self.drag == Some(Bar::Progress));
+        let look = (area, on, scale, [self.theme.text.into(), self.theme.button.into()], s.parts.marks.clone(), s.cuts.clone(), s.cutter.as_ref().filter(|c| !c.open).map(|c| (c.from, c.to)), length);
+        let (place, high) = (pixels(area.grow(8.0), scale), ui::cut::swollen(s, area));
+        let (top, bottom, side) = ((high.y * scale).round(), (high.bottom() * scale).round(), (14.0 * scale).ceil());
+        let draw = |context: &_, paint: &dyn Fn(&Draw)| if let Ok(d) = Draw::new(context, &self.assets, scale) { paint(&d); d.finish(); };
+        course.paint(composition, look, place, (top, bottom, (bottom - top) / 2.0), (side as i32, side as i32), (0.0, 0.0), |c| draw(c, &|d| ui::filled(s, d, &self.theme)), |c| draw(c, &|d| crate::course::knob(d, side / scale, on)))?;
+        let line = (area.x * scale, area.right() * scale);
+        let mut new = course.run(composition, clock, (0.0, length as f32), line, length as f32, place.left as f32, 0.0, if held { 0.0 } else { 0.4 })?;
+        // a second that begins before the next look at the clock is told already now
+        let at = clock.ms().max(0.0) as u32;
+        let wait = 1000 - at % 1000;
+        let soon = matches!(clock, Clock::Runs { .. }) && wait < 190 && at + wait <= length;
+        let (right, top) = player::seconds(area);
+        new |= digits.show(composition, &self.assets, &crate::model::clock(if soon { at + wait } else { at.min(length) }), right, top, self.theme.subtext.into(), scale, if soon { wait as f32 / 1000.0 } else { 0.0 }, !held)?;
+        let view = (s.cinema, s.mini);
+        if std::mem::replace(&mut self.view, view) != view { for part in [&course.root, &digits.root] { motion::fade(part, &motion::ease(composition, 0.0, 1.0, 0.4, 0.3)?)?; } }
+        Ok(new)
+    }
+
+    /// What runs over the picture of the song in the window of a cut.
+    fn needle(&mut self) -> Result<()> {
+        let (clock, scale) = (self.clock(), self.scale());
+        let Layers { composition, stage, needle, .. } = &mut self.layers;
+        let Some((cutter, (sheet, corner))) = self.state.cutter.as_ref().filter(|c| c.open).zip(stage.lying(ui::CUT)) else { *needle = None; return Ok(()) };
+        let wave = ui::cut::wave(&self.state);
+        let place = pixels(wave.grow(6.0), scale);
+        if needle.as_ref().is_none_or(|n| n.on != sheet) {
+            let course = Course::create(composition)?;
+            let edge = |x: f32, by: f32| (x * scale).round() + by;
+            unsafe {
+                course.root.SetClip2(&D2D_RECT_F { left: edge(wave.x, -1.0) - corner.0, top: place.top as f32 - corner.1, right: edge(wave.right(), 1.0) - corner.0, bottom: place.bottom as f32 - corner.1 })?;
+                sheet.AddVisual(&course.root, false, None)?;
+            }
+            *needle = Some(Needle { on: sheet, course, drawn: 0, view: cutter.view });
+        }
+        let Some(needle) = needle else { return Ok(()) };
+        needle.drawn += 1;
+        let draw = |context: &_, paint: &dyn Fn(&Draw)| if let Ok(d) = Draw::new(context, &self.assets, scale) { paint(&d); d.finish(); };
+        let head = ((4.0 * scale).ceil(), ((wave.h + 6.0) * scale).ceil());
+        needle.course.paint(composition, needle.drawn, place, (place.top as f32, place.bottom as f32, 0.0), (head.0 as i32, head.1 as i32), corner,
+            |c| draw(c, &|d| ui::heard(&self.state, d, &self.theme)), |c| draw(c, &|d| crate::course::needle(d, head.0 / scale, head.1 / scale)))?;
+        let time = if std::mem::replace(&mut needle.view, cutter.view) == cutter.view { 0.3 } else { 0.0 };
+        needle.course.run(composition, clock, cutter.view, (wave.x * scale, wave.right() * scale), self.state.length() as f32, place.left as f32, corner.0, time)?;
+        Ok(())
+    }
+
+    /// Draws only what lies on sheets.
+    fn draw_sheets(&mut self) -> Result<()> {
+        self.over = false;
+        self.state.hits.truncate(self.below.0);
+        self.fields.truncate(self.below.1);
+        self.sheets()?;
+        self.needle()
+    }
+
     /// Which parts of the window show something else than in the picture before, and how they change.
     fn shifts(&mut self) -> Vec<(usize, Shift)> {
         let s = &self.state;
-        let filled = match &s.page { Page::List(uri) => format!("{} {:?}", s.lists.contains_key(uri), s.order), Page::Home => format!("{} {}", s.cards.is_empty(), s.recent.is_empty()), Page::Search => s.found.words.clone(), Page::Artist(uri) => s.artists.contains_key(uri).to_string() };
+        let filled = match &s.page { Page::List(uri) => format!("{} {:?} {:?}", s.lists.contains_key(uri), s.order, s.columns), Page::Home => format!("{} {}", s.cards.is_empty(), s.recent.is_empty()), Page::Search => s.found.words.clone(), Page::Artist(uri) => s.artists.contains_key(uri).to_string() };
         let words = match s.lyrics { Lyrics::None => 0, Lyrics::Loading => 1, Lyrics::Missing => 2, _ => 3 };
         let new = Seen { cinema: s.cinema, mini: s.mini, theme: self.theme.clone(), page: s.page.clone(), filled, first: (s.no_key, s.signed_in, s.unpaired), song: s.now.track.as_ref().map_or(String::new(), |t| t.uri.clone()), next: s.next.as_ref().map_or(String::new(), |t| t.uri.clone()),
             side: (s.side, s.lyrics_folded, words), buttons: (s.now.playing, s.now.shuffle, s.now.repeat, s.now.saved, s.now.volume == 0) };
@@ -304,11 +386,11 @@ impl App {
     fn side_end(&self) -> f32 { if let Some(end) = self.layers.verses.end() { return end; } (self.side_height - (self.state.height - 502.0)).max(0.0) }
     fn page_end(&self) -> f32 { (self.page_height - ui::page_area(&self.state).h).max(0.0) }
 
-    pub fn moving(&self) -> bool { self.scroll_to != self.state.scroll || self.side_to != self.state.side_scroll || self.glowing }
+    pub fn moving(&self) -> bool { self.scroll_to != self.state.scroll || self.side_to != self.state.side_scroll || self.glowing || self.over || self.state.loudness != self.state.now.volume as f32 || self.state.cutter.as_ref().is_some_and(|c| c.open && !c.still()) }
 
     /// One picture of what this program moves itself: the scrolling of a page, and the light under the mouse.
     pub fn step(&mut self) {
-        let time = self.frame.elapsed().as_secs_f32().min(0.05);
+        let time = if self.awake { self.frame.elapsed().as_secs_f32().min(0.05) } else { 0.004 }; // the first picture after a rest
         self.frame = Instant::now();
         self.state.now_ms = sky::now_ms() as u64;
         let part = 1.0 - (-time / 0.07).exp();
@@ -324,16 +406,24 @@ impl App {
             let to = under.contains(action) as u8 as f32;
             if *light == to { continue; }
             *light = if to > *light { (*light + time / 0.11).min(1.0) } else { (*light - time / 0.2).max(0.0) };
-            parts.extend(self.state.hits.iter().filter(|h| h.1 == *action).map(|h| h.0.grow(9.0)));
+            for (n, hit) in self.state.hits.iter().enumerate().filter(|h| h.1.1 == *action) { if n < self.below.0 { parts.push(hit.0.grow(9.0)); } else { self.over = true; } }
         }
-        let sheet = self.state.menu.is_some() || self.state.dialog || self.state.ask_update || self.state.editing.is_some() || self.state.cutter.is_some();
+        let volume = self.state.now.volume as f32;
+        if self.state.loudness != volume {
+            let far = volume - self.state.loudness;
+            self.state.loudness = if far.abs() < 0.3 || self.drag == Some(Bar::Volume) { volume } else { self.state.loudness + far * part };
+            parts.push(player::volume(&self.state).grow(9.0));
+        }
+        if let Some(cutter) = self.state.cutter.as_mut().filter(|c| c.open && !c.still()) { cutter.glide(time); self.over = true; }
         let page = if self.state.scroll != old.0 { Some(ui::panes(&self.state)[1]) } else { None };
         let side = if self.state.side_scroll != old.1 { let p = ui::panes(&self.state); Some(rect(p[5].x, p[5].y, p[5].w, self.state.height - p[5].y)) } else { None };
-        if self.dirty || sheet { let _ = self.draw(); }
+        if self.dirty { let _ = self.draw(); }
         else {
             let large: Vec<Rect> = page.into_iter().chain(side).collect();
             parts.retain(|p| !large.iter().any(|l| p.cut(*l) == *p));
             for part in large.into_iter().chain(parts) { if self.draw_part(part).is_err() { self.dirty = true; } }
+            if self.over && self.draw_sheets().is_err() { self.dirty = true; }
+            let _ = self.run();
             self.light_up();
             self.fetch();
             let _ = self.layers.commit();
@@ -341,6 +431,7 @@ impl App {
         let under = ui::under(&self.state);
         self.state.hover.retain(|h| h.1 > 0.0 || under.contains(&h.0));
         self.light_up();
+        self.awake = self.moving();
     }
 
     /// Asks for the pictures that were missing.
@@ -449,12 +540,11 @@ impl App {
         self.state.now_ms = sky::now_ms() as u64;
         let at = self.state.position();
         if unsafe { IsIconic(self.window).as_bool() } {} // nobody sees it
-        else if self.state.cutter.is_some() || self.state.busy { self.dirty = true; }
-        else if at / 1000 != self.second && !self.dirty {
-            // only the slider with its times moves on
-            let (scale, area) = (self.scale(), player::progress(&self.state));
-            let _ = self.layers.stage.draw_part(pixels(rect(area.x - 62.0, area.y - 9.0, area.w + 126.0, 19.0), scale), |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { ui::times(&self.state, &d, &self.theme); d.finish(); });
-            let _ = self.layers.commit();
+        else if self.state.busy { self.dirty = true; }
+        else if !self.dirty {
+            // what was heard meanwhile comes into the picture of the song
+            self.over |= at / 1000 != self.second && self.state.cutter.is_some();
+            if matches!(self.run(), Ok(true)) { let _ = self.layers.commit(); }
         }
         self.second = at / 1000;
         // Spotify plays another song than the one that was asked for: then that one is shown
@@ -590,7 +680,7 @@ impl App {
                 }
                 Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
                 Event::Taken(taken, list) => self.taken(taken, list),
-                Event::Cover(path) => self.cover_from(&path),
+                Event::Cover(uri, bytes) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(bytes); },
                 Event::Themes => self.read_theme(),
                 Event::Update => self.state.update = true,
                 Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::List(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
@@ -629,7 +719,7 @@ impl App {
 
     /// Files were dropped into the window: songs go to the folder of Rustify and into the playlist that is open, a picture becomes a cover.
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
-        if self.state.editing.is_some() && let [path] = &paths[..] && !crate::disk::is_song(path) && path.is_file() { return self.cover_from(path); }
+        if self.state.editing.is_some() && let [path] = &paths[..] && !crate::disk::is_song(path) && path.is_file() { return self.cover_from(std::fs::read(path).ok()); }
         if !paths.iter().any(|p| p.is_dir() || crate::disk::is_song(p)) { return self.say("Сюда можно перетащить музыку: mp3, m4a, flac, wav, ogg и другие"); }
         let Some(folder) = own::folder() else { return self.say("Не нашлась папка «Музыка»") };
         let list = self.state.list().filter(|l| l.mine && l.uri.contains(":playlist:")).map(|l| l.uri.clone());
@@ -658,12 +748,29 @@ impl App {
     }
 
     /// A picture for the file that is being changed.
-    fn cover_from(&mut self, path: &std::path::Path) {
-        let Some(bytes) = std::fs::read(path).ok().filter(|b| crate::pictures::decode(b, 8, 8).is_ok()) else { return self.say("Этот файл не похож на картинку") };
+    fn cover_from(&mut self, bytes: Option<Vec<u8>>) {
+        let Some(bytes) = bytes.and_then(|b| crate::pictures::cover(&b).ok()) else { return self.say("Картинки там не нашлось") };
         let Some((uri, cover)) = &mut self.state.editing else { return };
         *cover = format!("{uri}:{:x}", sky::now_ms() as u64); // a new address, so that the old picture is not shown
         self.store.keep_bytes("pictures", cover, &bytes);
+        self.hush();
         self.dirty = true;
+    }
+
+    /// Takes the cover from the clipboard: a picture, its address, or the address of a page with it. False if there is only other text.
+    fn paste_cover(&mut self) -> bool {
+        let words = system::paste();
+        let address = words.trim();
+        if address.starts_with("http://") || address.starts_with("https://") {
+            let Some((uri, _)) = self.state.editing.clone() else { return false };
+            self.say("Ищу обложку по ссылке…");
+            let (agent, post, address) = (self.agent.clone(), self.post.clone(), address.to_string());
+            self.net.run(move || post.send(Event::Cover(uri, own::cover_at(&agent, &address))));
+            return true;
+        }
+        let Some(bytes) = system::paste_picture() else { return false };
+        self.cover_from(Some(bytes));
+        true
     }
 
     /// Looks where the tracks from the disk lie.
@@ -888,7 +995,7 @@ impl App {
     }
 
     /// The list that plays now, with the order in which it is shown.
-    fn playing_list(&self) -> Option<(&List, Order)> {
+    fn playing_list(&self) -> Option<(&List, Sort)> {
         let context = &self.state.now.context;
         let list = self.state.lists.values().find(|l| context_of(&l.uri, &self.state.me.uri) == *context)?;
         Some((list, self.settings.orders.get(&list.uri).copied().unwrap_or_default()))
@@ -1165,7 +1272,7 @@ impl App {
         let length = self.state.length();
         let part = |area: Rect| (self.state.mouse.0 - area.x) / area.w;
         let (area, ms, seen) = match self.state.cutter.as_ref().filter(|c| c.open) {
-            Some(cutter) => { let area = ui::cut::wave(&self.state); (area, cutter.at(part(area)), cutter.view.1 - cutter.view.0) }
+            Some(cutter) => { let area = ui::cut::wave(&self.state); (area, cutter.at(part(area)), cutter.wide() as u32) }
             None => { let area = player::progress(&self.state); (area, (part(area).clamp(0.0, 1.0) * length as f32) as u32, length) }
         };
         cuts::snap(&self.state.parts.marks, length, ms, (reach / area.w * seen as f32) as u32)
@@ -1202,7 +1309,8 @@ impl App {
         // somewhere else entirely: that is another cut, the saved one stays
         if cutter.old.and_then(|n| self.state.cuts.get(n)).is_some_and(|c| cutter.from >= c.1 || cutter.to <= c.0) { cutter.old = None; }
         if self.trial.is_some() { self.trial = Some((cutter.from, cutter.to)); }
-        self.dirty = true;
+        if self.grab.is_some() { cutter.shown = (cutter.from as f32, cutter.to as f32); } // it is in the hand
+        self.over = true;
     }
 
     /// The left button in the window: takes an end of the cut, or begins another one.
@@ -1210,7 +1318,7 @@ impl App {
         let area = ui::cut::wave(&self.state);
         let ms = self.under_mouse(0.0);
         let Some(cutter) = &mut self.state.cutter else { return };
-        let away = { let c = cutter.clone(); let x = self.state.mouse.0; move |end: u32| (area.x + area.w * c.part(end) - x).abs() };
+        let away = { let c = cutter.clone(); let x = self.state.mouse.0; move |end: u32| (area.x + area.w * c.part(end as f32) - x).abs() };
         let end = away(cutter.to) < away(cutter.from);
         if away(cutter.to).min(away(cutter.from)) <= 9.0 { cutter.end = end; self.grab = Some(Grab::End(end)); } else { self.grab = Some(Grab::Click(ms)); }
         self.dirty = true;
@@ -1228,19 +1336,18 @@ impl App {
             }
             Some(Grab::End(false)) => self.choose(ms.min(to.saturating_sub(cuts::SHORTEST)), to),
             Some(Grab::End(true)) => self.choose(from, ms.max(from + cuts::SHORTEST)),
-            Some(Grab::Click(start)) => if ms.abs_diff(start) as f32 > 4.0 / ui::cut::wave(&self.state).w * (cutter.view.1 - cutter.view.0) as f32 { self.grab = Some(Grab::New(start)); self.pull(); },
+            Some(Grab::Click(start)) => if ms.abs_diff(start) as f32 > 4.0 / ui::cut::wave(&self.state).w * cutter.wide() { self.grab = Some(Grab::New(start)); self.pull(); },
             Some(Grab::New(start)) => if let Some(cutter) = &mut self.state.cutter { (cutter.from, cutter.to, cutter.end) = (start.min(ms), start.max(ms), ms >= start); if cutter.open { let (from, to) = (cutter.from, cutter.to); self.choose(from, to); } },
             None => {}
         }
-        self.dirty = true;
+        if self.state.cutter.as_ref().is_some_and(|c| c.open) { self.over = true; } else { self.dirty = true; }
     }
 
     /// A click on another cut opens that one, anywhere else the song goes on from there.
     fn click_wave(&mut self, ms: u32) {
         if let Some(n) = self.state.cuts.iter().position(|c| (c.0..c.1).contains(&ms)).filter(|n| self.state.cutter.as_ref().is_some_and(|c| c.old != Some(*n))) {
             let (from, to) = self.state.cuts[n];
-            let view = self.state.cutter.as_ref().map_or((0, self.state.length()), |c| c.view);
-            (self.state.cutter, self.trial) = (Some(Cutter { view, ..Cutter::open(from, to, Some(n), 0) }), None);
+            (self.state.cutter, self.trial) = (self.state.cutter.as_ref().map(|c| c.other(from, to, Some(n))), None);
             self.dirty = true;
         } else { self.seek(ms); }
     }
@@ -1287,7 +1394,7 @@ impl App {
             if !third { self.selecting = true; self.point_at(field, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0); } else { self.act(Action::Focus(field)); }
             return;
         }
-        if !matches!(self.pressed, Some(Action::Focus(_) | Action::Nothing | Action::SaveDetails | Action::SaveSong | Action::PickCover)) && self.state.focus.is_some() { self.state.focus = None; self.dirty = true; }
+        if !matches!(self.pressed, Some(Action::Focus(_) | Action::Nothing | Action::SaveDetails | Action::SaveSong | Action::PickCover | Action::PasteCover)) && self.state.focus.is_some() { self.state.focus = None; self.dirty = true; }
     }
 
     /// Puts the caret of a field where the mouse is.
@@ -1313,7 +1420,7 @@ impl App {
         if std::mem::take(&mut self.selecting) { return; }
         if let Some(grab) = self.grab.take() { if let Grab::Click(ms) = grab { self.click_wave(ms); } return; }
         if let Some(bar) = self.drag.take() { if bar == Bar::Progress { let ms = self.state.now.position.ms; self.seek(ms); } return; }
-        if let Some(action) = self.pressed.take() && self.under().as_ref() == Some(&action) { self.act(action); }
+        if let Some(action) = self.pressed.take() && action != Action::Columns && self.under().as_ref() == Some(&action) { self.act(action); }
     }
 
     pub fn double(&mut self) {
@@ -1324,14 +1431,14 @@ impl App {
             _ => self.press(),
         }
     }
-    pub fn right_click(&mut self) { if self.grab.take().is_some() { return self.chosen(); } match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::CloseMenu) => self.act(Action::CloseMenu),
+    pub fn right_click(&mut self) { if self.grab.take().is_some() { return self.chosen(); } match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::CloseMenu) => self.act(Action::CloseMenu), Some(Action::SortBy(_) | Action::Columns) => self.act(Action::Columns),
         _ if self.state.mouse.0 > ui::columns(&self.state).side && (ui::TOP..340.0).contains(&self.state.mouse.1) => self.act(Action::TrackMenu), _ => {} } }
 
     pub fn wheel(&mut self, steps: f32) {
         if self.state.cutter.is_some() {
             let (area, x, length) = (ui::cut::wave(&self.state), self.state.mouse.0, self.state.length());
             if let Some(cutter) = &mut self.state.cutter { cutter.zoom(steps, ((x - area.x) / area.w).clamp(0.0, 1.0), length); }
-            self.dirty = true;
+            self.over = true;
             return;
         }
         if self.state.menu.is_some() || self.state.dialog || self.state.ask_update || self.state.editing.is_some() { return; }
@@ -1353,6 +1460,16 @@ impl App {
         self.state.focus = None;
     }
 
+    /// Shows the open list in another order; it also goes on playing in this one.
+    fn sort(&mut self, sort: Sort) {
+        let Page::List(uri) = &self.state.page else { return };
+        self.settings.orders.insert(uri.clone(), sort);
+        self.state.order = sort;
+        self.order_rows();
+        self.find_next();
+        self.keep_settings();
+    }
+
     fn track_menu(&mut self, track: &Track) {
         let saved = self.state.now.saved && self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri);
         let mut items = vec![("В очередь", "addqueue16", false, Action::Enqueue(track.uri.clone())), ("Добавить в плейлист", "addto16", false, Action::PickPlaylist(track.uri.clone()))];
@@ -1370,7 +1487,8 @@ impl App {
 
     pub fn act(&mut self, action: Action) {
         self.dirty = true;
-        if self.state.menu.take().is_some() && action == Action::CloseMenu { return; }
+        let menu = self.state.menu.take();
+        if menu.is_some() && action == Action::CloseMenu { return; }
         match action {
             Action::Home => self.go(Page::Home),
             Action::Back => self.history(true),
@@ -1442,14 +1560,16 @@ impl App {
                 let words = format!("Уже в кэше: {} из {}. Остальные лягут туда, когда сыграют", kept, list.tracks.len());
                 self.say(&words);
             },
-            Action::OrderMenu => { let now = self.state.order; self.open_menu(Order::ALL.map(|o| (o.words(), "", o == now, Action::SetOrder(o))).to_vec()); }
-            Action::SetOrder(order) => if let Page::List(uri) = &self.state.page {
-                self.settings.orders.insert(uri.clone(), order);
-                self.state.order = order;
-                self.order_rows();
-                self.find_next();
-                self.keep_settings();
-            },
+            Action::OrderMenu => { let now = self.state.order; self.open_menu(Order::ALL.map(|o| (o.words(), "", o == now.by, Action::SetOrder(o))).to_vec()); }
+            Action::SetOrder(order) => self.sort(order.into()),
+            Action::SortBy(order) => self.sort(if order == Order::Own { order.into() } else { self.state.order.pressed(order) }),
+            // the menu stays open, so that several columns can be chosen
+            Action::Columns | Action::Column(_) => {
+                if let Action::Column(what) = action { self.state.columns[what as usize] ^= true; self.settings.columns = self.state.columns; self.keep_settings(); }
+                let items = std::iter::once(("Столбцы", "", false, Action::Nothing)).chain(Column::ALL.map(|c| (c.words(), "", self.state.columns[c as usize], Action::Column(c)))).collect();
+                self.open_menu(items);
+                if let (Some(old), Some(new)) = (menu, &mut self.state.menu) && matches!(action, Action::Column(_)) { new.at = old.at; }
+            }
             Action::Details => if let Some((name, about)) = self.state.list().map(|l| (l.name.clone(), l.description.clone())) {
                 self.state.inputs.insert(Field::Name, Input::with(&name));
                 self.state.inputs.insert(Field::About, Input::with(&about));
@@ -1470,7 +1590,8 @@ impl App {
                 self.state.inputs.insert(Field::Singer, Input::with(&track.artist_names()));
                 (self.state.editing, self.state.focus) = (Some((uri, track.cover_large)), Some(Field::Song));
             },
-            Action::PickCover => { let post = self.post.clone(); own::choose_picture(self.window.0 as isize, move |path| post.send(Event::Cover(path))); }
+            Action::PickCover => if let Some((uri, _)) = self.state.editing.clone() { let post = self.post.clone(); own::choose_picture(self.window.0 as isize, move |path| post.send(Event::Cover(uri, std::fs::read(path).ok()))); },
+            Action::PasteCover => if !self.paste_cover() { self.say("Сначала скопируй картинку или ссылку на неё"); },
             Action::SaveSong => {
                 let (name, artist) = (self.state.typed(Field::Song).trim().to_string(), self.state.typed(Field::Singer).trim().to_string());
                 if name.is_empty() { return self.say("Название не может быть пустым"); }
@@ -1639,6 +1760,7 @@ impl App {
         const LEFT: u32 = 37; const UP: u32 = 38; const RIGHT: u32 = 39; const DOWN: u32 = 40; const DELETE: u32 = 46; const F11: u32 = 122;
         self.dirty = true;
         let letter = char::from_u32(key).unwrap_or(' ');
+        if control && letter == 'V' && self.state.editing.is_some() && self.paste_cover() { return true; }
         if let Some(field) = self.state.focus {
             let input = self.state.inputs.entry(field).or_default();
             let before = input.text.clone();

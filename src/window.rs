@@ -3,7 +3,8 @@
 //! what changes is drawn.
 use crate::backdrop::Backdrop;
 use crate::assets::Assets;
-use crate::draw::{Color, Draw};
+use crate::course::{Course, Digits};
+use crate::draw::{Color, Draw, Rect};
 use crate::sky_layer::SkyLayer;
 use crate::stage::{Jumpers, Skin, Stage, TILT, Wheel};
 pub use crate::surface::{client_size, draw_on, new_surface};
@@ -88,7 +89,15 @@ pub struct Layers {
     pub stage: Stage,
     pub verses: Verses,
     pub jumpers: Jumpers,
+    pub course: Course<BarLook>,
+    pub digits: Digits,
+    pub needle: Option<Needle>,
 }
+
+/// All that the look of the bar of the song depends on: its place, how much it is lit, its colours, the parts, the cuts, the cut that is being chosen, the length.
+pub type BarLook = (Rect, f32, f32, [Color; 2], Vec<u32>, Vec<(u32, u32)>, Option<(u32, u32)>, u32);
+/// What runs over the picture of the song in the window of a cut: the sheet it is on, how often it was drawn, and the part of the song it was drawn for.
+pub struct Needle { pub on: IDCompositionVisual2, pub course: Course<u32>, pub drawn: u32, pub view: (f32, f32) }
 
 impl Layers {
     pub fn create(window: HWND, factory: &ID2D1Factory1) -> Result<Layers> {
@@ -103,10 +112,11 @@ impl Layers {
             let root = composition.CreateVisual()?;
             let sky = SkyLayer::create(&composition)?;
             let backdrop = Backdrop::create(&composition)?;
+            let (course, digits) = (Course::create(&composition)?, Digits::create(&composition)?);
             let (wheel, stage, verses, jumpers) = (Wheel::create(&composition)?, Stage::create(&composition, crate::ui::SHEETS)?, Verses::create(&composition)?, Jumpers::create(&composition)?);
-            for layer in [&sky.root, &backdrop.root, &wheel.root, &stage.root, &verses.root, &jumpers.root, &stage.over] { root.AddVisual(layer, false, None)?; }
+            for layer in [&sky.root, &backdrop.root, &wheel.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &stage.over] { root.AddVisual(layer, false, None)?; }
             target.SetRoot(&root)?;
-            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers })
+            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers, course, digits, needle: None })
         }
     }
 

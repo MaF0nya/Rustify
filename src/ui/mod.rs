@@ -48,7 +48,7 @@ impl<'a> Ui<'a> {
     pub fn dim(&self) -> Color { self.t.subtext.into() }
     pub fn accent(&self) -> Color { self.t.button.into() }
     /// How much something is lit because the mouse is over it: 0 to 1, it comes and goes softly.
-    pub fn on(&self, action: &Action) -> f32 { self.s.hover.iter().find(|h| h.0 == *action).map_or(0.0, |h| h.1 * h.1 * (3.0 - 2.0 * h.1)) }
+    pub fn on(&self, action: &Action) -> f32 { on(self.s, action) }
     /// A colour that becomes the one of the text under the mouse.
     pub fn lit(&self, action: &Action) -> Color { self.dim().mix(self.text(), self.on(action)) }
     pub fn hit(&self, area: Rect, action: Action) { if area.w > 0.0 && area.h > 0.0 { self.hits.borrow_mut().push((area, action)); } }
@@ -121,6 +121,7 @@ pub fn draw(state: &State, d: &Draw, theme: &Theme) -> Drawn {
 
 /// How many sheets can lie over the window: the message, the two dialogs, the window of a cut, the one of a file, the menu.
 pub const SHEETS: usize = 6;
+pub const CUT: usize = 3; // the window of a cut is this one
 pub const MENU: usize = 5;
 
 /// Where a sheet lies while it is open, and whether everything behind it is dark.
@@ -130,7 +131,7 @@ pub fn sheet_area(state: &State, assets: &Assets, n: usize) -> Option<(Rect, boo
         1 => state.dialog.then(|| (front::dialog_area(state, 260.0), true)),
         2 => state.ask_update.then(|| (front::dialog_area(state, 168.0), true)),
         3 => state.cutter.as_ref().filter(|c| c.open).map(|_| (cut::window_area(state), true)),
-        4 => state.editing.as_ref().map(|_| (front::dialog_area(state, 260.0), true)),
+        4 => state.editing.as_ref().map(|_| (front::dialog_area(state, front::SONG), true)),
         _ => state.menu.as_ref().map(|menu| (front::menu_area(state, assets, menu), false)),
     }
 }
@@ -148,8 +149,11 @@ pub fn sheet(state: &State, d: &Draw, theme: &Theme, n: usize) -> Drawn {
     ui.drawn()
 }
 
-/// Draws only the slider of the song with its times.
-pub fn times(state: &State, d: &Draw, theme: &Theme) { player::times(&Ui::new(state, d, theme), player::progress(state)); }
+pub fn on(state: &State, action: &Action) -> f32 { state.hover.iter().find(|h| h.0 == *action).map_or(0.0, |h| h.1 * h.1 * (3.0 - 2.0 * h.1)) }
+
+/// The bar of the song as if it was over, and the picture of a song in the window of a cut as if all of it was heard: they are shown up to where the song is.
+pub fn filled(state: &State, d: &Draw, theme: &Theme) { cut::line(&Ui::new(state, d, theme), player::progress(state), true); }
+pub fn heard(state: &State, d: &Draw, theme: &Theme) { if let Some(cutter) = &state.cutter { cut::heard(&Ui::new(state, d, theme), cutter); } }
 
 /// The parts of the window that change on their own: the top bar, the page, the cover, the name of the song, the buttons, the lyrics or a list, the next song.
 /// In the large view: what is above the name, the name, what is below it, the lyrics, and nothing else.

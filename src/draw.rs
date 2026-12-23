@@ -72,6 +72,12 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// A bar with round ends that may stand between two pixels: for what moves.
+    pub fn bar(&self, area: Rect, color: Color) {
+        let radius = area.w.min(area.h) / 2.0;
+        unsafe { self.context.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: f(area), radiusX: radius, radiusY: radius }, self.paint(color)); }
+    }
+
     pub fn border(&self, area: Rect, radius: f32, width: f32, color: Color) {
         let inner = self.snapped(area).grow(-width / 2.0);
         unsafe { self.context.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: f(inner), radiusX: radius, radiusY: radius }, self.paint(color), width, None); }
@@ -79,6 +85,21 @@ impl<'a> Draw<'a> {
 
     pub fn circle(&self, center: (f32, f32), radius: f32, color: Color) {
         unsafe { self.context.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: center.0, Y: center.1 }, radiusX: radius, radiusY: radius }, self.paint(color)); }
+    }
+
+    /// A small triangle that points down or up, `half` its width.
+    pub fn triangle(&self, center: (f32, f32), half: f32, down: bool, color: Color) {
+        let (x, y, high) = (center.0, center.1, if down { half / 2.0 } else { -half / 2.0 });
+        let _ = (|| -> windows::core::Result<()> { unsafe {
+            let shape = self.context.GetFactory()?.CreatePathGeometry()?;
+            let pen = shape.Open()?;
+            pen.BeginFigure(Vector2 { X: x - half, Y: y - high }, D2D1_FIGURE_BEGIN_FILLED);
+            pen.AddLines(&[Vector2 { X: x + half, Y: y - high }, Vector2 { X: x, Y: y + high }]);
+            pen.EndFigure(D2D1_FIGURE_END_CLOSED);
+            pen.Close()?;
+            self.context.FillGeometry(&shape, self.paint(color), None);
+            Ok(())
+        } })();
     }
 
     pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {

@@ -24,8 +24,13 @@ pub fn menu(ui: &Ui, menu: &Menu) {
         if on > 0.0 { d.fill(line, 4.0, ui.text().fade(0.1 * on)); }
         let color = if item.action == Action::Nothing { ui.dim() } else { ui.text() };
         if !item.icon.is_empty() { d.icon(item.icon, (line.x + 20.0, line.center().1), 16.0, ui.dim().mix(ui.text(), on)); }
-        d.text(&item.words, BODY, rect(line.x + 40.0, line.y, wide - 60.0 - if ticks { 24.0 } else { 0.0 }, 40.0), color);
-        if item.on { d.icon("check16", (line.right() - 18.0, line.center().1), 16.0, ui.accent()); }
+        let left = if menu.items.iter().any(|i| matches!(i.action, Action::Column(_))) { 14.0 } else { 40.0 };
+        d.text(&item.words, BODY, rect(line.x + left, line.y, wide - 60.0 - if ticks { 24.0 } else { 0.0 }, 40.0), color);
+        if let Action::Column(_) = item.action {
+            let place = Rect::around((line.right() - 20.0, line.center().1), 16.0, 16.0);
+            if item.on { d.fill(place, 3.0, ui.accent()); d.icon("check16", place.center(), 10.0, ui.t.card.into()); } else { d.fill(place, 3.0, BLACK.fade(0.4)); d.border(place, 3.0, 1.0, ui.dim()); }
+        }
+        else if item.on { d.icon("check16", (line.right() - 18.0, line.center().1), 16.0, ui.accent()); }
         ui.hit(line, item.action.clone());
     }
 }
@@ -78,11 +83,13 @@ pub fn details(ui: &Ui) {
     pill(ui, "Отмена", next, area.y + 196.0, false, Action::CloseDialog);
 }
 
+pub const SONG: f32 = 312.0; // how high the window of a file is
+
 /// The name, the artist and the cover of a file.
 pub fn song(ui: &Ui, cover: &str) {
     let d = ui.d;
     ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::CloseDialog);
-    let area = dialog_area(ui.s, 260.0);
+    let area = dialog_area(ui.s, SONG);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let x = area.x + 24.0;
@@ -95,8 +102,12 @@ pub fn song(ui: &Ui, cover: &str) {
     let (left, wide) = (x + 116.0, area.right() - 24.0 - x - 116.0);
     field(ui, Field::Song, rect(left, area.y + 68.0, wide, 44.0), "Название");
     field(ui, Field::Singer, rect(left, area.y + 124.0, wide, 44.0), "Исполнитель");
-    let next = pill(ui, "Сохранить", area.right() - 24.0, area.y + 196.0, true, Action::SaveSong);
-    pill(ui, "Отмена", next, area.y + 196.0, false, Action::CloseDialog);
+    let words = "Скопируй картинку, её адрес или ссылку на страницу трека (SoundCloud, YouTube) и нажми Ctrl+V: обложка появится сама";
+    d.paragraph(words, SMALL, 17.0, x, area.y + 182.0, area.w - 48.0, ui.dim());
+    let y = area.bottom() - 64.0;
+    let next = pill(ui, "Сохранить", area.right() - 24.0, y, true, Action::SaveSong);
+    pill(ui, "Отмена", next, y, false, Action::CloseDialog);
+    pill(ui, "Вставить обложку", x - 20.0 + d.width("Вставить обложку", BODY_BOLD) + 40.0, y, false, Action::PasteCover);
 }
 
 /// The question before a new version is put in place.

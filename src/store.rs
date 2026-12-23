@@ -38,10 +38,10 @@ fn write(file: &Path, bytes: &[u8]) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub client: String, pub theme: String, pub quality: u8, pub volume: u8, pub place: Option<[i32; 4]>, pub maximized: bool, pub page: String, pub folded: bool,
-    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Order>,
+    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5],
 }
 impl Default for Settings {
-    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new() } }
+    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true] } }
 }
 
 impl Settings {
@@ -52,7 +52,7 @@ impl Settings {
             let Some((key, value)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else { continue };
             match (part, key) {
                 ("people", id) => { s.people.insert(id.into(), value.into()); }
-                ("orders", uri) => if let Some(order) = Order::ALL.into_iter().find(|o| o.key() == value) { s.orders.insert(uri.into(), order); },
+                ("orders", uri) => if let Some(sort) = Sort::parse(value) { s.orders.insert(uri.into(), sort); },
                 (_, "client") => s.client = value.into(),
                 (_, "theme") => s.theme = value.into(),
                 (_, "quality") => s.quality = value.parse().unwrap_or(4),
@@ -60,6 +60,7 @@ impl Settings {
                 (_, "place") => s.place = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
                 (_, "maximized") => s.maximized = value == "yes",
                 (_, "page") => s.page = value.into(),
+                (_, "columns") => s.columns = Column::ALL.map(|c| value.split(' ').any(|v| v == c.order().key())),
                 (_, "lyrics") => s.folded = value == "folded",
                 _ => {}
             }
@@ -69,7 +70,8 @@ impl Settings {
 
     fn text(&self) -> String {
         let place = self.place.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" "));
-        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" });
+        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
+            Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "));
         for (id, name) in &self.people { text += &format!("{id} = {name}\n"); }
         text += "\n[orders]\n";
         for (uri, order) in &self.orders { text += &format!("{uri} = {}\n", order.key()); }
@@ -86,7 +88,8 @@ mod tests {
         let mut s = Settings { client: "abc".into(), place: Some([2880, 0, 3840, 1032]), folded: true, page: "spotify:playlist:p".into(), volume: 7, ..Default::default() };
         s.people.insert("id1".into(), "*_*".into());
         s.people.insert("id2".into(), String::new());
-        s.orders.insert("spotify:playlist:p".into(), Order::Added);
+        s.orders.insert("spotify:playlist:p".into(), Sort { by: Order::Added, turned: true });
+        s.columns = [true, false, true, true, false];
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse("\u{feff}volume = 900\nplace = 1 2\nrubbish"), Settings { volume: 50, ..Default::default() });
     }

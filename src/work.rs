@@ -24,7 +24,7 @@ pub enum Event {
     Me(Reply<Card>), Playlists(Reply<Vec<Card>>), Recent(Reply<Vec<Track>>), List(String, Reply<List>), Artist(String, Reply<(Card, Vec<Card>)>), Found(Reply<Found>),
     Saved(String, Reply<bool>), Devices(Reply<Vec<Device>>), SignedIn(Reply<()>), Started(Reply<()>),
     /// Files were dropped into the window while this list was open; a picture was chosen for a cover.
-    Taken(crate::own::Taken, Option<String>), Cover(PathBuf),
+    Taken(crate::own::Taken, Option<String>), Cover(String, Option<Vec<u8>>), // for which file
     /// A list was changed on Spotify's side.
     Changed(String, Reply<()>, Change),
 }

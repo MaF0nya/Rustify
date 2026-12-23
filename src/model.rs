@@ -10,7 +10,7 @@ pub struct Track {
     pub uri: String, pub name: String, pub artists: Vec<Named>, pub album: Named,
     pub cover: String, pub cover_large: String, // addresses of the small and the large picture
     pub ms: u32, pub explicit: bool, pub local: bool, pub playable: bool,
-    pub added_by: String, pub added_at: String,
+    pub added_by: String, pub added_at: String, #[serde(default)] pub released: String,
 }
 impl Track { pub fn artist_names(&self) -> String { self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ") } }
 
@@ -56,27 +56,83 @@ pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Ca
 pub struct Device { pub id: String, pub name: String, pub kind: String, pub active: bool }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Order { #[default] Own, Name, Artist, Album, Added, Length }
+pub enum Order { #[default] Own, Name, Artist, Album, Added, Length, By, Released }
 impl Order {
-    pub const ALL: [Order; 6] = [Order::Own, Order::Name, Order::Artist, Order::Album, Order::Added, Order::Length];
-    pub fn key(self) -> &'static str { ["own", "name", "artist", "album", "added", "length"][self as usize] }
-    pub fn words(self) -> &'static str { ["Свой порядок", "По названию", "По исполнителю", "По альбому", "По дате добавления", "По длительности"][self as usize] }
+    pub const ALL: [Order; 8] = [Order::Own, Order::Name, Order::Artist, Order::Album, Order::Added, Order::Length, Order::By, Order::Released];
+    pub fn key(self) -> &'static str { ["own", "name", "artist", "album", "added", "length", "by", "released"][self as usize] }
+    pub fn words(self) -> &'static str { ["Свой порядок", "По названию", "По исполнителю", "По альбому", "По дате добавления", "По длительности", "По добавившему", "По дате выпуска"][self as usize] }
+}
+
+/// How a list is sorted: `turned` is the other way round than usual. Usually dates begin with the newest one, everything else with the smallest.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sort { pub by: Order, pub turned: bool }
+impl From<Order> for Sort { fn from(by: Order) -> Sort { Sort { by, turned: false } } }
+impl Sort {
+    pub fn parse(text: &str) -> Option<Sort> {
+        let (key, turned) = text.strip_suffix(" turned").map_or((text, false), |t| (t, true));
+        Order::ALL.into_iter().find(|o| o.key() == key).map(|by| Sort { by, turned })
+    }
+    pub fn key(self) -> String { format!("{}{}", self.by.key(), if self.turned { " turned" } else { "" }) }
+    /// What a press on the head of a column does: sort by it, turn it round, and then the own order of the list again.
+    pub fn pressed(self, by: Order) -> Sort { if self.by != by { by.into() } else if !self.turned { Sort { by, turned: true } } else { Sort::default() } }
+    /// Whether the largest or newest one stands above.
+    pub fn falls(self) -> bool { matches!(self.by, Order::Added | Order::Released) != self.turned }
+}
+
+/// What the table of a list tells beside the name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Column { Album, By, Added, Released, Length }
+impl Column {
+    pub const ALL: [Column; 5] = [Column::Album, Column::By, Column::Added, Column::Released, Column::Length];
+    pub fn words(self) -> &'static str { ["Альбом", "Добавлено пользователем", "Дата добавления", "Дата выпуска", "Длительность"][self as usize] }
+    pub fn order(self) -> Order { [Order::Album, Order::By, Order::Added, Order::Released, Order::Length][self as usize] }
+}
+
+const MONTHS: [&str; 12] = ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."];
+
+/// "2024-05-03" as "3 мая 2024 г."; a year alone stays as it is.
+pub fn day(date: &str) -> String {
+    let n: Vec<usize> = date.get(..10).unwrap_or("").split('-').filter_map(|n| n.parse().ok()).collect();
+    match n[..] { [year, month @ 1..=12, day] => format!("{day} {} {year} г.", MONTHS[month - 1]), _ => date.to_string() }
+}
+
+/// How long ago "2026-12-23T16:38:25Z" was; after four weeks the day itself.
+pub fn ago(date: &str, now_ms: u64) -> String {
+    let n: Vec<i64> = date.split(['-', 'T', ':', 'Z', '.']).filter_map(|n| n.parse().ok()).collect();
+    let [year, month, d, hour, minute, ..] = n[..] else { return if date == "9" { "только что".into() } else { String::new() } };
+    // the days since 1970, with years that begin in March
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d - 1 - 719_468;
+    let minutes = (now_ms / 60_000) as i64 - (days * 1440 + hour * 60 + minute);
+    let some = |n: i64, one, few, more| format!("{} назад", many(n as u32, one, few, more));
+    match minutes {
+        ..1 => "только что".into(),
+        1..60 => some(minutes, "минуту", "минуты", "минут"),
+        60..1440 => some(minutes / 60, "час", "часа", "часов"),
+        1440..10_080 => some(minutes / 1440, "день", "дня", "дней"),
+        10_080..40_320 => some(minutes / 10_080, "неделю", "недели", "недель"),
+        _ => day(date),
+    }
 }
 
 /// The rows of the list that fit the words, in this order: numbers of its tracks.
-pub fn view(list: &List, order: Order, words: &str) -> Vec<usize> {
+pub fn view(list: &List, sort: impl Into<Sort>, words: &str) -> Vec<usize> {
+    let sort = sort.into();
     let words = words.trim().to_lowercase();
     let fits = |t: &Track| words.is_empty() || t.name.to_lowercase().contains(&words) || t.album.name.to_lowercase().contains(&words) || t.artist_names().to_lowercase().contains(&words);
     let mut rows: Vec<usize> = (0..list.tracks.len()).filter(|n| fits(&list.tracks[*n])).collect();
     let t = |n: &usize| &list.tracks[*n];
-    match order {
+    match sort.by {
         Order::Own => {}
         Order::Name => rows.sort_by_cached_key(|n| t(n).name.to_lowercase()),
         Order::Artist => rows.sort_by_cached_key(|n| t(n).artist_names().to_lowercase()),
         Order::Album => rows.sort_by_cached_key(|n| t(n).album.name.to_lowercase()),
         Order::Added => { rows.reverse(); rows.sort_by(|a, b| t(b).added_at.cmp(&t(a).added_at)); } // the newest first
         Order::Length => rows.sort_by_key(|n| t(n).ms),
+        Order::By => rows.sort_by_key(|n| list.people.iter().position(|p| p.uri == t(n).added_by)),
+        Order::Released => { rows.reverse(); rows.sort_by(|a, b| t(b).released.cmp(&t(a).released)); }
     }
+    if sort.turned { rows.reverse(); }
     rows
 }
 
@@ -190,11 +246,11 @@ pub enum Action {
     PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
-    SetOrder(Order), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
+    SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(String), Copy(String), SaveTrack(String), PickPlaylist(String), AddTo(String, String), RemoveTrack(String, String),
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
-    EditSong(String), PickCover, SaveSong, Shift(i32),
+    EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, Nothing,
 }
 
@@ -202,7 +258,7 @@ pub enum Action {
 pub struct State {
     pub width: f32, pub height: f32, pub mini: bool, pub cinema: bool, // the window in units
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
-    pub lists: HashMap<String, List>, pub order: Order, pub rows: Vec<usize>,
+    pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
     pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub tier: String,
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
@@ -220,6 +276,11 @@ pub struct State {
 
 impl State {
     pub fn list(&self) -> Option<&List> { if let Page::List(uri) = &self.page { self.lists.get(uri) } else { None } }
+    /// The name of somebody who has added a song.
+    pub fn person<'a>(&'a self, id: &'a str) -> &'a str {
+        let named = self.people.get(id).map(String::as_str).or_else(|| self.lists.values().flat_map(|l| &l.people).find(|p| p.uri == id).map(|p| p.name.as_str()));
+        if id.is_empty() { "" } else { named.filter(|n| !n.is_empty()).unwrap_or(if self.me.uri == id { &self.me.name } else { id }) }
+    }
     pub fn typed(&self, field: Field) -> &str { self.inputs.get(&field).map_or("", |i| i.text.as_str()) }
     /// The track in the `n`-th row of the page.
     pub fn track_at(&self, n: usize) -> Option<&Track> {
@@ -230,9 +291,10 @@ impl State {
     pub fn is_mine(&self, uri: &str) -> bool { self.lists.values().any(|l| l.mine && l.uri.contains(":playlist:") && l.tracks.iter().any(|t| t.uri == uri)) }
     /// The next or the previous tracks of a list in the order that is shown, when Spotify itself would take others.
     /// After a song that the user has put in between, the list goes on where it was left.
-    pub fn in_order(&self, list: &List, order: Order, back: bool, count: usize) -> Vec<Track> {
-        if self.now.shuffle || order == Order::Own && !list.tracks.iter().any(|t| t.local && self.can_play(t)) { return vec![]; }
-        let rows = view(list, order, "");
+    pub fn in_order(&self, list: &List, sort: impl Into<Sort>, back: bool, count: usize) -> Vec<Track> {
+        let sort = sort.into();
+        if self.now.shuffle || sort.by == Order::Own && !list.tracks.iter().any(|t| t.local && self.can_play(t)) { return vec![]; }
+        let rows = view(list, sort, "");
         let row = |uri: &str| rows.iter().position(|n| list.tracks[*n].uri == uri);
         let Some(at) = row(&self.left_at) else { return vec![] };
         let between = self.now.track.as_ref().is_some_and(|t| t.uri != self.left_at); // then the way back leads to the song before it
@@ -287,7 +349,7 @@ pub fn demo() -> State {
     let list = List { uri: "demo".into(), name: "Ночная дорога".into(), kind: "Открытый плейлист".into(), cover: cut(36, 116, 140, 140), people: vec![named("Аня"), named("Лёша")], faces: vec![cut(236, 214, 22, 22)], followers: 1, mine: true, total: 457, tracks, ..Default::default() };
     let words = ["", "Город гаснет за окном", "Мы уходим далеко", "Дальше, дальше, дальше, дальше", "Город гаснет за окном", "Мы уходим далеко", "", "Дальше, дальше, дальше, дальше", "Город гаснет за окном", "Мы уходим далеко", "", "Дальше"];
     State {
-        page: Page::List("demo".into()), rows: (0..457).collect(), order: Order::Added, back: vec![Page::Home], cached: list.tracks.iter().filter(|t| !t.local).map(|t| t.uri.clone()).collect(), lists: HashMap::from([("demo".into(), list)]),
+        page: Page::List("demo".into()), rows: (0..457).collect(), order: Order::Added.into(), columns: [false, true, true, false, true], back: vec![Page::Home], cached: list.tracks.iter().filter(|t| !t.local).map(|t| t.uri.clone()).collect(), lists: HashMap::from([("demo".into(), list)]),
         now: Now { track: Some(Track { uri: "demo:300".into(), name: "Над облаками".into(), artists: vec![named("Северный ветер")], cover: cut(107, 294, 39, 49), cover_large: cut(640, 76, 242, 242), ms: 129_000, playable: true, ..Default::default() }),
             playing: true, position: Position { ms: 104_800, at: 0, moving: false }, shuffle: true, volume: 100, context: "demo".into(), saved: true, ..Default::default() },
         next: Some(Track { name: "Тёплый свет".into(), artists: vec![named("Тихий час")], cover: cut(579, 954, 52, 52), ..Default::default() }),
@@ -305,6 +367,12 @@ pub fn song() -> State {
         let words: Vec<&str> = text.split_inclusive(' ').collect();
         Line { from: *from, to: *to, words: words.iter().enumerate().map(|(i, w)| (from + (to - from) * i as u32 / words.len() as u32, w.to_string())).collect() }
     }).collect());
+    for (n, track) in state.lists.get_mut("demo").unwrap().tracks.iter_mut().enumerate() {
+        (track.added_by, track.added_at) = (["Аня", "Лёша"][n % 2].into(), format!("2026-{:02}-{:02}T12:00:00Z", 12 - n / 40, 28 - n % 27));
+        if track.local { track.uri = format!("file:{n}"); } // its cover can be changed
+        (track.album.name, track.released) = (format!("Альбом {}", n * 7 % 50), format!("20{:02}-0{}-15", 10 + n % 16, 1 + n % 9));
+    }
+    state.files = state.lists["demo"].tracks.iter().filter(|t| t.local).map(|t| (t.uri.clone(), "demo.mp3".into())).collect();
     state.now.position = Position { ms: 2000, at: sky::now_ms() as u64, moving: true };
     state.side_scroll = 0.0;
     state.busy = false;
@@ -335,6 +403,19 @@ mod tests {
         let list = List { tracks: vec![t("б", "1", 3), t("А", "2", 1), t("в", "2", 2)], ..Default::default() };
         assert_eq!([Order::Own, Order::Name, Order::Added, Order::Length].map(|o| view(&list, o, "")), [vec![0, 1, 2], vec![1, 0, 2], vec![2, 1, 0], vec![1, 2, 0]]);
         assert_eq!(view(&list, Order::Own, " Б"), [0]);
+        assert_eq!(view(&list, Order::Name, "").into_iter().rev().collect::<Vec<_>>(), view(&list, Sort { by: Order::Name, turned: true }, ""));
+        // three presses on the head of a column lead back to where it was
+        let presses = (0..3).scan(Sort::default(), |s, _| { *s = s.pressed(Order::Added); Some((*s, s.falls())) }).collect::<Vec<_>>();
+        assert_eq!(presses, [(Sort { by: Order::Added, turned: false }, true), (Sort { by: Order::Added, turned: true }, false), (Sort::default(), false)]);
+        for sort in [Sort { by: Order::Released, turned: true }, Order::By.into()] { assert_eq!(Sort::parse(&sort.key()), Some(sort)); }
+    }
+
+    #[test]
+    fn dates_in_words() {
+        let now = 1_798_043_905_000; // 2026-12-23 16:38:25
+        let ago = |date| ago(date, now);
+        assert_eq!([ago("2026-12-23T16:38:00Z"), ago("2026-12-23T15:38:00Z"), ago("2026-12-21T10:00:00Z"), ago("2026-12-09T10:00:00Z"), ago("2026-12-16T10:00:00Z"), ago("2024-02-29T10:00:00Z")], ["только что", "1 час назад", "2 дня назад", "2 недели назад", "1 неделю назад", "29 февр. 2024 г."]);
+        assert_eq!([ago("9"), ago(""), day("2024"), day("2024-05-03"), day("")], ["только что", "", "2024", "3 мая 2024 г.", ""]);
     }
 
     #[test]

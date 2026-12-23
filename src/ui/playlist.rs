@@ -4,10 +4,72 @@ use crate::assets::{Face, style};
 pub const ROW: f32 = 56.0;
 pub const FIRST: f32 = 417.33; // where the rows start while nothing is scrolled
 const HEAD: f32 = 36.0; // the line with "Название"
+const LEFT: f32 = 82.14; // where the names begin
 const PALE: Color = Color([0xf0, 0xc3, 0xbd], 1.0);
 
 /// How Spotify calls the place from which a list plays.
 pub fn context_of(uri: &str, me: &str) -> String { if uri == LIKED { format!("spotify:user:{me}:collection") } else { uri.to_string() } }
+
+/// The columns beside the name that have room: where they begin and how wide they are; `name` is where the name ends.
+pub struct Table { pub name: f32, pub cells: Vec<(Column, f32, f32)>, pub length: bool }
+
+/// Rows without a table, as in the search.
+pub fn plain(state: &State) -> Table { Table { name: columns(state).right - 160.9, cells: vec![], length: true } }
+
+pub fn table(state: &State, list: &List) -> Table {
+    let c = columns(state);
+    let length = state.columns[Column::Length as usize];
+    let right = c.right - if length { 120.0 } else { 52.0 };
+    let album = list.uri.contains(":album:"); // everything there is from the same one
+    let known = |what: &Column| state.columns[*what as usize] && match what {
+        Column::Album => !album && list.tracks.iter().any(|t| !t.album.name.is_empty()),
+        Column::By => list.tracks.iter().any(|t| !t.added_by.is_empty()),
+        Column::Added => list.tracks.iter().any(|t| !t.added_at.is_empty()),
+        Column::Released => !album && list.tracks.iter().any(|t| !t.released.is_empty()),
+        Column::Length => false,
+    };
+    let mut shown: Vec<Column> = Column::ALL.into_iter().filter(known).collect();
+    // six parts for the name, four for the album, three for everything else; what has no room is left out
+    let parts = |what: Column| if what == Column::Album { 4.0 } else { 3.0 };
+    let least = |what: Column| if what == Column::By { 206.0 } else { 146.0 };
+    loop {
+        let part = (right - LEFT) / (6.0 + shown.iter().map(|w| parts(*w)).sum::<f32>());
+        let wide = |what: Column| (parts(what) * part).max(least(what));
+        let name = right - shown.iter().map(|w| wide(*w)).sum::<f32>();
+        if name - LEFT < 230.0 && !shown.is_empty() {
+            let last = [Column::Released, Column::Album, Column::By, Column::Added].into_iter().find(|w| shown.contains(w));
+            shown.retain(|w| Some(*w) != last);
+            continue;
+        }
+        let mut x = name;
+        let cells: Vec<_> = shown.iter().map(|w| { let cell = (*w, x, wide(*w)); x += cell.2; cell }).collect();
+        return Table { name: if cells.is_empty() { c.right - if length { 160.9 } else { 64.0 } } else { name - 16.0 }, cells, length };
+    }
+}
+
+/// The line above the table: a press sorts, the right button chooses the columns.
+fn titles(ui: &Ui, table: &Table, y: f32) {
+    let (d, c, sort) = (ui.d, columns(ui.s), ui.s.order);
+    ui.hit(rect(c.left, y, c.right - c.left, HEAD), Action::Columns);
+    let title = |words: &str, x: f32, wide: f32, order: Order| {
+        let action = Action::SortBy(order);
+        let chosen = sort.by == order;
+        let long = d.text(words, BODY, rect(x, y, wide - if chosen { 22.0 } else { 8.0 }, HEAD), if chosen { ui.text() } else { ui.lit(&action) });
+        if chosen { d.triangle((x + long + 14.0, y + HEAD / 2.0 + 0.5), 5.0, sort.falls(), ui.accent()); }
+        ui.hit(rect(x, y, wide - 8.0, HEAD), action);
+    };
+    d.text_at("#", NAME, rect(c.left, y, 32.9, HEAD), ui.lit(&Action::SortBy(Order::Own)), Align::Right);
+    ui.hit(rect(c.left, y, 40.0, HEAD), Action::SortBy(Order::Own));
+    title("Название", LEFT, table.name - LEFT, Order::Name);
+    for (what, x, wide) in &table.cells { title(what.words(), *x, *wide, what.order()); }
+    if table.length {
+        let (chosen, action) = (sort.by == Order::Length, Action::SortBy(Order::Length));
+        d.icon("clock16", (c.right - 56.4, y + HEAD / 2.0 - 0.6), 16.0, if chosen { ui.text() } else { ui.lit(&action) });
+        if chosen { d.triangle((c.right - 36.0, y + HEAD / 2.0 + 0.5), 5.0, sort.falls(), ui.accent()); }
+        ui.hit(rect(c.right - 80.0, y, 60.0, HEAD), action);
+    }
+    d.fill(rect(c.left, y + HEAD - 0.9, c.right - c.left, 0.9), 0.0, ui.text().fade(0.1));
+}
 
 /// The rows that are seen: from, to (not included).
 pub fn visible_rows(scroll: f32, height: f32, count: usize) -> (usize, usize) {
@@ -24,21 +86,19 @@ pub fn draw(ui: &Ui) {
     let page = rect(8.0, TOP, c.right + 24.0 - 8.0, bottom - TOP);
     if head > TOP { d.clipped(rect(0.0, TOP, page.right(), head - TOP), || header(ui, list, -ui.s.scroll)); }
 
-    d.text_at("#", NAME, rect(c.left, head, 32.9, HEAD), ui.dim(), Align::Right);
-    d.text("Название", BODY, rect(82.14, head, 200.0, HEAD), ui.dim());
-    d.icon("clock16", (c.right - 56.4, head + HEAD / 2.0 - 0.6), 16.0, ui.dim());
-    d.fill(rect(c.left, head + HEAD - 0.9, c.right - c.left, 0.9), 0.0, ui.text().fade(0.1));
+    let table = table(ui.s, list);
+    titles(ui, &table, head);
 
     let rows = rect(8.0, head + HEAD, page.w, bottom - head - HEAD);
     let start = FIRST - ui.s.scroll; // where row 0 is
     let paint = || {
         let (from, to) = visible_rows(rows.y - start, rows.h, ui.s.rows.len());
-        for n in from..to { row(ui, &list.tracks[ui.s.rows[n]], n, start + n as f32 * ROW, rows); }
+        for n in from..to { row(ui, &list.tracks[ui.s.rows[n]], n, start + n as f32 * ROW, rows, &table); }
     };
     if head > TOP { d.clipped(rows, paint) } else { d.faded(rows, 32.0, 0.0, false, paint) }
 }
 
-pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect) {
+pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) {
     let (d, c) = (ui.d, columns(ui.s));
     let area = rect(c.left, y, c.right - c.left, ROW);
     let on = ui.on(&Action::Row(n)); // the mouse is over the row
@@ -56,9 +116,10 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect) {
     }
     if playing && ui.s.now.playing { if button < 0.5 { ui.bars.set(Some((number, seen))); } }
     else if button < 1.0 { d.text_at(&(n + 1).to_string(), NAME.even(), rect(c.left - 10.0, y, 39.6, 53.9), if playing { ui.accent() } else { ui.dim() }.fade(1.0 - button), Align::Right); }
+    let quiet = ui.dim().mix(ui.text(), on).fade(pale); // brighter on the lit row
     let cover = rect(82.16, y + 8.0, 40.0, 40.0);
     ui.cover(&track.cover, cover, 4.0);
-    let (left, right) = (134.2, c.right - 160.9);
+    let (left, right) = (134.2, table.name);
     let name = rect(left, y + 6.4, right - left, 24.0);
     d.text(&track.name, NAME, name, if playing { ui.accent() } else { ui.text() }.fade(pale));
     let line = y + 39.0;
@@ -73,12 +134,30 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect) {
         let area = rect(x, line - 10.0, (right - x).max(0.0), 20.0);
         let action = Action::Open(artist.uri.clone());
         let line_on = if !artist.uri.is_empty() && on > 0.0 && rect(x, area.y, d.width(&artist.name, BODY), 20.0).holds(ui.s.mouse.0, ui.s.mouse.1) { ui.on(&action) } else { 0.0 };
-        let w = d.text(&artist.name, BODY, area, ui.dim().mix(ui.text(), on).fade(pale));
+        let w = d.text(&artist.name, BODY, area, quiet);
         if line_on > 0.0 { d.fill(rect(x, line + 7.0, w, 0.9), 0.0, ui.text().fade(line_on)); }
         if !artist.uri.is_empty() { ui.hit(rect(x, area.y, w, 20.0).cut(seen), action); }
         x += w;
     }
-    d.text_at(&clock(track.ms + 500), BODY.even(), rect(c.right - 105.0, y, 59.6, 55.4), ui.dim().fade(pale), Align::Right);
+    for (what, x, wide) in &table.cells {
+        let place = rect(*x, y, wide - 16.0, 55.4);
+        match what {
+            Column::Album => {
+                let action = Action::Open(track.album.uri.clone());
+                let w = d.text(&track.album.name, BODY, place, quiet);
+                let line_on = if on > 0.0 { ui.on(&action) } else { 0.0 };
+                if !track.album.uri.is_empty() {
+                    if line_on > 0.0 { d.fill(rect(*x, y + 35.0, w, 0.9), 0.0, ui.text().fade(line_on)); }
+                    ui.hit(rect(*x, y + 18.0, w, 20.0).cut(seen), action);
+                }
+            }
+            Column::By => { d.text(ui.s.person(&track.added_by), BODY, place, quiet); }
+            Column::Added => { d.text(&ago(&track.added_at, ui.s.now_ms), BODY, place, quiet); }
+            Column::Released => { d.text(&day(&track.released), BODY, place, quiet); }
+            Column::Length => {}
+        }
+    }
+    if table.length { d.text_at(&clock(track.ms + 500), BODY.even(), rect(c.right - 105.0, y, 59.6, 55.4), quiet, Align::Right); }
     let adding = ui.s.page == Page::Search && ui.s.add_to.is_some();
     if on > 0.0 || adding {
         let (name, action) = if adding { ("plus16", Action::RowAdd(n)) } else { ("dots16", Action::RowMenu(n)) };
@@ -150,7 +229,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
         ui.button("search16", (icon - 181.15, line - 0.9), 16.0, 32.0, ui.text(), Action::Focus(Field::Find));
         ui.field(Field::Find, rect(field.x + 32.0, field.y, field.w - 40.0, field.h), BODY, "Найти в плейлисте");
     } else {
-        let words = ui.s.order.words();
+        let words = ui.s.order.by.words();
         let order = d.width(words, BODY);
         d.text_at(words, BODY, rect(icon - 217.3, line - 10.4, 200.0, 20.0), ui.lit(&Action::OrderMenu), Align::Right);
         ui.hit(rect(icon - 16.4 - order, line - 16.0, order + 28.0, 32.0), Action::OrderMenu);

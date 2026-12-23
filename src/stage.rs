@@ -136,6 +136,9 @@ impl Stage {
         match &self.sheets[n] { Some(sheet) => draw_in(&sheet.surface, place, true, paint), None => self.put(composition, n, place, from, shade, true, paint) }
     }
 
+    /// A sheet and the corner where it lies, for what moves on it.
+    pub fn lying(&self, n: usize) -> Option<(IDCompositionVisual2, (f32, f32))> { self.sheets[n].as_ref().map(|s| (s.visual.clone(), (s.place.left as f32, s.place.top as f32))) }
+
     #[allow(clippy::too_many_arguments)]
     fn put(&mut self, composition: &IDCompositionDesktopDevice, n: usize, place: RECT, from: (f32, f32), shade: Option<(i32, i32)>, show: bool, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
         let surface = new_surface(composition, place.right - place.left, place.bottom - place.top)?;

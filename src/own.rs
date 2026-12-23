@@ -167,11 +167,51 @@ pub fn choose_picture(owner: isize, done: impl FnOnce(PathBuf) + Send + 'static)
     });
 }
 
+/// The picture at an address, or the one that a page shows of itself: SoundCloud, YouTube, Bandcamp and most others name it for previews.
+pub fn cover_at(agent: &ureq::Agent, address: &str) -> Option<Vec<u8>> {
+    let load = |address: &str| {
+        let mut answer = agent.get(address).call().ok().filter(|a| a.status() == 200)?;
+        answer.body_mut().with_config().limit(20 << 20).read_to_vec().ok()
+    };
+    let bytes = load(address)?;
+    if crate::pictures::decode(&bytes, 8, 8).is_ok() { return Some(bytes); }
+    load(&page_picture(&String::from_utf8_lossy(&bytes))?)
+}
+
+/// `<meta property="og:image" content="…">`, in any order.
+fn page_picture(page: &str) -> Option<String> {
+    let tag = page.split('<').filter(|t| t.starts_with("meta")).find(|t| t.contains("og:image\"") || t.contains("twitter:image\"") || t.contains("og:image'"))?;
+    let after = tag.split_once("content=")?.1;
+    let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let address = after[1..].split(quote).next()?.replace("&amp;", "&");
+    if let Some(rest) = address.strip_prefix("//") { return Some(format!("https://{rest}")); }
+    address.starts_with("http").then_some(address)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn song(uri: &str, name: &str) -> Song { Song { track: Track { uri: uri.into(), name: name.into(), local: true, ..Default::default() }, file: PathBuf::new() } }
+
+    #[test]
+    fn a_page_names_its_picture() {
+        let page = |tag: &str| page_picture(&format!("<html><meta charset=utf-8>{tag}<p>x"));
+        assert_eq!(page(r#"<meta property="og:image:width" content="5"><meta property="og:image" content="https://a.b/c.jpg?x=1&amp;y=2">"#).as_deref(), Some("https://a.b/c.jpg?x=1&y=2"));
+        assert_eq!(page("<meta content='//a.b/c.png' property='og:image'>").as_deref(), Some("https://a.b/c.png"));
+        assert_eq!((page("<meta property=\"og:image\">"), page("")), (None, None));
+    }
+
+    #[test]
+    #[ignore = "needs the net"]
+    fn covers_from_the_net() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        for address in ["https://soundcloud.com/fortunasound/closertoher", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"] {
+            let picture = cover_at(&crate::web_api::agent(), address).expect(address);
+            let small = crate::pictures::cover(&picture).unwrap();
+            println!("{address}: {} bytes, kept {}", picture.len(), small.len());
+        }
+    }
 
     #[test]
     fn dates_are_written_as_spotify_does() {

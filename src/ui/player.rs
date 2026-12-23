@@ -37,17 +37,19 @@ pub fn draw(ui: &Ui) {
     }
     let volume = ui.s.now.volume;
     ui.button(match volume { 0 => "mute16", 1..=33 => "volume116", 34..=66 => "volume216", _ => "volume316" }, (628.5 + shift, line), 16.0, 32.0, ui.dim(), Action::Mute);
-    ui.slider(self::volume(ui.s), volume as f32 / 100.0, Bar::Volume);
+    ui.slider(self::volume(ui.s), ui.s.loudness / 100.0, Bar::Volume);
     d.text(&format!("{volume}%"), BODY, rect(756.73 + shift, line - 10.0, 50.0, 20.0), ui.dim());
     ui.button("pip16", (818.4 + shift, line), 16.0, 30.0, ui.dim(), Action::Mini);
     ui.button("fullscreen16", (851.22 + shift, line), 16.0, 30.0, ui.dim(), Action::FullScreen);
 }
 
-/// The slider of the song with the times at its ends.
+/// Where the time that has passed ends, and its upper edge. It has its own layer, as the filled part of the bar.
+pub fn seconds(area: Rect) -> (f32, f32) { (area.x - 7.3, area.y - 6.7) }
+
+/// The slider of the song with its length.
 pub fn times(ui: &Ui, area: Rect) {
-    let (d, at, ms) = (ui.d, ui.s.position(), ui.s.now.track.as_ref().map_or(0, |t| t.ms));
-    let top = area.y - 6.7;
-    d.text_at(&clock(at), SMALL.even(), rect(area.x - 60.0, top, 52.7, 18.0), ui.dim(), Align::Right);
+    let (d, ms) = (ui.d, ui.s.now.track.as_ref().map_or(0, |t| t.ms));
+    let (_, top) = seconds(area);
     d.text(&clock(ms + 500), SMALL.even(), rect(area.right() + 7.74, top, 52.7, 18.0), ui.dim());
     cut::bar(ui, area);
 }
