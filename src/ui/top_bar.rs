@@ -3,6 +3,7 @@ use super::*;
 pub fn draw(ui: &Ui) {
     let (d, middle) = (ui.d, 32.0);
     window_buttons(ui);
+    if ui.s.install.is_some() { return language(ui, ui.s.width - 118.0); }
     if ui.s.cinema { return; }
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
     ui.button("dots16", (32.7, middle), 20.0, 40.0, ui.text(), Action::WindowMenu);
@@ -43,10 +44,14 @@ pub fn draw(ui: &Ui) {
     d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
     ui.hit(Rect::around(account, 48.0, 48.0), Action::Account);
 
-    let language = (account.0 - 55.85, middle);
-    d.circle(language, 24.0 + ui.on(&Action::Language), ui.t.card.into());
-    d.text_at(tr!("RU", "EN"), BODY_BOLD, Rect::around(language, 48.0, 32.0), ui.lit(&Action::Language), Align::Center);
-    ui.hit(Rect::around(language, 48.0, 48.0), Action::Language);
+    language(ui, account.0 - 55.85);
+}
+
+fn language(ui: &Ui, x: f32) {
+    let (d, center) = (ui.d, (x, 32.0));
+    d.circle(center, 24.0 + ui.on(&Action::Language), ui.t.card.into());
+    d.text_at(tr!("RU", "EN"), BODY_BOLD, Rect::around(center, 48.0, 32.0), ui.lit(&Action::Language), Align::Center);
+    ui.hit(Rect::around(center, 48.0, 48.0), Action::Language);
 }
 
 fn window_buttons(ui: &Ui) {
@@ -54,6 +59,7 @@ fn window_buttons(ui: &Ui) {
     // the buttons of the window do not grow with the page: 10 pixels
     let pixel = 1.0 / d.scale;
     for (from_right, action) in [(112.0, Action::Minimize), (68.0, Action::Maximize), (23.0, Action::Close)] {
+        let from_right = match (ui.s.install.is_some(), &action) { (true, Action::Maximize) => continue, (true, Action::Minimize) => 68.0, _ => from_right };
         let center = (ui.s.width - from_right / ZOOM, 35.0 / ZOOM);
         let area = Rect::around(center, 40.9, 32.0);
         let on = ui.on(&action);

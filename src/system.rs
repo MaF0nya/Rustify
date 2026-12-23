@@ -165,17 +165,23 @@ pub fn autostart(set: Option<bool>) -> bool {
     let name = HSTRING::from(name());
     unsafe {
         if let Some(on) = set {
-            let command: Vec<u16> = format!("\"{}\"", std::env::current_exe().unwrap_or_default().display()).encode_utf16().chain([0]).collect();
-            let _ = if on { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, &name, REG_SZ.0, Some(command.as_ptr() as _), command.len() as u32 * 2) } else { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, &name) };
+            if on { autostart_of(&std::env::current_exe().unwrap_or_default()); } else { let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, &name); }
         }
         RegGetValueW(HKEY_CURRENT_USER, RUN, &name, RRF_RT_REG_SZ, None, None, None).is_ok()
     }
 }
 
+pub fn autostart_of(program: &std::path::Path) { note(&unsafe { RUN.to_string() }.unwrap_or_default(), &name(), &format!("\"{}\"", program.display())); }
+
 /// Writes a line of text into the registry of this user.
 pub fn note(key: &str, name: &str, value: &str) {
     let units: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), REG_SZ.0, Some(units.as_ptr() as _), units.len() as u32 * 2); }
+}
+pub fn noted(key: &str, name: &str) -> Option<String> {
+    let (mut units, mut size) = ([0u16; 1024], 2048);
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(units.as_mut_ptr() as _), Some(&mut size)).ok().ok()?; }
+    Some(String::from_utf16_lossy(&units[..(size as usize / 2).saturating_sub(1)]))
 }
 pub fn forget(key: &str) { unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)); } }
 

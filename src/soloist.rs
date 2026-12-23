@@ -227,6 +227,12 @@ fn program(folder: &Path) -> PathBuf {
     let (real, link) = (folder.join("app/soloist.exe"), folder.join("app/Rustify.exe"));
     if link.exists() || std::fs::hard_link(&real, &link).is_ok() { link } else { real }
 }
+/// Where the songs are kept: beside the program, or in the folder that was chosen at the installation, if its disk is there.
+pub fn cache(folder: &Path) -> PathBuf {
+    let chosen = std::fs::read_to_string(folder.join(CACHE)).map(|t| PathBuf::from(t.trim())).ok();
+    chosen.filter(|p| p.is_absolute() && std::fs::create_dir_all(p).is_ok()).unwrap_or(folder.join("cache"))
+}
+pub const CACHE: &str = "cache.txt";
 /// Without a key of its user Soloist does not start.
 pub fn has_key(folder: &Path) -> bool { key_file(folder).exists() }
 
@@ -304,7 +310,7 @@ fn run(folder: &Path, mut quality: u8, inbox: Receiver<Order>, own: Sender<Order
 fn cache_times(folder: &Path) -> (SystemTime, SystemTime) {
     let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
     let mut newest = SystemTime::UNIX_EPOCH;
-    let mut folders = vec![folder.join("cache")];
+    let mut folders = vec![cache(folder)];
     while let Some(next) = folders.pop() {
         for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -353,7 +359,7 @@ fn launch(folder: &Path, quality: u8) -> Option<(Child, Job, WebSocket<std::net:
         if let Some(new) = std::fs::read(&file).ok().and_then(|old| with_device_quality(&old, quality, sky::now_ms() as u64)) { let _ = std::fs::write(&file, new); }
     }
     for file in ["ws.port", "ws.addr", "soloist.pid"] { let _ = std::fs::remove_file(data.join(file)); }
-    let mut child = Program::new(program(folder)).arg("-n").arg(crate::system::name()).args(["-z", "10240", "-w", "127.0.0.1:0", "-D"]).arg(&data).arg("-C").arg(folder.join("cache"))
+    let mut child = Program::new(program(folder)).arg("-n").arg(crate::system::name()).args(["-z", "10240", "-w", "127.0.0.1:0", "-D"]).arg(&data).arg("-C").arg(cache(folder))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000 /* no window */).spawn().ok()?;
     let job = unsafe {
         let job = Job(CreateJobObjectW(None, None).ok()?);
@@ -380,6 +386,20 @@ mod tests {
     use super::*;
 
     const SONG: &str = r#"{"uri":"spotify:track:1","entity_type":"track","decorations":{"identity":{"name":"My Song"},"visual_identity":{"cover":[{"url":"https://i/ab67616d0000b2731","size":"xlarge"},{"url":"https://i/ab67616d00001e021","size":"large"},{"url":"https://i/ab67616d000048511","size":"small"}]},"parent":{"entity":{"uri":"spotify:album:2","decorations":{"identity":{"name":"Album"}}}},"creators":[{"entity":{"uri":"spotify:artist:3","decorations":{"identity":{"name":"Artist"}}}}],"playback":{"duration_ms":210000,"content_ratings":["explicit"]}}}"#;
+
+    #[test]
+    fn the_songs_are_kept_where_the_user_wanted() {
+        let folder = std::env::temp_dir().join(format!("rustify-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(cache(&folder), folder.join("cache"));
+        std::fs::write(folder.join(CACHE), folder.join("other").display().to_string()).unwrap();
+        assert_eq!(cache(&folder), folder.join("other"));
+        // a file stands there: as if the disk was gone
+        std::fs::write(folder.join("file"), "").unwrap();
+        std::fs::write(folder.join(CACHE), folder.join("file/x").display().to_string()).unwrap();
+        assert_eq!(cache(&folder), folder.join("cache"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn parses_state_queue_errors() {

@@ -4,15 +4,15 @@ use crate::assets::{Face, style};
 use crate::pulse;
 
 const HEAD: Style = style(Face::Title, 24);
-const RED: Color = Color([0xff, 0x6b, 0x6b], 1.0);
+pub(super) const RED: Color = Color([0xff, 0x6b, 0x6b], 1.0);
 
 /// Lays the settings one below the other.
-struct Page<'a, 'b> { ui: &'a Ui<'b>, seen: Rect, left: f32, wide: f32, y: f32 }
+pub(super) struct Page<'a, 'b> { pub(super) ui: &'a Ui<'b>, pub(super) seen: Rect, pub(super) left: f32, pub(super) wide: f32, pub(super) y: f32 }
 
 impl Page<'_, '_> {
     fn hit(&self, area: Rect, action: Action) { self.ui.hit(area.cut(self.seen), action); }
-    fn head(&mut self, words: &str) { self.ui.d.text(words, BODY_BOLD, rect(self.left, self.y, self.wide, 24.0), self.ui.text()); self.y += 26.0; }
-    fn note(&mut self, words: &str) { self.y += self.ui.d.paragraph(words, SMALL, 17.0, self.left, self.y, self.wide, self.ui.dim()) + 8.0; }
+    pub(super) fn head(&mut self, words: &str) { self.ui.d.text(words, BODY_BOLD, rect(self.left, self.y, self.wide, 24.0), self.ui.text()); self.y += 26.0; }
+    pub(super) fn note(&mut self, words: &str) { self.y += self.ui.d.paragraph(words, SMALL, 17.0, self.left, self.y, self.wide, self.ui.dim()) + 8.0; }
 
     /// A line that can be pressed; gives its area.
     fn row(&mut self, words: &str, high: f32, action: Action) -> Rect {
@@ -26,7 +26,7 @@ impl Page<'_, '_> {
     }
     /// One of several: the chosen one has a tick.
     fn choice(&mut self, words: &str, chosen: bool, action: Action) { let area = self.row(words, 38.0, action); if chosen { self.ui.d.icon("check16", (area.right() - 8.0, area.center().1), 16.0, self.ui.accent()); } }
-    fn switch(&mut self, words: &str, on: bool, action: Action) {
+    pub(super) fn switch(&mut self, words: &str, on: bool, action: Action) {
         let area = self.row(words, 42.0, action);
         let place = rect(area.right() - 38.0, area.center().1 - 10.0, 38.0, 20.0);
         self.ui.d.fill(place, 10.0, if on { self.ui.accent() } else { self.ui.text().fade(0.25) });

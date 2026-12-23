@@ -8,7 +8,7 @@ use windows::Media::Playback::*;
 use windows::Storage::StorageFile;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_Downloads, FOLDERID_Music, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-use windows::core::{HSTRING, Result};
+use windows::core::{GUID, HSTRING, Result};
 
 pub struct FileSound(MediaPlayer);
 
@@ -49,13 +49,15 @@ impl FileSound {
 impl Drop for FileSound { fn drop(&mut self) { let _ = self.0.Close(); } }
 
 /// The folders where Spotify looks for files too: "Music" and "Downloads".
-pub fn folders() -> Vec<PathBuf> {
-    [FOLDERID_Music, FOLDERID_Downloads].iter().filter_map(|id| unsafe {
+pub fn folders() -> Vec<PathBuf> { [FOLDERID_Music, FOLDERID_Downloads].iter().filter_map(known).collect() }
+/// A folder of this user, wherever Windows has it.
+pub fn known(id: &GUID) -> Option<PathBuf> {
+    unsafe {
         let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let text = path.to_string().ok();
         CoTaskMemFree(Some(path.0 as _));
         text.map(PathBuf::from)
-    }).collect()
+    }
 }
 
 pub fn is_song(path: &Path) -> bool { path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp3", "m4a", "mp4", "aac", "flac", "wav", "ogg", "opus", "wma"].contains(&e.to_lowercase().as_str())) }

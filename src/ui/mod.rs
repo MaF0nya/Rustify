@@ -2,6 +2,7 @@
 pub mod cinema;
 pub mod cut;
 pub mod front;
+mod install;
 pub mod pages;
 pub mod player;
 pub mod playlist;
@@ -117,7 +118,7 @@ pub fn page_area(state: &State) -> Rect { let c = columns(state); rect(8.0, TOP,
 pub fn draw(state: &State, d: &Draw, theme: &Theme) -> Drawn {
     let ui = Ui::new(state, d, theme);
     if state.strip { strip::draw(&ui); return ui.drawn(); }
-    if state.cinema { cinema::draw(&ui); } else { window(&ui); }
+    if let Some(plan) = &state.install { install::draw(&ui, plan); } else if state.cinema { cinema::draw(&ui); } else { window(&ui); }
     top_bar::draw(&ui);
     ui.drawn()
 }
@@ -169,7 +170,7 @@ pub fn heard(state: &State, d: &Draw, theme: &Theme) { if let Some(cutter) = &st
 /// In the large view: what is above the name, the name, what is below it, the lyrics, and nothing else.
 pub fn panes(state: &State) -> [Rect; 7] {
     let (w, h) = (state.width, state.height);
-    if state.strip { let none = rect(0.0, 0.0, 0.0, 0.0); return [none, none, rect(0.0, 0.0, w, h), none, none, none, none]; }
+    if state.strip || state.install.is_some() { let none = rect(0.0, 0.0, 0.0, 0.0); return [none, none, rect(0.0, 0.0, w, h), none, none, none, none]; }
     if state.cinema {
         let title = cinema::title(state);
         let left = if w < 1100.0 { w } else { w * 0.45 };

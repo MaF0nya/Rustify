@@ -26,6 +26,8 @@ pub enum Event {
     Saved(String, Reply<bool>), Devices(Reply<Vec<Device>>), SignedIn(Reply<()>), Started(Reply<()>),
     /// Files were dropped into the window while this list was open; a picture was chosen for a cover.
     Taken(crate::own::Taken, Option<String>), Cover(String, Option<(String, Vec<u8>)>), // for which file; its address in the net, if it has one
+    /// A folder was chosen for this field of the installation; it has ended.
+    Picked(crate::model::Field, PathBuf), Installed(Result<(), String>),
     /// A list was changed on Spotify's side.
     Changed(String, Reply<()>, Change),
     /// What was done to the songs of a playlist here is done there too: its new snapshot.

@@ -98,7 +98,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 usual()
             }
             WM_GETMINMAXINFO => {
-                if let Some((scale, mini, strip)) = with(|app| (app.scale(), app.state.mini, app.state.strip)) { (*(b.0 as *mut MINMAXINFO)).ptMinTrackSize = if strip { POINT { x: 100, y: 40 } } else { POINT { x: (if mini { 340.0 } else { 800.0 } * scale) as i32, y: (440.0 * scale) as i32 } }; }
+                if let Some((scale, mini, strip)) = with(|app| (app.scale(), app.state.mini, app.state.strip)).filter(|_| with(|app| app.state.install.is_none()) == Some(true)) { (*(b.0 as *mut MINMAXINFO)).ptMinTrackSize = if strip { POINT { x: 100, y: 40 } } else { POINT { x: (if mini { 340.0 } else { 800.0 } * scale) as i32, y: (440.0 * scale) as i32 } }; }
                 DONE
             }
             WM_MOVING => { with(|app| if app.state.strip { let place = &mut *(b.0 as *mut RECT); *place = window::snap(*place, window::screen_of(window, true), 24); }); LRESULT(1) }
@@ -195,6 +195,27 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
 
 fn main() { if let Err(error) = run() { fall::fell(&format!("{error:?}")); std::process::exit(1); } }
 
+/// The file that was given away was opened: its window asks where to put the program.
+fn install() -> Result<()> {
+    unsafe {
+        let name = HSTRING::from(setup::window_name());
+        if let Ok(first) = FindWindowW(&name, None) { let _ = SetForegroundWindow(first); return Ok(()); }
+        let _ = SetCurrentProcessExplicitAppUserModelID(&name);
+        let grown = |n: i32| n * GetDpiForSystem() as i32 / 96;
+        let place = window::clamp_place(RECT { left: 100_000, top: 0, right: 100_000 + grown(720), bottom: grown(600) }, &window::screens());
+        let window = window::create(place, Some(procedure), &name)?;
+        SetWindowLongPtrW(window, GWL_STYLE, GetWindowLongPtrW(window, GWL_STYLE) & !((WS_MAXIMIZEBOX | WS_THICKFRAME).0 as isize));
+        let folder = std::env::temp_dir().join("rustify-setup"); // nothing is written there
+        let settings = store::Settings { english: words::english(), ..Default::default() };
+        let app = App::new(window, folder.clone(), settings, store::Store { folder }, Some(setup::plan()))?;
+        APP.with(|slot| *slot.borrow_mut() = Some(app));
+        with(|app| { app.place()?; app.layers.trim(); Ok::<_, windows::core::Error>(()) }).unwrap()?;
+        SetTimer(Some(window), app::SKY, sky_layer::RENEW, None);
+        let _ = ShowWindow(window, SW_SHOW);
+        turn()
+    }
+}
+
 fn run() -> Result<()> {
     let has = |name: &str| std::env::args().any(|a| a == name);
     unsafe {
@@ -202,7 +223,7 @@ fn run() -> Result<()> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         words::choose(words::of_windows());
         // the file that was given away: it puts itself on this computer and starts from there
-        let Some(folder) = setup::home() else { setup::install(); return Ok(()) };
+        let Some(folder) = setup::home() else { return install() };
         words::choose(store::Store { folder: folder.join("data") }.settings().english);
         for (word, work) in [("--look", update::look as fn(&std::path::Path)), ("--replace", update::replace), ("--uninstall", setup::remove), ("--fell", fall::tell)] { if has(word) { work(&folder); return Ok(()); } }
         let store = store::Store { folder: folder.join("data") };
@@ -233,6 +254,13 @@ fn run() -> Result<()> {
         let _ = ShowWindow(window, if !live || has("--quiet") { SW_SHOWNOACTIVATE } else if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         #[cfg(feature = "demo")]
         if has("--fall") { panic!("a trial") } else if has("--fault") { std::ptr::null_mut::<u8>().write_volatile(1) } // to see the window of `fall`
+        turn()
+    }
+}
+
+/// Everything that comes to the window, until it is closed.
+fn turn() -> Result<()> {
+    unsafe {
         let mut message = MSG::default();
         loop {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {

@@ -1,4 +1,6 @@
 //! How the program puts itself on a computer and takes itself away again. The one file that is given away is the program itself.
+use crate::model::{Field, Input, Install, State};
+use crate::store::{Settings, Store};
 use crate::system::{self, name};
 use crate::update::MINE;
 use std::collections::{HashMap, HashSet};
@@ -9,7 +11,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
-use windows::Win32::UI::Shell::{IShellLinkW, PropertiesSystem::IPropertyStore, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, IShellLinkW, PropertiesSystem::IPropertyStore, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -32,23 +34,79 @@ fn entry() -> String { format!("Software\\Microsoft\\Windows\\CurrentVersion\\Un
 
 fn say(words: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT { unsafe { MessageBoxW(None, &HSTRING::from(words), &HSTRING::from(name()), style | MB_SETFOREGROUND) } }
 
-/// The first start of the file that was given away.
-pub fn install() {
-    let home = target();
+/// The folder of an installed copy, as Windows knows it.
+fn found() -> Option<PathBuf> { system::noted(&entry(), "InstallLocation").map(PathBuf::from).filter(|p| p.join("Rustify.exe").is_file() && !own(p)) }
+/// The window of the installation has a name of its own, so that nobody takes it for the client.
+pub fn window_name() -> String { format!("{} Setup", name()) }
+fn cache_name() -> String { format!("{} cache", name()) }
+
+/// What the window of the installation begins with.
+pub fn plan() -> State {
+    let mut state = State { install: Some(Install { found: found().map(|p| p.display().to_string()), desktop: true, ..Default::default() }), ..Default::default() };
+    state.inputs.insert(Field::Place, Input::with(&target().to_string_lossy()));
+    state
+}
+
+/// The program and the songs always get a folder of their own in the chosen one: the uninstaller takes all of it away.
+pub fn inside(chosen: &Path, field: Field) -> PathBuf {
+    let own = if field == Field::Cache { cache_name() } else { name() };
+    if chosen.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&own)) { chosen.into() } else { chosen.join(own) }
+}
+
+fn typed(words: &str, field: Field) -> std::result::Result<PathBuf, String> {
+    let words = words.trim().trim_matches('"').replace('/', "\\");
+    let path = Path::new(&words);
+    // `%` would mean something else to the command that takes the folder away
+    let plain = path.is_absolute() && !words.contains('%') && path.components().all(|c| !matches!(c, std::path::Component::ParentDir));
+    if plain { Ok(inside(path, field)) } else { Err(tr!("Такой папки быть не может, нажми «Обзор»", "This can't be a folder, press Browse").into()) }
+}
+
+/// A folder that is empty and can be written to. It is made if it is not there.
+fn make(folder: &Path) -> std::result::Result<(), String> {
+    if std::fs::read_dir(folder).is_ok_and(|mut f| f.next().is_some()) { return Err(trf!("В папке {} уже есть файлы, выбери другую", "There are already files in {}, choose another folder", folder.display())); }
+    let trial = folder.join("trial");
+    let good = std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&trial, "")).and_then(|_| std::fs::remove_file(&trial));
+    good.map_err(|_| trf!("В папку {} нельзя записать, выбери другую", "Can't write to {}, choose another folder", folder.display()))
+}
+
+/// Puts the program where the user wants it, or a newer one in the place of an older, and starts it.
+pub fn install(plan: &Install, place: &str, cache: &str) -> std::result::Result<(), String> {
+    let old = plan.found.as_ref().map(PathBuf::from);
+    let home = match &old { Some(home) => home.clone(), None => typed(place, Field::Place)? };
+    let cache = if old.is_some() || cache.trim().is_empty() { None } else { Some(typed(cache, Field::Cache)?) };
+    if old.is_none() {
+        if cache.as_ref().is_some_and(|c| home.starts_with(c) || c.starts_with(&home)) { return Err(tr!("Программа и кэш должны лежать в разных папках", "The program and the cache need different folders").into()); }
+        make(&home)?;
+        if let Some(cache) = &cache { make(cache)?; }
+    }
+    close_client();
+    if !system::alone(75) { return Err(tr!("Закрой Rustify и попробуй ещё раз", "Close Rustify and try again").into()); }
     let program = home.join("Rustify.exe");
     let put = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&home)?;
-        // a running program cannot be written over, but it can be moved aside
-        let old = home.join("Rustify.old.exe");
-        let _ = std::fs::remove_file(&old);
-        let _ = std::fs::rename(&program, &old);
+        let aside = home.join("Rustify.old.exe");
+        let _ = std::fs::remove_file(&aside);
+        let _ = std::fs::rename(&program, &aside);
         std::fs::copy(std::env::current_exe()?, &program)?;
+        if old.is_none() {
+            let store = Store { folder: home.join("data") };
+            store.keep_settings(&Settings { english: crate::words::english(), ..Default::default() });
+            if let Some(cache) = &cache { std::fs::create_dir_all(home.join("soloist"))?; std::fs::write(home.join("soloist").join(crate::soloist::CACHE), cache.display().to_string())?; }
+        }
         refresh(&home)?;
-        link(&program, &home).map_err(std::io::Error::other)?;
+        link(&program, &home, &shortcut()).map_err(std::io::Error::other)?;
+        if old.is_none() {
+            if plan.desktop && let Some(desktop) = on_desktop() { let _ = link(&program, &home, &desktop); }
+            if plan.autostart { system::autostart_of(&program); }
+        }
         Command::new(&program).current_dir(&home).spawn().map(|_| ())
     };
-    if let Err(e) = put() { say(&trf!("Rustify не установился: {e}", "Rustify was not installed: {e}"), MB_ICONERROR); }
+    put().map_err(|e| trf!("Rustify не установился: {e}", "Rustify was not installed: {e}"))
 }
+
+fn close_client() { unsafe { if let Ok(window) = FindWindowW(&HSTRING::from(name()), None) { let _ = PostMessageW(Some(window), WM_CLOSE, Default::default(), Default::default()); } } }
+
+/// The shortcut on the desktop, which may lie in OneDrive.
+fn on_desktop() -> Option<PathBuf> { Some(crate::disk::known(&FOLDERID_Desktop)?.join(name()).with_extension("lnk")) }
 
 /// After the installation and after every change of the version: the themes and the line in the list of programs.
 pub fn refresh(home: &Path) -> std::io::Result<()> {
@@ -62,7 +120,7 @@ pub fn refresh(home: &Path) -> std::io::Result<()> {
         system::note(&entry(), key, &value);
     }
     // Windows remembers the icon of the shortcut, also for the taskbar, until it is told to look again
-    if shortcut().exists() { let _ = link(&home.join("Rustify.exe"), home); }
+    for old in [Some(shortcut()), on_desktop()].into_iter().flatten().filter(|l| l.exists()) { let _ = link(&home.join("Rustify.exe"), home, &old); }
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
     std::fs::write(mark, MINE)
 }
@@ -73,8 +131,8 @@ fn write_themes(home: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The shortcut in the Start menu. It carries the name by which Windows knows the media card and the button in the taskbar.
-fn link(program: &Path, home: &Path) -> Result<()> {
+/// A shortcut, in the Start menu or on the desktop. It carries the name by which Windows knows the media card and the button in the taskbar.
+fn link(program: &Path, home: &Path, place: &Path) -> Result<()> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(program))?;
@@ -83,20 +141,26 @@ fn link(program: &Path, home: &Path) -> Result<()> {
         let store: IPropertyStore = link.cast()?;
         store.SetValue(&PKEY_AppUserModel_ID, &name().as_str().into())?;
         store.Commit()?;
-        link.cast::<IPersistFile>()?.Save(&HSTRING::from(shortcut().as_path()), true)
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(place), true)
     }
 }
 
 /// `--uninstall`: everything goes, with the songs in the cache and the sign-in.
 pub fn remove(home: &Path) {
-    if own(home) || home != target() { return; }
+    // only a folder that was made for the program is taken away
+    let same = |a: &Path, b: &str| a.to_string_lossy().eq_ignore_ascii_case(b);
+    if own(home) || !found().is_some_and(|f| same(&f, &home.to_string_lossy())) || !home.file_name().is_some_and(|n| same(Path::new(n), &name())) { return; }
     if say(tr!("Удалить Rustify вместе с входом и музыкой в кэше?", "Remove Rustify together with your login and the cached music?"), MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
-    unsafe { if let Ok(window) = FindWindowW(&HSTRING::from(name()), None) { let _ = PostMessageW(Some(window), WM_CLOSE, Default::default(), Default::default()); } }
+    let cache = crate::soloist::cache(&home.join("soloist"));
+    close_client();
     let _ = system::alone(300);
+    if cache.file_name().is_some_and(|n| same(Path::new(n), &cache_name())) {
+        for _ in 0..20 { if std::fs::remove_dir_all(&cache).is_ok() || !cache.exists() { break; } std::thread::sleep(std::time::Duration::from_millis(200)); }
+    }
     system::autostart(Some(false));
     system::keep_secret(&name(), "");
     system::forget(&entry());
-    let _ = std::fs::remove_file(shortcut());
+    for link in [Some(shortcut()), on_desktop()].into_iter().flatten() { let _ = std::fs::remove_file(link); }
     // the program itself can only be deleted when it has ended
     let command = format!("/d /q /c \"for /l %i in (1,1,20) do (if exist \"{0}\" (ping -n 2 127.0.0.1 >nul & rmdir /s /q \"{0}\"))\"", home.display());
     let _ = Command::new("cmd.exe").raw_arg(command).current_dir(std::env::temp_dir()).creation_flags(NO_WINDOW).spawn();
@@ -248,6 +312,24 @@ mod tests {
 
     #[test]
     fn a_program_that_is_not_there_has_no_folder() { assert_eq!(package(w!("Nobody.Nothing_0000000000000")), None); }
+
+    #[test]
+    fn the_program_gets_a_folder_of_its_own() {
+        let at = |words: &str, field| typed(words, field).map(|p| p.display().to_string());
+        assert_eq!(at("D:\\Games", Field::Place), Ok("D:\\Games\\Rustify".into()));
+        assert_eq!(at(" \"D:\\Games\\rustify\" ", Field::Place), Ok("D:\\Games\\rustify".into()));
+        assert_eq!(at("D:\\", Field::Cache), Ok("D:\\Rustify cache".into()));
+        for wrong in ["", "Games", "\\Games", "D:Games", "D:\\a\\..\\b", "D:\\%TEMP%"] { assert!(at(wrong, Field::Place).is_err(), "{wrong}"); }
+    }
+
+    #[test]
+    fn a_folder_with_files_is_left_alone() {
+        let folder = std::env::temp_dir().join(format!("rustify-make-{}", std::process::id()));
+        assert_eq!(make(&folder.join("new")), Ok(()));
+        assert!(folder.join("new").is_dir() && make(&folder.join("new")).is_ok());
+        assert!(make(&folder).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn every_theme_is_given_away() {

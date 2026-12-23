@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use windows::Storage::FileProperties::{ThumbnailMode, ThumbnailOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::DataReader;
-use windows::core::{HSTRING, Result};
+use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 pub const OWN: &str = "rustify:local"; // the list with all of them
 const MARK: &str = "rustify:local:"; // how the address of one begins
@@ -156,19 +157,27 @@ pub fn take(folder: &Path, paths: &[PathBuf], now: u64, keep: impl Fn(&str, &[u8
     taken
 }
 
-/// Lets the user choose a picture; `done` gets it. The window of Windows needs a thread of its own.
+/// Lets the user choose a picture or a folder; `done` gets it.
 pub fn choose_picture(owner: isize, done: impl FnOnce(PathBuf) + Send + 'static) {
+    choose(owner, |dialog| unsafe {
+        let pictures = HSTRING::from(tr!("Картинки", "Pictures"));
+        dialog.SetTitle(&HSTRING::from(tr!("Обложка трека", "Track cover")))?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(pictures.as_ptr()), pszSpec: w!("*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif") }])
+    }, done);
+}
+pub fn choose_folder(owner: isize, done: impl FnOnce(PathBuf) + Send + 'static) {
+    choose(owner, |dialog| unsafe { dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM) }, done);
+}
+
+/// The window of Windows needs a thread of its own.
+fn choose(owner: isize, set: impl FnOnce(&IFileOpenDialog) -> Result<()> + Send + 'static, done: impl FnOnce(PathBuf) + Send + 'static) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-    use windows::core::{HSTRING, PCWSTR, w};
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let chosen = (|| -> Result<PathBuf> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            let pictures = HSTRING::from(tr!("Картинки", "Pictures"));
-            dialog.SetTitle(&HSTRING::from(tr!("Обложка трека", "Track cover")))?;
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(pictures.as_ptr()), pszSpec: w!("*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif") }])?;
+            set(&dialog)?;
             dialog.Show(Some(HWND(owner as _)))?;
             let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
             let path = PathBuf::from(name.to_string()?);

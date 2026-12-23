@@ -129,7 +129,7 @@ pub fn finder(ui: &Ui, finder: &Finder) {
     }
 }
 
-fn field(ui: &Ui, field: Field, area: Rect, hint: &str) {
+pub(super) fn field(ui: &Ui, field: Field, area: Rect, hint: &str) {
     ui.d.fill(area, 4.0, ui.text().fade(0.1));
     if ui.s.focus == Some(field) { ui.d.border(area, 4.0, 1.0, ui.dim()); }
     ui.field(field, rect(area.x + 12.0, area.y, area.w - 24.0, area.h), BODY, hint);

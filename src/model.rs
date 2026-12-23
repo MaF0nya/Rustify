@@ -267,7 +267,7 @@ pub enum Bar { Progress, Volume, Side, Fade }
 pub enum Side { #[default] Lyrics, Queue, Devices }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Field { Search, Find, Quick, Client, Key, Name, About, Song, Singer }
+pub enum Field { Search, Find, Quick, Client, Key, Name, About, Song, Singer, Place, Cache }
 
 /// A line of text that is being typed. `caret` counts letters; what lies between it and `anchor` is selected.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -332,7 +332,7 @@ pub enum Action {
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
     RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
-    SaveKey, ForgetKey, OpenSpotify, CopyRedirect, Update, InstallUpdate,
+    SaveKey, ForgetKey, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
@@ -351,6 +351,10 @@ pub enum Spot { Row(usize), Queue(usize), List(String), Line }
 /// Songs that the mouse carries: `rows` are their numbers in the open list, `from` is the row of the queue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry { pub words: String, pub rows: Vec<usize>, pub tracks: Vec<Track>, pub from: Option<usize>, pub over: Option<Spot> }
+
+/// The installation: where an older one lies, what is wanted, whether it is at work, and what went wrong.
+#[derive(Clone, Debug, Default)]
+pub struct Install { pub found: Option<String>, pub desktop: bool, pub autostart: bool, pub busy: bool, pub wrong: String }
 
 #[derive(Default)]
 pub struct State {
@@ -372,6 +376,7 @@ pub struct State {
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
     pub first: bool, pub no_key: bool, pub unpaired: bool, // the first start: what Soloist still needs
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
+    pub install: Option<Install>, // the window is the one of the installation
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
     pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, // of the song that plays
     pub editing: Option<(String, String)>, // the file whose name and cover are being changed: its address and the cover

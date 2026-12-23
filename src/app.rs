@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
 mod edit;
+mod install;
 mod line;
 mod soft;
 
@@ -739,6 +740,8 @@ impl App {
                     self.find_next();
                 }
                 Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.wait_for_spotify(); self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
+                Event::Picked(field, path) => self.picked(field, path),
+                Event::Installed(result) => self.installed(result),
                 Event::Taken(taken, list) => self.taken(taken, list),
                 Event::Cover(uri, picture) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(picture); },
                 Event::Themes => { self.read_theme(); if self.state.page == Page::Setup { self.fill_setup(); } }
@@ -779,6 +782,7 @@ impl App {
 
     /// Files were dropped into the window: songs go to the folder of Rustify and into the playlist that is open, a picture becomes a cover.
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
+        if self.state.install.is_some() { return; }
         if self.state.editing.is_some() && let [path] = &paths[..] && !crate::disk::is_song(path) && path.is_file() { return self.cover_from(std::fs::read(path).ok().map(|b| (String::new(), b))); }
         if !paths.iter().any(|p| p.is_dir() || crate::disk::is_song(p)) { return self.say(tr!("Сюда можно перетащить музыку: mp3, m4a, flac, wav, ogg и другие", "You can drop music here: mp3, m4a, flac, wav, ogg and more")); }
         let Some(folder) = own::folder() else { return self.say(tr!("Не нашлась папка «Музыка»", "Couldn't find your Music folder")) };
@@ -1601,6 +1605,7 @@ impl App {
 
     pub fn act(&mut self, action: Action) {
         self.dirty = true;
+        if self.install(&action) { return; }
         let menu = self.state.menu.take();
         if menu.is_some() && action == Action::CloseMenu { return; }
         match action {
@@ -1795,7 +1800,7 @@ impl App {
             },
             Action::DiscordAll(all) => { (self.settings.discord_all, self.state.setup.discord_all) = (all, all); self.keep_settings(); }
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
-            Action::CacheFolder => system::open(&self.folder.join("soloist/cache").to_string_lossy()),
+            Action::CacheFolder => system::open(&crate::soloist::cache(&self.folder.join("soloist")).to_string_lossy()),
             Action::Account => { let name = if self.state.me.name.is_empty() { tr!("Аккаунт", "Account") } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), (tr!("Выйти из аккаунта", "Log out"), "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
             Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; }
             Action::SignIn => {
@@ -1823,6 +1828,7 @@ impl App {
             Action::FullScreen => self.full_screen(),
             Action::Mini => { let on = !self.state.mini; self.shape(on, on) }
             Action::Large => self.shape(true, false),
+            Action::Browse(_) | Action::WantDesktop | Action::WantAutostart | Action::PutHere => {} // see `install`
             Action::Words | Action::Wave | Action::Look | Action::Row(_) | Action::Slide(_) | Action::CloseMenu | Action::Nothing | Action::Open(_) => {}
         }
     }
@@ -1914,13 +1920,15 @@ impl App {
                 (UP | DOWN, ..) if field == Field::Quick => self.quick_step(key == DOWN),
                 (TAB, ..) if self.state.editing.is_some() => self.state.focus = Some(if field == Field::Song { Field::Singer } else { Field::Song }),
                 (TAB, ..) if self.state.dialog => self.state.focus = Some(if field == Field::Name { Field::About } else { Field::Name }),
-                (ENTER, ..) => match field { Field::Quick => { let n = self.state.finder.as_ref().map_or(0, |f| f.at); self.quick_take(n) } Field::Search => self.search(), Field::Client => self.act(Action::SignIn), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Song | Field::Singer => self.act(Action::SaveSong), Field::Find => self.state.focus = None },
+                (TAB, ..) if self.state.install.is_some() => self.state.focus = Some(if field == Field::Place { Field::Cache } else { Field::Place }),
+                (ENTER, ..) => match field { Field::Place | Field::Cache => self.act(Action::PutHere), Field::Quick => { let n = self.state.finder.as_ref().map_or(0, |f| f.at); self.quick_take(n) } Field::Search => self.search(), Field::Client => self.act(Action::SignIn), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Song | Field::Singer => self.act(Action::SaveSong), Field::Find => self.state.focus = None },
                 (ESCAPE, ..) => { if field == Field::Find { self.state.inputs.remove(&field); self.order_rows(); } self.state.focus = None; self.state.dialog = false; (self.state.editing, self.state.finder) = (None, None); return true; }
                 _ => return false,
             }
             if self.state.typed(field) != before { self.typed(field); }
             return true;
         }
+        if self.state.install.is_some() { if key == ENTER { self.act(Action::PutHere); } return false; }
         let length = self.state.length();
         if let Some(cutter) = self.state.cutter.as_mut().filter(|c| c.open) {
             match key {
@@ -1987,7 +1995,7 @@ impl App {
 
     // ---------- the end ----------
 
-    fn keep_settings(&mut self) { self.state.people = self.settings.people.clone(); self.store.keep_settings(&self.settings); }
+    fn keep_settings(&mut self) { if self.state.install.is_some() { return; } self.state.people = self.settings.people.clone(); self.store.keep_settings(&self.settings); }
 
     /// Remembers everything and gives the sound back, to be ended outside of the window's work.
     pub fn end(&mut self) -> Option<Sound> {
