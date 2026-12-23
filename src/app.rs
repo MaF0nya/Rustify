@@ -1,5 +1,5 @@
 //! What the client does: presses, keys, and what Spotify and the sound answer.
-use crate::assets::{Assets, Picture};
+use crate::assets::{Assets, Picture, PictureKey};
 use crate::backdrop;
 use crate::cuts::{self, Cut, Cutter};
 use crate::disk::FileSound;
@@ -22,6 +22,7 @@ use crate::web_api::{ApiError, WebApi};
 use crate::window::{self, Layers, Needle};
 use crate::course::Course;
 use crate::work::{Event, Pool, Post};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc::Receiver};
@@ -481,22 +482,9 @@ impl App {
         let mut faces = [beside(&self.state.prev), now.clone(), beside(&self.state.next)];
         // covers that were asked for while the user hurried through the songs, and are not needed any more
         self.assets.pictures.borrow_mut().retain(|key, entry| entry.1 < u64::MAX / 2 || faces.iter().flatten().any(|f| f.picture == key.0) && [size, backdrop::SIDE].contains(&key.1));
-        let mut found = vec![];
-        for n in 0..3 {
-            let Some(face) = &faces[n] else { continue };
-            if face.picture.is_empty() || self.layers.wheel.has(face, seat.side) || found.iter().any(|f: &(Face, _)| f.0 == *face) { continue; }
-            let key = (face.picture.clone(), size, size);
-            let mut pictures = self.assets.pictures.borrow_mut();
-            match pictures.remove(&key).map(|p| p.0) { // its pixels are on the disc soon
-                Some(Picture::Pixels(pixels)) => { found.push((face.clone(), pixels)); continue; }
-                Some(Picture::Missing) => { found.push((face.clone(), vec![])); continue; }
-                Some(_) => { pictures.insert(key, (Picture::Asked, u64::MAX / 2)); }
-                None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); self.assets.wanted.borrow_mut().push(key); drop(pictures); self.fetch(); }
-            }
-            // the others come when their picture is there; without the middle one nothing changes yet
-            if n == 1 { for (face, pixels) in found { self.assets.pictures.borrow_mut().insert((face.picture, size, size), (Picture::Pixels(pixels), u64::MAX / 2)); } return Ok(()); }
-            faces[n] = None;
-        }
+        let found = covers(&self.assets.pictures, &self.assets.wanted, &mut faces, size, |face| self.layers.wheel.has(face, seat.side));
+        self.fetch();
+        let Some(found) = found else { return Ok(()) };
         let new = Disc { faces, side: seat.side, view: (cinema, self.state.mini), around: self.state.around };
         let Layers { composition, wheel, .. } = &mut self.layers;
         if self.disc == new {
@@ -2006,6 +1994,27 @@ impl App {
     }
 }
 
+/// The pixels of the covers that are not on a disc yet (`has`). Those that are not there are asked for and leave their place in `faces`;
+/// without the middle one nothing changes yet: None.
+fn covers(pictures: &RefCell<HashMap<PictureKey, (Picture, u64)>>, wanted: &RefCell<Vec<PictureKey>>, faces: &mut [Option<Face>; 3], size: u32, has: impl Fn(&Face) -> bool) -> Option<Vec<(Face, Vec<u8>)>> {
+    let mut pictures = pictures.borrow_mut();
+    let mut found: Vec<(Face, Vec<u8>)> = vec![];
+    for n in 0..3 {
+        let Some(face) = &faces[n] else { continue };
+        if face.picture.is_empty() || has(face) || found.iter().any(|f| f.0 == *face) { continue; }
+        let key = (face.picture.clone(), size, size);
+        match pictures.remove(&key).map(|p| p.0) { // its pixels are on the disc soon
+            Some(Picture::Pixels(pixels)) => { found.push((face.clone(), pixels)); continue; }
+            Some(Picture::Missing) => { found.push((face.clone(), vec![])); continue; }
+            Some(_) => { pictures.insert(key, (Picture::Asked, u64::MAX / 2)); }
+            None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); wanted.borrow_mut().push(key); }
+        }
+        if n == 1 { for (face, pixels) in found { pictures.insert((face.picture, size, size), (Picture::Pixels(pixels), u64::MAX / 2)); } return None; }
+        faces[n] = None;
+    }
+    Some(found)
+}
+
 /// The pixels that a part of the window covers.
 fn pixels(part: Rect, scale: f32) -> RECT { RECT { left: (part.x * scale).round() as i32, top: (part.y * scale).round() as i32, right: (part.right() * scale).round() as i32, bottom: (part.bottom() * scale).round() as i32 } }
 
@@ -2017,4 +2026,24 @@ fn picture(agent: &ureq::Agent, store: &Store, address: &str) -> Option<Vec<u8>>
     let bytes = answer.body_mut().with_config().limit(10 << 20).read_to_vec().ok()?;
     store.keep_bytes("pictures", address, &bytes);
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_that_is_still_on_its_way_does_not_stop_the_others() {
+        let face = |name: &str| Some(Face { song: name.into(), picture: name.into() });
+        let key = |name: &str| (name.to_string(), 9, 9);
+        let (pictures, wanted) = (RefCell::new(HashMap::from([(key("a"), (Picture::Pixels(vec![1]), 0)), (key("b"), (Picture::Asked, 0))])), RefCell::default());
+        let mut faces = [face("a"), face("b"), face("c")];
+        // the middle one is not there: nothing changes, and the one before is kept
+        assert!(covers(&pictures, &wanted, &mut faces, 9, |_| false).is_none());
+        assert!(matches!(pictures.borrow()[&key("a")].0, Picture::Pixels(_)) && wanted.borrow().is_empty());
+        pictures.borrow_mut().insert(key("b"), (Picture::Pixels(vec![2]), 0));
+        let found = covers(&pictures, &wanted, &mut faces, 9, |_| false).unwrap();
+        assert_eq!(found.into_iter().map(|f| (f.0.song, f.1)).collect::<Vec<_>>(), [("a".to_string(), vec![1]), ("b".to_string(), vec![2])]);
+        assert_eq!((&faces[2], wanted.take()), (&None, vec![key("c")]));
+    }
 }

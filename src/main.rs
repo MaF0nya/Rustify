@@ -6,6 +6,7 @@ mod course;
 mod cuts;
 mod disk;
 mod draw;
+mod fall;
 mod listen;
 mod lyrics;
 mod model;
@@ -188,14 +189,16 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
     }
 }
 
-fn main() -> Result<()> {
+fn main() { if let Err(error) = run() { fall::fell(&format!("{error:?}")); std::process::exit(1); } }
+
+fn run() -> Result<()> {
     let has = |name: &str| std::env::args().any(|a| a == name);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         // the file that was given away: it puts itself on this computer and starts from there
         let Some(folder) = setup::home() else { setup::install(); return Ok(()) };
-        for (word, work) in [("--look", update::look as fn(&std::path::Path)), ("--replace", update::replace), ("--uninstall", setup::remove)] { if has(word) { work(&folder); return Ok(()); } }
+        for (word, work) in [("--look", update::look as fn(&std::path::Path)), ("--replace", update::replace), ("--uninstall", setup::remove), ("--fell", fall::tell)] { if has(word) { work(&folder); return Ok(()); } }
         let store = store::Store { folder: folder.join("data") };
         #[cfg(not(feature = "demo"))]
         let demo = None;
@@ -205,7 +208,7 @@ fn main() -> Result<()> {
         let store = if live { store } else { store::Store { folder: std::env::temp_dir().join("rustify-demo") } }; // the demonstration never touches the data of the user
         if live && !only_one() { return Ok(()); }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(system::name()));
-        if live { system::open_log(&folder.join("data/rustify.log")); }
+        if live { system::open_log(&folder.join("data/rustify.log")); fall::watch(&folder); }
         if !setup::own(&folder) { let _ = setup::refresh(&folder); setup::looks(&folder); }
         let settings = if live { store.settings() } else { Default::default() };
         // the first time the window stands in the middle of the main screen: a place on no screen is moved there
@@ -221,6 +224,8 @@ fn main() -> Result<()> {
         DragAcceptFiles(window, true);
         SetTimer(Some(window), app::SKY, sky_layer::RENEW, None);
         let _ = ShowWindow(window, if !live || has("--quiet") { SW_SHOWNOACTIVATE } else if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        #[cfg(feature = "demo")]
+        if has("--fall") { panic!("a trial") } else if has("--fault") { std::ptr::null_mut::<u8>().write_volatile(1) } // to see the window of `fall`
         let mut message = MSG::default();
         loop {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
