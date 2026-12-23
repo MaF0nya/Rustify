@@ -100,7 +100,27 @@ pub enum Repeat { #[default] Off, Context, Track }
 pub struct Now { pub track: Option<Track>, pub playing: bool, pub position: Position, pub shuffle: bool, pub repeat: Repeat, pub volume: u8, pub context: String, pub saved: bool }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum Lyrics { #[default] None, Loading, Missing, Lines(Vec<(u32, String)>), Plain(Vec<String>) }
+pub enum Lyrics { #[default] None, Loading, Missing, Timed(Vec<Line>), Plain(Vec<String>) }
+
+/// The parts of a song: where a new one begins (milliseconds), and how loud every second is (0: not heard yet).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Parts { pub marks: Vec<u32>, pub loud: Vec<u8> }
+
+/// A line that is sung from `from` to `to`. Its words with their times, or all of it as one when only the line has a time; no words: a pause.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Line { pub from: u32, pub to: u32, pub words: Vec<(u32, String)> }
+
+impl Line {
+    pub fn text(&self) -> String { self.words.iter().map(|w| w.1.as_str()).collect() }
+    /// The word that is sung, and how much of it is over (0 to 1).
+    pub fn word_at(&self, ms: u32) -> Option<(usize, f32)> {
+        let n = self.words.iter().rposition(|w| w.0 <= ms)?;
+        let (from, to) = (self.words[n].0, self.words.get(n + 1).map_or(self.to, |w| w.0));
+        Some((n, ((ms - from) as f32 / to.saturating_sub(from).max(1) as f32).min(1.0)))
+    }
+    /// Whether its picture changes while it is sung.
+    pub fn moves(&self) -> bool { self.words.len() != 1 }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Page { #[default] Home, Search, List(String), Artist(String) }
@@ -115,28 +135,53 @@ pub enum Side { #[default] Lyrics, Queue, Devices }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field { Search, Find, Client, Key, Name, About }
 
-/// A line of text that is being typed. `caret` counts letters; `all`: everything is selected.
+/// A line of text that is being typed. `caret` counts letters; what lies between it and `anchor` is selected.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Input { pub text: String, pub caret: usize, pub all: bool }
+pub struct Input { pub text: String, pub caret: usize, pub anchor: usize }
 
 impl Input {
-    pub fn with(text: &str) -> Input { Input { text: text.into(), caret: text.chars().count(), all: false } }
+    pub fn with(text: &str) -> Input { let end = text.chars().count(); Input { text: text.into(), caret: end, anchor: end } }
     fn byte(&self, letter: usize) -> usize { self.text.char_indices().nth(letter).map_or(self.text.len(), |c| c.0) }
+    /// The selected letters: from the first one to the one behind the last.
+    pub fn selected(&self) -> (usize, usize) { (self.caret.min(self.anchor), self.caret.max(self.anchor)) }
+    pub fn part(&self, from: usize, to: usize) -> &str { &self.text[self.byte(from)..self.byte(to)] }
     pub fn insert(&mut self, words: &str) {
-        if self.all { *self = Input::default(); }
         let words: String = words.chars().filter(|c| !c.is_control()).collect();
-        self.text.insert_str(self.byte(self.caret), &words);
-        self.caret += words.chars().count();
+        let (from, to) = self.selected();
+        self.text.replace_range(self.byte(from)..self.byte(to), &words);
+        self.go(from + words.chars().count(), false);
     }
-    /// Removes the letter before the caret, or the one after it.
-    pub fn erase(&mut self, after: bool) {
-        if self.all { *self = Input::default(); return; }
-        if !after { if self.caret == 0 { return; } self.caret -= 1; }
-        let at = self.byte(self.caret);
-        if at < self.text.len() { self.text.remove(at); }
+    /// Removes what is selected, or everything up to the letter `to`.
+    pub fn erase(&mut self, to: usize) {
+        if self.caret == self.anchor { self.go(to, true); }
+        self.insert("");
     }
-    pub fn go(&mut self, to: usize) { self.caret = to.min(self.text.chars().count()); self.all = false; }
-    pub fn before(&self) -> &str { &self.text[..self.byte(self.caret)] }
+    /// Puts the caret before the letter `to`; `select` keeps the other end of the selection.
+    pub fn go(&mut self, to: usize, select: bool) { self.caret = to.min(self.text.chars().count()); if !select { self.anchor = self.caret; } }
+    /// The place one letter or, with `word`, one word beside the caret.
+    pub fn beside(&self, back: bool, word: bool) -> usize {
+        if !word { return if back { self.caret.saturating_sub(1) } else { self.caret + 1 }; }
+        let letters: Vec<char> = self.text.chars().collect();
+        let mut at = self.caret;
+        if back {
+            while at > 0 && letters[at - 1].is_whitespace() { at -= 1; }
+            while at > 0 && !letters[at - 1].is_whitespace() { at -= 1; }
+        } else {
+            while at < letters.len() && !letters[at].is_whitespace() { at += 1; }
+            while at < letters.len() && letters[at].is_whitespace() { at += 1; }
+        }
+        at
+    }
+    /// Selects the word at the caret.
+    pub fn select_word(&mut self) {
+        let letters: Vec<char> = self.text.chars().collect();
+        let inside = |n: usize| letters[n].is_alphanumeric();
+        let (mut from, mut to) = (self.caret, self.caret);
+        while from > 0 && inside(from - 1) { from -= 1; }
+        while to < letters.len() && inside(to) { to += 1; }
+        (self.anchor, self.caret) = (from, to);
+    }
+    pub fn select_all(&mut self) { (self.anchor, self.caret) = (0, self.text.chars().count()); }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,19 +191,20 @@ pub struct Menu { pub at: (f32, f32), pub items: Vec<Item> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    WindowMenu, Back, Forward, Themes, Home, Browse, Account, Minimize, Maximize, Close,
+    WindowMenu, Back, Forward, Themes, Home, Account, Minimize, Maximize, Close,
     PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
-    Save, Previous, Next, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, FoldLyrics, Lyric(u32), QueueRow(usize), Device(String), Slide(Bar),
+    Save, Previous, Next, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(String), Copy(String), SaveTrack(String), PickPlaylist(String), AddTo(String, String), RemoveTrack(String, String),
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
+    Wave, SaveCut, DeleteCut, TryCut, CloseCut,
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, Nothing,
 }
 
 #[derive(Default)]
 pub struct State {
-    pub width: f32, pub height: f32, pub mini: bool, // the window in units
+    pub width: f32, pub height: f32, pub mini: bool, pub cinema: bool, // the window in units
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
     pub lists: HashMap<String, List>, pub order: Order, pub rows: Vec<usize>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
@@ -167,9 +213,10 @@ pub struct State {
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
     pub busy: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
-    pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub menu: Option<Menu>, pub dialog: bool,
+    pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
     pub first: bool, pub no_key: bool, pub unpaired: bool, // the first start: what Soloist still needs
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
+    pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, // of the song that plays
     pub mouse: (f32, f32), pub hits: Vec<(crate::draw::Rect, Action)>, pub now_ms: u64,
 }
 
@@ -196,6 +243,9 @@ impl State {
     pub fn position(&self) -> u32 {
         self.now.position.now(self.now_ms, self.now.track.as_ref().map_or(0, |t| t.ms))
     }
+
+    /// How long the song that plays is; never 0.
+    pub fn length(&self) -> u32 { self.now.track.as_ref().map_or(0, |t| t.ms).max(1) }
 
     /// Goes to another page; the arrow back leads here again.
     pub fn leave(&mut self, to: Page) {
@@ -243,8 +293,26 @@ pub fn demo() -> State {
         now: Now { track: Some(Track { uri: "demo:300".into(), name: "Над облаками".into(), artists: vec![named("Северный ветер")], cover: cut(107, 294, 39, 49), cover_large: cut(640, 76, 242, 242), ms: 129_000, playable: true, ..Default::default() }),
             playing: true, position: Position { ms: 104_800, at: 0, moving: false }, shuffle: true, volume: 100, context: "demo".into(), saved: true, ..Default::default() },
         next: Some(Track { name: "Тёплый свет".into(), artists: vec![named("Тихий час")], cover: cut(579, 954, 52, 52), ..Default::default() }),
-        lyrics: Lyrics::Lines(words.iter().cycle().take(12).enumerate().map(|(i, l)| (200_000 + i as u32, l.to_string())).collect()), side_scroll: 38.0, me: Card { name: "Аня".into(), ..Default::default() }, signed_in: true, busy: true, mouse: (-1.0, -1.0), ..Default::default()
+        lyrics: Lyrics::Timed(words.iter().cycle().take(12).enumerate().map(|(i, l)| Line { from: 200_000 + i as u32, to: 200_001 + i as u32, words: vec![(200_000 + i as u32, l.to_string())] }).collect()), side_scroll: 38.0, me: Card { name: "Аня".into(), ..Default::default() }, signed_in: true, busy: true, mouse: (-1.0, -1.0), ..Default::default()
     }
+}
+
+/// The demonstration with a song that runs: words with times, a pause, a line of two rows.
+#[cfg(feature = "demo")]
+pub fn song() -> State {
+    let mut state = demo();
+    let rows = [(3000, 6000, "Фонари плывут назад по одному"), (6200, 9000, "Every window holds a light"), (9000, 14_000, ""), (14_000, 21_000, "И пока дорога тянется до самого рассвета, никуда не нужно торопиться"),
+        (21_500, 24_000, "Просто едем"), (24_000, 27_000, "дальше"), (27_000, 30_000, "сквозь ночной туман"), (30_000, 34_000, "туда, где тихо"), (34_000, 38_000, "и видно каждую звезду"), (38_000, 60_000, "")];
+    state.lyrics = Lyrics::Timed(rows.iter().map(|(from, to, text)| {
+        let words: Vec<&str> = text.split_inclusive(' ').collect();
+        Line { from: *from, to: *to, words: words.iter().enumerate().map(|(i, w)| (from + (to - from) * i as u32 / words.len() as u32, w.to_string())).collect() }
+    }).collect());
+    state.now.position = Position { ms: 2000, at: sky::now_ms() as u64, moving: true };
+    state.side_scroll = 0.0;
+    state.busy = false;
+    state.parts = Parts { marks: vec![14_000, 31_000, 52_000, 68_500, 90_000, 111_000], loud: (0..129).map(|s| (120.0 + 60.0 * ((s / 17 % 2) as f32) + 50.0 * (s as f32 * 1.7).sin()) as u8).collect() };
+    state.cuts = vec![(68_500, 90_000)];
+    state
 }
 
 /// The demonstration with names in many scripts and a line that is being sung.
@@ -255,7 +323,7 @@ pub fn sheet() -> State {
     for (track, name) in state.lists.get_mut("demo").unwrap().tracks.iter_mut().zip(names) { track.name = name.into(); }
     state.playing_row = Some(1);
     state.now.position.ms = 1000;
-    if let Lyrics::Lines(lines) = &mut state.lyrics { lines[3].0 = 0; lines[4].1 = "Очень длинная строка песни, которой мало одной линии, поэтому она переносится".into(); }
+    if let Lyrics::Timed(lines) = &mut state.lyrics { lines[3].from = 0; lines[4].words[0].1 = "Очень длинная строка песни, которой мало одной линии, поэтому она переносится".into(); }
     state
 }
 
@@ -312,14 +380,27 @@ mod tests {
     #[test]
     fn typing() {
         let mut i = Input::with("ёж");
-        i.insert("ик\n"); i.go(1); i.insert("-");
-        assert_eq!((i.text.as_str(), i.caret, i.before()), ("ё-жик", 2, "ё-"));
-        i.erase(false); i.erase(true);
+        i.insert("ик\n"); i.go(1, false); i.insert("-");
+        assert_eq!((i.text.as_str(), i.caret, i.part(0, i.caret)), ("ё-жик", 2, "ё-"));
+        i.erase(i.beside(true, false)); i.erase(i.beside(false, false));
         assert_eq!((i.text.as_str(), i.caret), ("ёик", 1));
-        i.all = true; i.insert("z");
+        i.select_all(); i.insert("z");
         assert_eq!((i.text.as_str(), i.caret), ("z", 1));
-        i.erase(true); i.erase(false); i.erase(false);
+        for back in [false, true, true] { i.erase(i.beside(back, false)); }
         assert_eq!(i, Input::default());
+    }
+
+    #[test]
+    fn selecting() {
+        let mut i = Input::with("три слова тут");
+        i.go(i.beside(true, true), true); i.go(i.beside(true, true), true);
+        assert_eq!((i.selected(), i.part(i.caret, i.anchor)), ((4, 13), "слова тут"));
+        i.go(6, false); i.select_word();
+        assert_eq!(i.selected(), (4, 9));
+        i.insert("");
+        assert_eq!((i.text.as_str(), i.selected()), ("три  тут", (4, 4)));
+        i.go(0, false); i.erase(i.beside(false, true));
+        assert_eq!((i.text.as_str(), i.beside(false, true)), ("тут", 3));
     }
 
     #[test]

@@ -25,9 +25,9 @@ pub fn menu(ui: &Ui, menu: &Menu) {
 /// One line at the bottom of the window.
 pub fn message(ui: &Ui) {
     if ui.s.message.is_empty() { return; }
-    let room = if ui.s.mini { ui.s.width } else { columns(ui.s).side - 16.0 };
+    let room = if ui.s.mini || ui.s.cinema { ui.s.width } else { columns(ui.s).side - 16.0 };
     let wide = (ui.d.width(&ui.s.message, BODY) + 32.0).min(room - 32.0);
-    let area = rect((room - wide) / 2.0 + 8.0, ui.s.height - 64.0, wide, 40.0);
+    let area = rect((room - wide) / 2.0 + 8.0, if ui.s.cinema { 14.0 } else { ui.s.height - 64.0 }, wide, 40.0);
     ui.d.fill(area, 8.0, ui.accent());
     ui.d.text(&ui.s.message, BODY, rect(area.x + 16.0, area.y, wide - 32.0, 40.0), BLACK);
     ui.hit(area, Action::Nothing);
@@ -39,7 +39,7 @@ fn field(ui: &Ui, field: Field, area: Rect, hint: &str) {
     ui.field(field, rect(area.x + 12.0, area.y, area.w - 24.0, area.h), BODY, hint);
 }
 
-fn pill(ui: &Ui, words: &str, right: f32, y: f32, main: bool, action: Action) -> f32 {
+pub fn pill(ui: &Ui, words: &str, right: f32, y: f32, main: bool, action: Action) -> f32 {
     let wide = ui.d.width(words, BODY_BOLD) + 40.0;
     let area = rect(right - wide, y, wide, 40.0);
     let area = if ui.on(&action) { area.grow(1.0) } else { area };

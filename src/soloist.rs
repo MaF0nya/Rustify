@@ -10,6 +10,7 @@ use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command { Play(Option<String>), Pause, Next, Previous, Seek(u32), Volume(u8), Shuffle(bool), Repeat(Repeat), Queue(String), GetQueue }
@@ -221,6 +222,11 @@ impl Sound {
 }
 
 fn key_file(folder: &Path) -> PathBuf { folder.join("data/credentials/api_key") }
+/// The program under the name of the client: then the Task Manager shows both as one. It is the same file, not a copy.
+fn program(folder: &Path) -> PathBuf {
+    let (real, link) = (folder.join("app/soloist.exe"), folder.join("app/Rustify.exe"));
+    if link.exists() || std::fs::hard_link(&real, &link).is_ok() { link } else { real }
+}
 /// Without a key of its user Soloist does not start.
 pub fn has_key(folder: &Path) -> bool { key_file(folder).exists() }
 
@@ -320,6 +326,20 @@ fn finish(folder: &Path, socket: &mut WebSocket<std::net::TcpStream>) {
 
 /// A job that ends Soloist when the client ends, however that happens.
 struct Job(HANDLE);
+impl Job {
+    /// Ends everything in the job but this process: beside Soloist runs a second one that only waits to report its crashes to Spotify.
+    fn only(&self, keep: u32) {
+        #[repr(C)]
+        struct List { assigned: u32, count: u32, ids: [usize; 16] }
+        let mut list = List { assigned: 0, count: 0, ids: [0; 16] };
+        unsafe {
+            if QueryInformationJobObject(Some(self.0), JobObjectBasicProcessIdList, &mut list as *mut _ as _, size_of::<List>() as u32, None).is_err() { return; }
+            for id in list.ids.iter().take(list.count as usize).map(|id| *id as u32).filter(|id| *id != keep) {
+                if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, id) { let _ = TerminateProcess(process, 0); let _ = windows::Win32::Foundation::CloseHandle(process); }
+            }
+        }
+    }
+}
 impl Drop for Job { fn drop(&mut self) { unsafe { let _ = windows::Win32::Foundation::CloseHandle(self.0); } } }
 
 fn launch(folder: &Path, quality: u8) -> Option<(Child, Job, WebSocket<std::net::TcpStream>)> {
@@ -333,7 +353,7 @@ fn launch(folder: &Path, quality: u8) -> Option<(Child, Job, WebSocket<std::net:
         if let Some(new) = std::fs::read(&file).ok().and_then(|old| with_device_quality(&old, quality, sky::now_ms() as u64)) { let _ = std::fs::write(&file, new); }
     }
     for file in ["ws.port", "ws.addr", "soloist.pid"] { let _ = std::fs::remove_file(data.join(file)); }
-    let mut child = Program::new(folder.join("app/soloist.exe")).arg("-n").arg(crate::system::name()).args(["-z", "10240", "-w", "127.0.0.1:0", "-D"]).arg(&data).arg("-C").arg(folder.join("cache"))
+    let mut child = Program::new(program(folder)).arg("-n").arg(crate::system::name()).args(["-z", "10240", "-w", "127.0.0.1:0", "-D"]).arg(&data).arg("-C").arg(folder.join("cache"))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000 /* no window */).spawn().ok()?;
     let job = unsafe {
         let job = Job(CreateJobObjectW(None, None).ok()?);
@@ -349,7 +369,7 @@ fn launch(folder: &Path, quality: u8) -> Option<(Child, Job, WebSocket<std::net:
         let Some(port) = std::fs::read_to_string(data.join("ws.port")).ok().and_then(|p| p.trim().parse::<u16>().ok()) else { continue };
         let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else { continue };
         let _ = stream.set_nodelay(true);
-        if let Ok((socket, _)) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream) { return Some((child, job, socket)); }
+        if let Ok((socket, _)) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream) { job.only(child.id()); return Some((child, job, socket)); }
     }
     let _ = child.kill();
     None
@@ -436,6 +456,20 @@ mod tests {
         assert_eq!(fetch(&folder), Ok(false)); // nothing newer now
         assert!(!folder.join("new").exists() && !folder.join("old").exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_job_keeps_only_one_process() {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        let run = || Program::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+        let (mut keep, mut other) = (run(), run());
+        let job = Job(unsafe { CreateJobObjectW(None, None).unwrap() });
+        for child in [&keep, &other] { unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())).unwrap(); } }
+        job.only(keep.id());
+        std::thread::sleep(Duration::from_millis(300));
+        let ended = [&mut keep, &mut other].map(|child| child.try_wait().unwrap().is_some());
+        let _ = (keep.kill(), other.kill());
+        assert_eq!(ended, [false, true]);
     }
 
     #[test]

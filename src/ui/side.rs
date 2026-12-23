@@ -7,7 +7,7 @@ const LINE: f32 = 24.3; // a line of the lyrics
 const GAP: f32 = 12.0; // between two lines
 
 /// The part of the right column in which the lyrics move.
-pub fn lyrics_area(state: &State) -> Rect { let c = columns(state); rect(c.side, 486.01, 326.0, (state.height - 94.99 - 486.01).max(0.0)) }
+pub fn lyrics_area(state: &State) -> Rect { if state.cinema { return cinema::words(state); } let c = columns(state); rect(c.side, 486.01, 326.0, (state.height - 94.99 - 486.01).max(0.0)) }
 
 pub fn draw(ui: &Ui) {
     match ui.s.side { crate::model::Side::Lyrics => {} side => return list(ui, side) }
@@ -31,35 +31,64 @@ pub fn draw(ui: &Ui) {
 fn c_bar(state: &State) -> f32 { state.width - 13.0 }
 
 
-fn lyrics(ui: &Ui) {
+pub fn lyrics(ui: &Ui) {
     let (d, area) = (ui.d, lyrics_area(ui.s));
     let note = |words: &str| { d.text(words, BODY, rect(area.x, area.y, area.w, 24.0), ui.dim()); };
-    let lines: Vec<(Option<u32>, &str)> = match &ui.s.lyrics {
+    let lines = match &ui.s.lyrics {
         Lyrics::None => return,
         Lyrics::Loading => return note("Ищу текст…"),
         Lyrics::Missing => return note("Текста этого трека нет"),
-        Lyrics::Lines(lines) => lines.iter().map(|(ms, l)| (Some(*ms), l.as_str())).collect(),
-        Lyrics::Plain(lines) => lines.iter().map(|l| (None, l.as_str())).collect(),
+        Lyrics::Timed(lines) => lines,
+        Lyrics::Plain(lines) => {
+            d.clipped(area, || {
+                let mut y = area.y + 4.0 - ui.s.side_scroll;
+                for words in lines { y += d.paragraph(words, WORDS, LINE, area.x, y, area.w, if y < area.bottom() && y > area.y - 200.0 { ui.dim() } else { ui.dim().fade(0.0) }) + GAP; }
+                ui.side_height.set(y + 20.0 + ui.s.side_scroll - area.y);
+            });
+            return bar(ui, area);
+        }
     };
     let at = ui.s.position();
-    let current = lines.iter().rposition(|l| l.0.is_some_and(|ms| ms <= at));
+    let current = crate::lyrics::line_at(lines, at);
     d.clipped(area, || {
         let mut y = area.y + 4.0 - ui.s.side_scroll;
-        for (i, (ms, words)) in lines.iter().enumerate() {
-            let words = if words.is_empty() { "♪" } else { words };
-            let action = ms.map(Action::Lyric);
-            let on = action.as_ref().is_some_and(|a| ui.on(a));
-            let color = if Some(i) == current || on { ui.text() } else { ui.dim() };
+        for (i, sung) in lines.iter().enumerate() {
+            let action = Action::Lyric(sung.from);
             let seen = y < area.bottom() && y > area.y - 200.0;
-            if Some(i) == current { ui.line.set(Some((i, y + ui.s.side_scroll - area.y))); }
-            if Some(i) == current && seen { d.glow(words, WORDS, LINE, area.x, y, area.w, ui.text().fade(0.5)); }
-            let high = d.paragraph(words, WORDS, LINE, area.x, y, area.w, if seen { color } else { color.fade(0.0) });
-            if let Some(action) = action && seen { ui.hit(rect(area.x, y, area.w, high).cut(area), action); }
+            let high = verse(ui, sung, (Some(i) == current).then_some(at), WORDS, LINE, rect(area.x, y, area.w, 0.0), (ui.text(), if ui.on(&action) { ui.text() } else { ui.dim() }), seen);
+            if Some(i) == current { ui.line.set(Some((i, y + ui.s.side_scroll - area.y, high))); }
+            if seen { ui.hit(rect(area.x, y, area.w, high).cut(area), action); }
             y += high + GAP;
         }
         ui.side_height.set(y + 20.0 + ui.s.side_scroll - area.y);
     });
     bar(ui, area);
+}
+
+/// One line of the lyrics, `at` is given for the one that is sung: its words fill with light one after the other. Returns its height.
+/// A pause is three dots that light up one after the other.
+#[allow(clippy::too_many_arguments)]
+pub fn verse(ui: &Ui, sung: &Line, at: Option<u32>, look: Style, line: f32, place: Rect, (light, dim): (Color, Color), seen: bool) -> f32 {
+    let (d, size) = (ui.d, look.size());
+    if sung.words.is_empty() {
+        let over = at.map_or(0.0, |at| (at - sung.from) as f32 / sung.to.saturating_sub(sung.from).max(1) as f32 * 3.0);
+        if seen { for n in 0..3 {
+            let part = (over - n as f32).clamp(0.0, 1.0);
+            let center = (place.x + size * (0.3 + 0.62 * n as f32), place.y + line / 2.0);
+            d.circle(center, size * 0.2, dim);
+            if part > 0.0 { d.circle(center, size * (0.2 + 0.04 * (part * std::f32::consts::PI).sin()), light.fade(part)); }
+        } }
+        return line;
+    }
+    let text = sung.text();
+    let Some((n, part)) = at.filter(|_| seen).and_then(|at| sung.word_at(at)) else { return d.paragraph(&text, look, line, place.x, place.y, place.w, if seen { dim } else { dim.fade(0.0) }) };
+    let glow = light.fade(0.5);
+    if sung.words.len() == 1 {
+        d.glow(&text, look, line, place.x, place.y, place.w, glow, None);
+        return d.paragraph(&text, look, line, place.x, place.y, place.w, light);
+    }
+    let units = |words: &[(u32, String)]| words.iter().map(|w| w.1.encode_utf16().count() as u32).sum::<u32>();
+    d.sweep(&text, look, line, place, (units(&sung.words[..n]), units(&sung.words[n..=n])), part, light, dim, glow)
 }
 
 fn bar(ui: &Ui, area: Rect) {

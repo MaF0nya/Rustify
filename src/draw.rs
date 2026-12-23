@@ -114,14 +114,17 @@ impl<'a> Draw<'a> {
         size.lineCount.max(1) as f32 * line
     }
 
-    /// The light around the line that is being sung: `text-shadow: 0 0 12px`.
-    pub fn glow(&self, text: &str, style: Style, line: f32, x: f32, y: f32, width: f32, color: Color) {
+    /// The light around what is being sung: `text-shadow: 0 0 12px`; only around the letters inside of `part`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glow(&self, text: &str, style: Style, line: f32, x: f32, y: f32, width: f32, color: Color, part: Option<Rect>) {
         let Ok(layout) = self.assets.layout(text, style, width, Some(line)) else { return };
         let _ = (|| -> windows::core::Result<()> { unsafe {
             let words = self.context.CreateCommandList()?;
             let window = self.context.GetTarget()?;
             self.context.SetTarget(&words);
+            if let Some(part) = part { self.context.PushAxisAlignedClip(&f(part), D2D1_ANTIALIAS_MODE_ALIASED); }
             self.put(&layout, x, self.snap(y), color);
+            if part.is_some() { self.context.PopAxisAlignedClip(); }
             self.context.SetTarget(&window);
             words.Close()?;
             let blur = self.context.CreateEffect(&CLSID_D2D1GaussianBlur)?;
@@ -134,6 +137,35 @@ impl<'a> Draw<'a> {
             self.context.SetTransform(&place);
             Ok(())
         } })();
+    }
+
+    /// A line that is being sung: the letters up to a word are light, the ones after it dim, and in the word `(first letter, letters)`
+    /// the light has come as far as `part`. Returns the height.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sweep(&self, text: &str, style: Style, line: f32, place: Rect, word: (u32, u32), part: f32, light: Color, dim: Color, glow: Color) -> f32 {
+        let Ok(layout) = self.assets.layout(text, style, place.w, Some(line)) else { return line };
+        let y = self.snap(place.y);
+        let mut size = DWRITE_TEXT_METRICS::default();
+        let (mut pieces, mut count) = ([DWRITE_HIT_TEST_METRICS::default(); 8], 0);
+        unsafe {
+            let _ = layout.GetMetrics(&mut size);
+            let _ = layout.HitTestTextRange(word.0, word.1, place.x, y, Some(&mut pieces), &mut count);
+        }
+        let high = size.lineCount.max(1) as f32 * line;
+        let pieces = &pieces[..count as usize];
+        // a long word may stand in two rows: the light goes through one after the other
+        let mut left = part * pieces.iter().map(|p| p.width).sum::<f32>();
+        let Some(now) = pieces.iter().find(|p| { let here = left <= p.width; if !here { left -= p.width; } here }).or(pieces.last()) else { self.put(&layout, place.x, y, dim); return high };
+        self.glow(text, style, line, place.x, place.y, place.w, glow.fade((part * 5.0).min(1.0)), Some(rect(now.left, now.top, left.min(now.width), now.height)));
+        let row = rect(place.x - 20.0, now.top, place.w + 40.0, now.height);
+        if row.y > y { self.clipped(rect(row.x, y, row.w, row.y - y), || self.put(&layout, place.x, y, light)); }
+        if row.bottom() < y + high { self.clipped(rect(row.x, row.bottom(), row.w, y + high - row.bottom()), || self.put(&layout, place.x, y, dim)); }
+        let (edge, soft) = (now.left + left, style.size() * 0.35);
+        let stop = |position, color: Color| D2D1_GRADIENT_STOP { position, color: color.d2d() };
+        let brush = unsafe { self.context.cast::<ID2D1RenderTarget>().and_then(|t| t.CreateGradientStopCollection(&[stop(0.0, light), stop(1.0, dim)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)).and_then(|stops|
+            self.context.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: edge - soft, Y: 0.0 }, endPoint: Vector2 { X: edge + soft, Y: 0.0 } }, None, &stops)) };
+        if let Ok(brush) = brush { self.clipped(row, || unsafe { self.context.DrawTextLayout(Vector2 { X: place.x, Y: y }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) }); }
+        high
     }
 
     fn put(&self, layout: &IDWriteTextLayout, x: f32, y: f32, color: Color) {

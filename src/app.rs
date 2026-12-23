@@ -1,7 +1,10 @@
 //! What the client does: presses, keys, and what Spotify and the sound answer.
 use crate::assets::{Assets, Picture};
+use crate::backdrop;
+use crate::cuts::{self, Cut, Cutter};
 use crate::disk::FileSound;
 use crate::draw::{Draw, Rect};
+use crate::listen;
 use crate::lyrics;
 use crate::model::*;
 use crate::panel::{Panel, Press};
@@ -20,6 +23,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
@@ -30,6 +34,9 @@ pub const TYPED: usize = 4;
 pub const JOIN: usize = 5;
 pub const RETRY: usize = 6;
 pub const LATER: usize = 7;
+pub const CARET: usize = 8;
+pub const SING: usize = 9;
+pub const LEAP: usize = 10;
 const TURN: f64 = 360.0 / 25.0; // degrees a second
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
 const NO_FILE: &str = "Файла этого трека нет в папках «Музыка» и «Загрузки»";
@@ -41,13 +48,19 @@ pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
     inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, wish: Arc<AtomicUsize>, agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
-    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, line: Option<(usize, f32)>, bars: Option<(f32, f32)>,
+    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, line: Option<(usize, f32, f32)>, bars: Option<(f32, f32)>,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, sung: Option<usize>, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, resume: Option<(String, u32)>,
     panel: Option<Panel>, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
     file: Option<FileSound>, file_number: usize, faded: bool,
+    fields: Vec<ui::Written>, selecting: bool, doubled: Option<Instant>, caret: Option<(Field, Input)>, in_front: bool, in_song: bool,
+    before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool,
 }
+
+/// What the mouse holds of a cut that is being chosen.
+#[derive(Clone, Copy, PartialEq)]
+enum Grab { End(bool), New(u32), Click(u32) }
 
 /// The turning cover: which picture is on it, and the angle at a moment.
 #[derive(Default)]
@@ -68,7 +81,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, line: None, bars: None,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, sung: None, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false };
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, sung: None, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, in_song: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
         Ok(app)
@@ -97,7 +110,7 @@ impl App {
         self.state.no_key = !crate::soloist::has_key(&self.folder.join("soloist"));
         self.state.first = self.state.no_key;
         self.panel = Panel::new(self.window, &self.post).ok();
-        if !crate::setup::own(&self.folder) { let post = self.post.clone(); crate::update::watch(self.folder.clone(), move || post.send(Event::Update)); }
+        if crate::setup::own(&self.folder) { crate::update::share_new(self.folder.clone()); } else { let post = self.post.clone(); crate::update::watch(self.folder.clone(), move || post.send(Event::Update)); }
         let post = self.post.clone();
         system::watch(&self.folder.join("themes"), move || post.send(Event::Themes));
     }
@@ -144,6 +157,7 @@ impl App {
 
     fn draw_once(&mut self) -> Result<()> {
         self.dirty = false;
+        self.watch_caret();
         self.state.now_ms = sky::now_ms() as u64;
         let under = self.under();
         let (scale, mut drawn) = (self.scale(), None);
@@ -151,35 +165,39 @@ impl App {
         if let Some(drawn) = drawn {
             self.state.hits = drawn.hits;
             (self.side_height, self.page_height, self.bars) = (drawn.side_height, drawn.page_height, drawn.bars);
+            self.fields = drawn.fields;
             self.follow(drawn.line);
         }
         if self.under() != under { self.dirty = true; } // something else came under the mouse
         self.fetch();
         self.turn()?;
+        self.light()?;
         self.layers.commit()
     }
 
     /// Scrolls to the line that is being sung, unless the user has just scrolled.
-    fn follow(&mut self, line: Option<(usize, f32)>) {
+    fn follow(&mut self, line: Option<(usize, f32, f32)>) {
         self.line = line;
-        let Some((n, y)) = line else { self.sung = None; return };
+        let Some((n, y, high)) = line else { self.sung = None; return };
         if self.sung == Some(n) { return; }
         let first = self.sung.is_none();
         self.sung = Some(n);
         if self.touched.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) { return; }
-        self.side_to = (y - ui::side::lyrics_area(&self.state).h / 2.0).clamp(0.0, self.side_end());
+        self.side_to = (y + high / 2.0 - ui::side::lyrics_area(&self.state).h * if self.state.cinema { 0.38 } else { 0.5 }).clamp(0.0, self.side_end());
         if first { self.state.side_scroll = self.side_to; self.dirty = true; }
         self.frame = Instant::now();
     }
 
-    fn side_end(&self) -> f32 { let area = if self.state.side == Side::Lyrics { ui::side::lyrics_area(&self.state).h } else { self.state.height - 502.0 }; (self.side_height - area).max(0.0) }
+    fn side_end(&self) -> f32 { let area = if self.state.side == Side::Lyrics || self.state.cinema { ui::side::lyrics_area(&self.state).h } else { self.state.height - 502.0 }; (self.side_height - area).max(0.0) }
     fn page_end(&self) -> f32 { (self.page_height - ui::page_area(&self.state).h).max(0.0) }
 
     pub fn moving(&self) -> bool { self.scroll_to != self.state.scroll || self.side_to != self.state.side_scroll }
 
     /// One picture of the smooth scrolling.
     pub fn step(&mut self) {
-        let part = 1.0 - (-self.frame.elapsed().as_secs_f32().min(0.1) / 0.05).exp();
+        // the lyrics glide to the next line in the large view, everything else follows the wheel at once
+        let slow = if self.state.cinema && self.touched.is_none_or(|t| t.elapsed().as_secs() >= 4) { 0.13 } else { 0.05 };
+        let part = 1.0 - (-self.frame.elapsed().as_secs_f32().min(0.1) / slow).exp();
         self.frame = Instant::now();
         let ends = (self.page_end(), self.side_end());
         for (at, to, end) in [(&mut self.state.scroll, &mut self.scroll_to, ends.0), (&mut self.state.side_scroll, &mut self.side_to, ends.1)] {
@@ -230,7 +248,7 @@ impl App {
             (self.disc.picture, self.disc.size) = (address, size);
             self.disc.since = None;
         }
-        let playing = self.state.now.playing && self.demo.is_none();
+        let playing = self.state.now.playing && (self.demo.is_none() || self.state.now.position.moving);
         if self.disc.since.is_some() && self.disc.turning == playing { return Ok(()); }
         if self.disc.turning && let Some(since) = self.disc.since { self.disc.angle = (self.disc.angle + since.elapsed().as_secs_f64() * TURN) % 360.0; }
         unsafe {
@@ -249,6 +267,47 @@ impl App {
         Ok(())
     }
 
+    /// Shows the living background behind the large lyrics.
+    fn light(&mut self) -> Result<()> {
+        if !self.state.cinema { return self.layers.backdrop.hide(); }
+        let size = window::client_size(self.window);
+        let address = self.state.now.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default();
+        if self.layers.backdrop.shows(&address, size) { return Ok(()); }
+        let layers = &mut self.layers;
+        if layers.backdrop.shows_picture(&address) { return layers.backdrop.show(&layers.composition, &address, None, size); }
+        if address.is_empty() { return layers.backdrop.show(&layers.composition, "", Some(&[40; (backdrop::SIDE * backdrop::SIDE * 4) as usize]), size); }
+        let key = (address.clone(), backdrop::SIDE, backdrop::SIDE);
+        let mut pictures = self.assets.pictures.borrow_mut();
+        match pictures.get(&key) {
+            None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); self.assets.wanted.borrow_mut().push(key); drop(pictures); self.fetch(); }
+            Some((Picture::Pixels(pixels), _)) => { layers.backdrop.show(&layers.composition, &address, Some(pixels), size)?; pictures.remove(&key); }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Whether the line that is sung changes from picture to picture.
+    fn singing(&self) -> bool {
+        let s = &self.state;
+        let seen = s.cinema || s.side == Side::Lyrics && !s.lyrics_folded && s.signed_in;
+        seen && s.now.playing && s.menu.is_none() && !s.dialog && !s.ask_update && s.cutter.is_none() && unsafe { !IsIconic(self.window).as_bool() }
+            && self.line.is_some_and(|line| matches!(&s.lyrics, Lyrics::Timed(lines) if lines.get(line.0).is_some_and(Line::moves)))
+    }
+
+    /// Draws the line that is sung anew, and nothing else.
+    pub fn sing(&mut self) {
+        if !self.singing() { unsafe { let _ = KillTimer(Some(self.window), SING); } self.in_song = false; return; }
+        if self.moving() || self.dirty { return; } // the whole picture is drawn anyway
+        self.state.now_ms = sky::now_ms() as u64;
+        let (Some((n, y, high)), Lyrics::Timed(lines)) = (self.line, &self.state.lyrics) else { return };
+        if lyrics::line_at(lines, self.state.position()) != Some(n) { self.dirty = true; return; }
+        let (area, scale) = (ui::side::lyrics_area(&self.state), self.scale());
+        let part = crate::draw::rect(area.x - 14.0, area.y + y - self.state.side_scroll - 14.0, area.w + 14.0, high + 28.0).cut(crate::draw::rect(0.0, area.y, area.right(), area.h));
+        let part = RECT { left: (part.x * scale).floor() as i32, top: (part.y * scale).ceil() as i32, right: (part.right() * scale).ceil() as i32, bottom: (part.bottom() * scale).floor() as i32 };
+        let _ = self.layers.draw_part(part, |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { ui::lyrics(&self.state, &d, &self.theme); d.finish(); });
+        let _ = self.layers.commit();
+    }
+
     fn read_theme(&mut self) {
         let name = self.settings.theme.clone();
         match std::fs::read_to_string(self.folder.join("themes").join(format!("{name}.ini"))).map_err(|_| "файла нет".to_string()).and_then(|t| Theme::parse(&t)) {
@@ -262,9 +321,10 @@ impl App {
     pub fn tick(&mut self) {
         self.state.now_ms = sky::now_ms() as u64;
         let at = self.state.position();
-        let line = if let Lyrics::Lines(lines) = &self.state.lyrics { lyrics::line_at(lines, at) } else { None };
+        if !self.in_song && self.singing() { self.in_song = true; unsafe { SetTimer(Some(self.window), SING, if self.state.cinema { 33 } else { 50 }, None); } }
+        let line = if let Lyrics::Timed(lines) = &self.state.lyrics { lyrics::line_at(lines, at) } else { None };
         if unsafe { IsIconic(self.window).as_bool() } {} // nobody sees it
-        else if at / 1000 != self.second || (line != self.sung && !self.state.lyrics_folded && self.state.side == Side::Lyrics) || self.state.busy { self.second = at / 1000; self.dirty = true; }
+        else if self.state.cutter.is_some() || at / 1000 != self.second || (line != self.sung && (self.state.cinema || !self.state.lyrics_folded && self.state.side == Side::Lyrics)) || self.state.busy { self.second = at / 1000; self.dirty = true; }
         else if let Some((x, y)) = self.bars && !self.moving() && self.state.now.playing {
             let scale = self.scale();
             let area = crate::draw::rect(x - 8.0, y - 7.0, 17.0, 14.0);
@@ -275,6 +335,8 @@ impl App {
         // Spotify plays another song than the one that was asked for: then that one is shown
         if self.start_uri.is_some() && self.started.elapsed() > Duration::from_secs(10) && let Some(heard) = self.ignored.take() { self.start_uri = None; self.heard(Heard::Playback(heard)); }
         let Some(track) = self.state.now.track.clone() else { return };
+        self.hear(&track);
+        if self.leap(at, track.ms) { return; }
         if let Some(file) = &self.file && self.state.now.playing {
             if let Some(ms) = file.position() && ms.abs_diff(at) > 200 { self.state.now.position = Position { ms, at: self.state.now_ms, moving: true }; }
             if self.last_kept.elapsed() > Duration::from_secs(10) { self.keep_last(); }
@@ -303,7 +365,7 @@ impl App {
     /// The timer runs only while there is something to move.
     pub fn set_timer(&self) {
         unsafe {
-            if (self.state.now.playing || self.state.busy) && self.demo.is_none() { SetTimer(Some(self.window), TICK, 125, None); } else { let _ = KillTimer(Some(self.window), TICK); }
+            if (self.state.now.playing || self.state.busy) && (self.demo.is_none() || self.state.now.position.moving) { SetTimer(Some(self.window), TICK, 125, None); } else { let _ = KillTimer(Some(self.window), TICK); }
         }
     }
 
@@ -349,6 +411,12 @@ impl App {
             self.dirty = true;
             match event {
                 Event::Picture(key, pixels) => if let Some(entry) = self.assets.pictures.borrow_mut().get_mut(&key) { entry.0 = pixels.map_or(Picture::Missing, Picture::Pixels); },
+                Event::Parts(uri, parts, whole) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
+                    if whole { self.store.keep("parts", &uri, &parts); self.parts_known = true; self.ear = None; }
+                    // the guess by the lyrics covers the whole song, what was heard so far does not
+                    if whole || !matches!(&self.state.lyrics, Lyrics::Timed(_)) { self.state.parts.marks = parts.marks; }
+                    self.state.parts.loud = parts.loud;
+                },
                 Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
                 Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard) }
                 Event::Press(press) => self.media(press),
@@ -379,7 +447,9 @@ impl App {
                 }
                 Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
                 Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; },
-                Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.lyrics = words; self.sung = None; self.state.side_scroll = 0.0; self.side_to = 0.0; },
+                Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
+                    if let (Lyrics::Timed(lines), false) = (&words, self.parts_known) { self.state.parts.marks = cuts::by_lyrics(lines); }
+                    self.state.lyrics = words; self.sung = None; self.state.side_scroll = 0.0; self.side_to = 0.0; },
                 Event::Saved(uri, Ok(on)) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; },
                 Event::Devices(Ok(devices)) => self.state.devices = devices,
                 Event::Changed(uri, Ok(()), change) => {
@@ -449,6 +519,8 @@ impl App {
 
     /// The window is used again: the playlist may have changed on the phone.
     pub fn focus(&mut self) {
+        self.in_front = true;
+        self.dirty |= self.state.focus.is_some();
         if let Page::List(uri) = self.state.page.clone() && self.state.signed_in && self.fetched.get(&uri).is_some_and(|t| t.elapsed() > Duration::from_secs(120)) { self.refresh(&uri); }
     }
 
@@ -564,6 +636,7 @@ impl App {
         if !playing && self.state.now.position.moving { self.state.now_ms = sky::now_ms() as u64; self.state.now.position = Position { ms: self.state.position(), at: 0, moving: false }; }
         if self.state.now.playing == playing { return; }
         self.state.now.playing = playing;
+        if let Some(track) = self.state.now.track.clone() { self.hear(&track); } // the clock stops, so this is the last chance to say it
         self.keep_last();
         self.set_timer();
     }
@@ -587,6 +660,11 @@ impl App {
         self.state.now.saved = false;
         self.state.lyrics = Lyrics::Loading;
         (self.sung, self.touched) = (None, None);
+        (self.before, self.trial, self.grab, self.marked, self.state.cutter) = (None, None, None, None, None);
+        let known = self.store.read("parts", &uri);
+        self.parts_known = known.is_some();
+        self.state.parts = known.unwrap_or_default();
+        self.state.cuts = self.store.read("cuts", &uri).unwrap_or_default();
         let (agent, store, post, song) = (self.agent.clone(), self.store.clone(), self.post.clone(), track.clone());
         self.net.run(move || {
             let words = store.read("lyrics", &song.uri).unwrap_or_else(|| match lyrics::find(&agent, &song) { Ok(words) => { store.keep("lyrics", &song.uri, &words); words } Err(()) => Lyrics::None });
@@ -739,6 +817,7 @@ impl App {
     }
 
     fn seek(&mut self, ms: u32) {
+        self.before = (ms >= 1000).then_some(ms); // from the very beginning a cut there counts again
         self.state.now.position = Position { ms, at: sky::now_ms() as u64, moving: self.state.now.playing };
         if let Some(file) = &self.file { file.seek(ms); } else if self.active { self.send(Command::Seek(ms)); }
         self.sung = None;
@@ -807,13 +886,141 @@ impl App {
         let before = self.under();
         self.state.mouse = (x / self.scale(), y / self.scale());
         if let Some(bar) = self.drag { return self.slide(bar); }
+        if self.grab.is_some() { return self.pull(); }
+        if self.selecting && let Some(field) = self.state.focus { return self.point_at(field, true); }
         if self.under() != before { self.dirty = true; }
+    }
+
+    // ---------- the parts of a song that are skipped ----------
+
+    /// Listens to a song that was not heard to its end yet, to find its parts.
+    fn hear(&mut self, track: &Track) {
+        if self.demo.is_some() { return; }
+        let playing = self.state.now.playing && (self.active || self.file.is_some()) && self.start_uri.is_none();
+        let now = || listen::Now { uri: track.uri.clone(), length: track.ms, position: self.state.now.position, playing, volume: self.state.now.volume, cut: self.state.cuts.iter().map(|c| c.1 - c.0).sum() };
+        if self.parts_known { self.ear = None; return; }
+        if let Some(ear) = self.ear.as_ref().filter(|e| e.hears(&track.uri)) { ear.tell(now()); }
+        else if playing && track.ms > 20_000 { self.ear = Some(listen::Ear::listen(now(), self.post.clone())); }
+    }
+
+    /// Jumps over a part when the song comes to it.
+    fn leap(&mut self, at: u32, length: u32) -> bool {
+        let ours = self.active || self.file.is_some() || self.demo.is_some();
+        if !self.state.now.playing || !ours || self.start_uri.is_some() || self.drag == Some(Bar::Progress) { return false; }
+        let old = self.state.cutter.as_ref().and_then(|c| c.old);
+        let cuts: Vec<Cut> = self.state.cuts.iter().enumerate().filter(|c| Some(c.0) != old).map(|c| *c.1).chain(self.trial).collect();
+        if cuts.is_empty() { return false; }
+        let before = self.before.replace(at);
+        if let Some((_, to)) = cuts::entered(&cuts, before, at) {
+            if to + 1500 < length { self.seek(to); } else if self.state.now.repeat == Repeat::Track { self.seek(0); } else { self.skip(false); }
+            return true;
+        }
+        if let Some(wait) = cuts::wait(&cuts, at).filter(|w| *w < 300) { unsafe { SetTimer(Some(self.window), LEAP, wait.max(10), None); } }
+        false
+    }
+
+    fn keep_cuts(&mut self) {
+        self.trial = None;
+        if let Some(track) = &self.state.now.track { self.store.keep("cuts", &track.uri, &self.state.cuts); }
+    }
+
+    /// The moment of the song under the mouse; a mark that is not farther than `reach` units attracts it.
+    fn under_mouse(&self, reach: f32) -> u32 {
+        let area = if self.state.cutter.as_ref().is_some_and(|c| c.open) { ui::cut::wave(&self.state) } else { player::progress(&self.state) };
+        let length = self.state.length();
+        let ms = (((self.state.mouse.0 - area.x) / area.w).clamp(0.0, 1.0) * length as f32) as u32;
+        cuts::snap(&self.state.parts.marks, length, ms, (reach / area.w * length as f32) as u32)
+    }
+
+    /// The right button on the bar of the song begins a cut, and pulls it.
+    pub fn right_press(&mut self) {
+        if self.under() != Some(Action::Slide(Bar::Progress)) || self.state.now.track.is_none() { return; }
+        if self.state.mini { return self.say("Вырезать кусок можно в большом окне"); }
+        let ms = self.under_mouse(3.0);
+        self.grab = Some(Grab::New(ms));
+        self.state.cutter = Some(Cutter { from: ms, to: ms, end: true, ..Default::default() });
+        self.dirty = true;
+    }
+
+    /// The right button is up again: the window opens with what was pulled, or with the cut or the part of the song under the mouse.
+    fn chosen(&mut self) {
+        let Some(cutter) = &self.state.cutter else { return };
+        let (from, to, at) = (cutter.from, cutter.to, self.under_mouse(0.0));
+        let (mut from, mut to, mut old) = (from, to, None);
+        if to - from < 2 * cuts::SHORTEST {
+            old = self.state.cuts.iter().position(|c| (c.0..c.1).contains(&at));
+            (from, to) = old.map_or_else(|| cuts::part(&self.state.parts.marks, self.state.length(), at), |n| self.state.cuts[n]);
+        }
+        self.state.cutter = Some(Cutter { from, to, old, end: true, open: true });
+        self.state.focus = None;
+        self.dirty = true;
+    }
+
+    fn choose(&mut self, from: u32, to: u32) {
+        let length = self.state.length();
+        let Some(cutter) = &mut self.state.cutter else { return };
+        (cutter.from, cutter.to) = (from.min(length.saturating_sub(cuts::SHORTEST)), to.min(length).max(from + cuts::SHORTEST));
+        // somewhere else entirely: that is another cut, the saved one stays
+        if cutter.old.and_then(|n| self.state.cuts.get(n)).is_some_and(|c| cutter.from >= c.1 || cutter.to <= c.0) { cutter.old = None; }
+        if self.trial.is_some() { self.trial = Some((cutter.from, cutter.to)); }
+        self.dirty = true;
+    }
+
+    /// The left button in the window: takes an end of the cut, or begins another one.
+    fn take(&mut self) {
+        let (area, length) = (ui::cut::wave(&self.state), self.state.length());
+        let ms = self.under_mouse(0.0);
+        let Some(cutter) = &mut self.state.cutter else { return };
+        let away = |end: u32| (area.x + area.w * end as f32 / length as f32 - self.state.mouse.0).abs();
+        let end = away(cutter.to) < away(cutter.from);
+        if away(cutter.to).min(away(cutter.from)) <= 9.0 { cutter.end = end; self.grab = Some(Grab::End(end)); } else { self.grab = Some(Grab::Click(ms)); }
+        self.dirty = true;
+    }
+
+    fn pull(&mut self) {
+        let ms = self.under_mouse(if self.state.cutter.as_ref().is_some_and(|c| c.open) { 5.0 } else { 3.0 });
+        let Some(cutter) = &self.state.cutter else { return };
+        let (from, to) = (cutter.from, cutter.to);
+        match self.grab {
+            Some(Grab::End(false)) => self.choose(ms.min(to.saturating_sub(cuts::SHORTEST)), to),
+            Some(Grab::End(true)) => self.choose(from, ms.max(from + cuts::SHORTEST)),
+            Some(Grab::Click(start)) => if ms.abs_diff(start) as f32 > 4.0 / ui::cut::wave(&self.state).w * self.state.length() as f32 { self.grab = Some(Grab::New(start)); self.pull(); },
+            Some(Grab::New(start)) => if let Some(cutter) = &mut self.state.cutter { (cutter.from, cutter.to, cutter.end) = (start.min(ms), start.max(ms), ms >= start); if cutter.open { let (from, to) = (cutter.from, cutter.to); self.choose(from, to); } },
+            None => {}
+        }
+        self.dirty = true;
+    }
+
+    /// A click on another cut opens that one, anywhere else the song goes on from there.
+    fn click_wave(&mut self, ms: u32) {
+        if let Some(n) = self.state.cuts.iter().position(|c| (c.0..c.1).contains(&ms)).filter(|n| self.state.cutter.as_ref().is_some_and(|c| c.old != Some(*n))) {
+            let (from, to) = self.state.cuts[n];
+            (self.state.cutter, self.trial) = (Some(Cutter { from, to, old: Some(n), end: true, open: true }), None);
+            self.dirty = true;
+        } else { self.seek(ms); }
+    }
+
+    /// Moves the end that was touched last.
+    fn nudge(&mut self, by: i32) {
+        let Some(cutter) = &self.state.cutter else { return };
+        let (from, to) = (cutter.from, cutter.to);
+        if cutter.end { self.choose(from, to.saturating_add_signed(by).max(from + cuts::SHORTEST)); } else { self.choose(from.saturating_add_signed(by).min(to.saturating_sub(cuts::SHORTEST)), to); }
+    }
+
+    /// Alt+S: the first press marks the beginning, the second the end, as in the plugin.
+    pub fn mark_cut(&mut self) {
+        if self.state.now.track.is_none() || self.state.mini { return; }
+        let at = self.state.position();
+        match self.marked.take().filter(|from| at > from + cuts::SHORTEST) {
+            None => { self.marked = Some(at); self.say(&format!("Начало: {}. Alt+S ещё раз отметит конец", cuts::time(at))); }
+            Some(from) => { self.state.cutter = Some(Cutter { from, to: at, old: None, end: true, open: true }); self.dirty = true; }
+        }
     }
 
     fn slide(&mut self, bar: Bar) {
         let part = |area: Rect, across: bool| if across { ((self.state.mouse.0 - area.x) / area.w).clamp(0.0, 1.0) } else { ((self.state.mouse.1 - area.y) / area.h).clamp(0.0, 1.0) };
         match bar {
-            Bar::Progress => { let ms = (part(player::progress(&self.state), true) * self.state.now.track.as_ref().map_or(0, |t| t.ms) as f32) as u32; self.state.now.position = Position { ms, at: 0, moving: false }; }
+            Bar::Progress => { let ms = self.under_mouse(3.0); self.state.now.position = Position { ms, at: 0, moving: false }; }
             Bar::Volume => { let v = (part(player::volume(&self.state), true) * 100.0).round() as u8; self.volume(v); }
             Bar::Side => { self.side_to = part(ui::side::lyrics_area(&self.state), false) * self.side_end(); self.state.side_scroll = self.side_to; self.touched = Some(Instant::now()); }
         }
@@ -822,24 +1029,62 @@ impl App {
 
     pub fn press(&mut self) {
         self.pressed = self.under();
+        if self.pressed == Some(Action::Wave) { return self.take(); }
         if let Some(Action::Slide(bar)) = self.pressed { self.drag = Some(bar); return self.slide(bar); }
+        if let Some(Action::Focus(field)) = self.pressed {
+            // the third press selects everything, as in a browser
+            let third = self.doubled.take().is_some_and(|t| t.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128);
+            self.pressed = None;
+            if self.state.focus != Some(field) { self.act(Action::Focus(field)); }
+            if !third { self.selecting = true; self.point_at(field, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0); } else { self.act(Action::Focus(field)); }
+            return;
+        }
         if !matches!(self.pressed, Some(Action::Focus(_) | Action::Nothing | Action::SaveDetails)) && self.state.focus.is_some() { self.state.focus = None; self.dirty = true; }
     }
 
+    /// Puts the caret of a field where the mouse is.
+    fn point_at(&mut self, field: Field, select: bool) {
+        let x = self.state.mouse.0;
+        let to = self.fields.iter().find(|f| f.0 == field).map_or(0, |(_, left, style, text)| self.assets.letter_at(text, *style, x - left));
+        self.state.inputs.entry(field).or_default().go(to, select);
+        self.dirty = true;
+    }
+
+    /// Lets the caret blink: it is seen at once after everything that is typed, and not while another program is in front.
+    fn watch_caret(&mut self) {
+        let now = self.state.focus.filter(|_| self.in_front).map(|field| (field, self.state.inputs.get(&field).cloned().unwrap_or_default()));
+        if now == self.caret { return; }
+        self.state.caret_hidden = now.is_none();
+        unsafe { match GetCaretBlinkTime() { pause if now.is_some() && pause != u32::MAX && pause > 0 => { SetTimer(Some(self.window), CARET, pause, None); } _ => { let _ = KillTimer(Some(self.window), CARET); } } }
+        self.caret = now;
+    }
+    pub fn blink(&mut self) { self.state.caret_hidden = !self.state.caret_hidden; self.dirty = true; }
+    pub fn leave(&mut self) { self.in_front = false; self.selecting = false; self.dirty |= self.state.focus.is_some(); }
+
     pub fn release(&mut self) {
+        if std::mem::take(&mut self.selecting) { return; }
+        if let Some(grab) = self.grab.take() { if let Grab::Click(ms) = grab { self.click_wave(ms); } return; }
         if let Some(bar) = self.drag.take() { if bar == Bar::Progress { let ms = self.state.now.position.ms; self.seek(ms); } return; }
         if let Some(action) = self.pressed.take() && self.under().as_ref() == Some(&action) { self.act(action); }
     }
 
-    pub fn double(&mut self) { if let Some(Action::Row(n)) = self.under() { self.play_row(n); } else { self.press(); } }
-    pub fn right_click(&mut self) { match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::CloseMenu) => self.act(Action::CloseMenu),
+    pub fn double(&mut self) {
+        match self.under() {
+            Some(Action::Row(n)) => self.play_row(n),
+            Some(Action::Wave) => { let (from, to) = cuts::part(&self.state.parts.marks, self.state.length(), self.under_mouse(0.0)); self.choose(from, to); }
+            Some(Action::Focus(field)) => { self.press(); self.selecting = false; self.state.inputs.entry(field).or_default().select_word(); self.doubled = Some(Instant::now()); }
+            _ => self.press(),
+        }
+    }
+    pub fn right_click(&mut self) { if self.grab.take().is_some() { return self.chosen(); } match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::CloseMenu) => self.act(Action::CloseMenu),
         _ if self.state.mouse.0 > ui::columns(&self.state).side && (ui::TOP..340.0).contains(&self.state.mouse.1) => self.act(Action::TrackMenu), _ => {} } }
 
     pub fn wheel(&mut self, steps: f32) {
+        if self.state.cutter.is_some() { return self.nudge(steps as i32 * 100); }
         if self.state.menu.is_some() || self.state.dialog || self.state.ask_update { return; }
         self.frame = if self.moving() { self.frame } else { Instant::now() };
         if self.under() == Some(Action::Slide(Bar::Volume)) { let v = (self.state.now.volume as f32 + steps * 5.0).clamp(0.0, 100.0) as u8; return self.volume(v); }
-        if self.state.mini || self.state.mouse.0 > ui::columns(&self.state).side - 16.0 { self.side_to = (self.side_to - steps * WHEEL).clamp(0.0, self.side_end()); self.touched = Some(Instant::now()); }
+        if self.state.mini || self.state.cinema || self.state.mouse.0 > ui::columns(&self.state).side - 16.0 { self.side_to = (self.side_to - steps * WHEEL).clamp(0.0, self.side_end()); self.touched = Some(Instant::now()); }
         else { self.scroll_to = (self.scroll_to - steps * WHEEL).clamp(0.0, self.page_end()); }
     }
 
@@ -864,16 +1109,13 @@ impl App {
         if self.state.menu.take().is_some() && action == Action::CloseMenu { return; }
         match action {
             Action::Home => self.go(Page::Home),
-            Action::Browse => { self.state.menu = None; self.go(Page::Home); }
             Action::Back => self.history(true),
             Action::Forward => self.history(false),
             Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),
             Action::Open(uri) if !uri.is_empty() => self.go(Page::List(uri)),
             Action::Focus(field) => {
                 if field == Field::Search { if self.state.page != Page::Search { self.go(Page::Search); } }
-                let input = self.state.inputs.entry(field).or_default();
-                input.go(usize::MAX);
-                input.all = self.state.focus != Some(field) && !input.text.is_empty();
+                self.state.inputs.entry(field).or_default().select_all();
                 self.state.focus = Some(field);
             }
             Action::Add => if let Some(list) = self.state.list() {
@@ -973,6 +1215,22 @@ impl App {
                 None => { let list = self.playing_list().map(|l| l.0.uri.clone()); if let Some(uri) = list { self.go(Page::List(uri)); if self.state.playing_row.is_some() { let _ = self.draw(); self.act(Action::ShowPlaying); } } }
             },
             Action::FoldLyrics => { self.state.lyrics_folded = !self.state.lyrics_folded; self.settings.folded = self.state.lyrics_folded; }
+            Action::ShowLyrics if self.state.side == Side::Lyrics && !self.state.lyrics_folded && !self.state.mini => self.act(Action::Cinema),
+            Action::SaveCut => if let Some(cutter) = self.state.cutter.take() {
+                if let Some(old) = cutter.old { self.state.cuts.remove(old); }
+                cuts::add(&mut self.state.cuts, (cutter.from, cutter.to));
+                self.keep_cuts();
+                self.say("Готово: этот кусок будет пропускаться");
+            },
+            Action::DeleteCut => if let Some(old) = self.state.cutter.take().and_then(|c| c.old) { self.state.cuts.remove(old); self.keep_cuts(); self.say("Кусок снова будет играть"); },
+            Action::TryCut => if let Some(cutter) = &self.state.cutter {
+                let (from, to) = (cutter.from, cutter.to);
+                self.seek(from.saturating_sub(3000));
+                (self.before, self.trial) = (from.checked_sub(3000), Some((from, to)));
+                if !self.state.now.playing { self.play_pause(); }
+            },
+            Action::CloseCut => (self.state.cutter, self.trial) = (None, None),
+            Action::Cinema => self.cinema(!self.state.cinema),
             Action::ShowLyrics => { self.show_side(Side::Lyrics); self.state.lyrics_folded = false; self.settings.folded = false; }
             Action::ShowQueue => { self.show_side(if self.state.side == Side::Queue { Side::Lyrics } else { Side::Queue }); self.send(Command::GetQueue); }
             Action::ShowDevices => { self.show_side(if self.state.side == Side::Devices { Side::Lyrics } else { Side::Devices }); self.ask(|api| api.devices(), Event::Devices); }
@@ -1013,7 +1271,7 @@ impl App {
             },
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); }
             Action::CacheFolder => system::open(&self.folder.join("soloist/cache").to_string_lossy()),
-            Action::Account => { let name = if self.state.me.name.is_empty() { "Аккаунт" } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), ("Выйти из аккаунта", "exitfull16", false, Action::SignOut)]); }
+            Action::Account => { let name = if self.state.me.name.is_empty() { "Аккаунт" } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), ("Выйти из аккаунта", "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
             Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; }
             Action::SignIn => {
                 let client = self.state.typed(Field::Client).trim().to_string();
@@ -1038,13 +1296,22 @@ impl App {
             Action::Close | Action::Quit => unsafe { let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)); },
             Action::FullScreen => self.full_screen(),
             Action::Mini => self.mini(),
-            Action::Row(_) | Action::Slide(_) | Action::CloseMenu | Action::Nothing | Action::Open(_) => {}
+            Action::Wave | Action::Row(_) | Action::Slide(_) | Action::CloseMenu | Action::Nothing | Action::Open(_) => {}
         }
     }
 
     fn show_side(&mut self, side: Side) { self.state.side = side; (self.state.side_scroll, self.side_to, self.sung) = (0.0, 0.0, None); }
 
+    /// The lyrics over the whole window, or the usual view.
+    fn cinema(&mut self, on: bool) {
+        self.state.cinema = on && self.state.now.track.is_some();
+        self.show_side(Side::Lyrics);
+        self.touched = None;
+        self.in_song = false; // the time between two pictures is another one
+    }
+
     fn full_screen(&mut self) {
+        self.cinema(self.full.is_none());
         unsafe {
             let mut now = RECT::default();
             let _ = GetWindowRect(self.window, &mut now);
@@ -1055,6 +1322,7 @@ impl App {
 
     /// Only the right column, above all windows; and back.
     fn mini(&mut self) {
+        self.state.cinema = false;
         unsafe {
             let mut now = RECT::default();
             let _ = GetWindowRect(self.window, &mut now);
@@ -1083,14 +1351,16 @@ impl App {
             let input = self.state.inputs.entry(field).or_default();
             let before = input.text.clone();
             match (key, control, letter) {
-                (BACK, ..) => input.erase(false),
-                (DELETE, ..) => input.erase(true),
-                (LEFT, ..) => { let to = if input.all { 0 } else { input.caret.saturating_sub(1) }; input.go(to) }
-                (RIGHT, ..) => { let to = if input.all { usize::MAX } else { input.caret + 1 }; input.go(to) }
-                (HOME, ..) => input.go(0),
-                (END, ..) => input.go(usize::MAX),
-                (_, true, 'A') => input.all = !input.text.is_empty(),
-                (_, true, 'C' | 'X') => { if input.all { system::copy(&input.text); if letter == 'X' { input.erase(true); } } }
+                (BACK | DELETE, ..) => { let to = input.beside(key == BACK, control); input.erase(to) }
+                (LEFT | RIGHT, ..) => {
+                    let (from, end) = input.selected();
+                    let to = if from < end && !shift { if key == LEFT { from } else { end } } else { input.beside(key == LEFT, control) };
+                    input.go(to, shift)
+                }
+                (HOME, ..) => input.go(0, shift),
+                (END, ..) => input.go(usize::MAX, shift),
+                (_, true, 'A') => input.select_all(),
+                (_, true, 'C' | 'X') => { let (from, end) = input.selected(); if from < end && field != Field::Key { system::copy(input.part(from, end)); if letter == 'X' { input.insert(""); } } }
                 (_, true, 'V') => input.insert(&system::paste()),
                 (TAB, ..) if self.state.dialog => self.state.focus = Some(if field == Field::Name { Field::About } else { Field::Name }),
                 (ENTER, ..) => match field { Field::Search => self.search(), Field::Client => self.act(Action::SignIn), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Find => self.state.focus = None },
@@ -1100,8 +1370,20 @@ impl App {
             if self.state.typed(field) != before { self.typed(field); }
             return true;
         }
+        if let Some(cutter) = self.state.cutter.as_mut().filter(|c| c.open) {
+            match key {
+                ESCAPE => self.act(Action::CloseCut),
+                ENTER => self.act(Action::SaveCut),
+                DELETE => self.act(Action::DeleteCut),
+                TAB => cutter.end = !cutter.end,
+                LEFT | RIGHT => { let step = if shift { 1000 } else { 100 }; self.nudge(if key == LEFT { -step } else { step }) }
+                SPACE => self.play_pause(),
+                _ => return false,
+            }
+            return true;
+        }
         match (key, control, letter) {
-            (ESCAPE, ..) => { if self.state.menu.take().is_none() && !std::mem::take(&mut self.state.ask_update) && !std::mem::take(&mut self.state.dialog) && self.full.is_some() { self.full_screen(); } }
+            (ESCAPE, ..) => { if self.state.menu.take().is_none() && !std::mem::take(&mut self.state.ask_update) && !std::mem::take(&mut self.state.dialog) { if self.full.is_some() { self.full_screen(); } else if self.state.cinema { self.cinema(false); } } }
             (SPACE, ..) => self.play_pause(),
             (F11, ..) => self.full_screen(),
             (LEFT, true, _) => self.skip(true),
@@ -1118,7 +1400,7 @@ impl App {
                 self.frame = Instant::now();
                 self.scroll_to = (self.scroll_to + match key { UP => -ui::playlist::ROW, DOWN => ui::playlist::ROW, PAGE_UP => -page, PAGE_DOWN => page, HOME => -1e6, _ => 1e6 }).clamp(0.0, self.page_end());
             }
-            _ => { let _ = shift; return false; }
+            _ => return false,
         }
         true
     }

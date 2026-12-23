@@ -20,7 +20,7 @@ pub enum Event {
     Picture(PictureKey, Option<Vec<u8>>), Sound(Heard), Files(HashMap<String, PathBuf>),
     /// The file with this number has come to its end, or could not be played.
     FileDone(usize, bool),
-    Lyrics(String, Lyrics), Themes, Update, Idle, Press(Press),
+    Lyrics(String, Lyrics), Parts(String, Parts, bool), Themes, Update, Idle, Press(Press),
     Me(Reply<Card>), Playlists(Reply<Vec<Card>>), Recent(Reply<Vec<Track>>), List(String, Reply<List>), Artist(String, Reply<(Card, Vec<Card>)>), Found(Reply<Found>),
     Saved(String, Reply<bool>), Devices(Reply<Vec<Device>>), SignedIn(Reply<()>), Started(Reply<()>),
     /// A list was changed on Spotify's side.

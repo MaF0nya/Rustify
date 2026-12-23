@@ -174,7 +174,7 @@ fn put_light(surface: &IDCompositionSurface, width: i32, height: i32, light: &[u
     put(surface, width, height, &light.iter().flat_map(|l| [*l; 4]).collect::<Vec<_>>())
 }
 
-fn put(surface: &IDCompositionSurface, width: i32, height: i32, pixels: &[u8]) -> Result<()> {
+pub fn put(surface: &IDCompositionSurface, width: i32, height: i32, pixels: &[u8]) -> Result<()> {
     let mut result = Ok(());
     draw_on(surface, |context| unsafe {
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };

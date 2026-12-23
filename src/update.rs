@@ -1,4 +1,4 @@
-//! New versions. The user's own computer gives them away (`--share`), the copy of a friend fetches them (`--look`)
+//! New versions. The client on the user's own computer gives them away, the copy of a friend fetches them (`--look`)
 //! and puts them in place (`--replace`). Both computers find each other by the key of the first one, wherever it is.
 use crate::system::{self, log, name};
 use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets};
@@ -20,6 +20,7 @@ pub fn number(version: &str) -> Option<[u32; 3]> { version.trim().split('.').map
 
 /// The newest `Rustify-1.2.3.exe` in a folder.
 fn newest(folder: &Path) -> Option<(String, PathBuf)> {
+    if folder.join("hold").exists() { return None; } // the user does not want to share it yet
     std::fs::read_dir(folder).ok()?.flatten().filter_map(|f| {
         let version = f.file_name().to_str()?.strip_prefix("Rustify-")?.strip_suffix(".exe")?.to_string();
         number(&version).map(|_| (version, f.path()))
@@ -104,10 +105,23 @@ pub fn replace(home: &Path) {
     let _ = start();
 }
 
-/// `--share`: gives the newest program in the folder `share` to every copy that has an older one.
-pub fn share(home: &Path) {
-    let folder = home.join("share");
-    system::open_log(&folder.join("share.log"));
+/// Whether the friend has the newest program in the folder `share` already: then there is nothing to share.
+fn taken(folder: &Path) -> bool {
+    let taken = std::fs::read_to_string(folder.join("taken.txt")).unwrap_or_default();
+    newest(folder).is_none_or(|f| number(&taken) >= number(&f.0))
+}
+
+/// On the user's own computer: looks once a minute whether there is something to share.
+pub fn share_new(home: PathBuf) {
+    std::thread::spawn(move || loop {
+        share(&home.join("share"));
+        std::thread::sleep(Duration::from_secs(60));
+    });
+}
+
+/// Gives the newest program in the folder `share` to the friend's copy, and ends when that copy has it.
+fn share(folder: &Path) {
+    if taken(folder) { return; }
     let secret = format!("{} share", name());
     let key = system::read_secret(&secret).and_then(|s| s.parse::<SecretKey>().ok()).unwrap_or_else(|| {
         let key = SecretKey::generate();
@@ -119,29 +133,36 @@ pub fn share(home: &Path) {
         let door = loop {
             match Endpoint::builder(presets::N0).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).bind().await {
                 Ok(door) => break door,
-                Err(e) => { log(&format!("no net: {e}")); tokio::time::sleep(Duration::from_secs(30)).await; }
+                Err(e) => { log(&format!("share: no net: {e}")); tokio::time::sleep(Duration::from_secs(30)).await; }
             }
         };
-        log("ready");
+        log("share: ready");
         while let Some(guest) = door.accept().await {
-            let folder = folder.clone();
-            tokio::spawn(async move { if let Err(e) = give(guest, &folder).await { log(&format!("a guest was lost: {e}")); } });
+            let (folder, door) = (folder.to_path_buf(), door.clone());
+            tokio::spawn(async move {
+                if let Err(e) = give(guest, &folder).await { log(&format!("share: a guest was lost: {e}")); }
+                if taken(&folder) { log("share: the newest version has arrived, the end"); door.close().await; }
+            });
         }
     });
 }
+
+fn new_is_there(folder: &Path, have: &str) -> bool { newest(folder).is_some_and(|f| number(have) >= number(&f.0)) }
 
 async fn give(guest: iroh::endpoint::Incoming, folder: &Path) -> Result<(), Problem> {
     let link = guest.await?;
     let (mut send, mut question) = link.accept_bi().await?;
     let have = String::from_utf8(question.read_to_end(32).await?)?;
     let new = newest(folder).filter(|f| number(&have).is_some_and(|have| number(&f.0) > Some(have)));
-    log(&format!("{} asks, has {have:?}, gets {:?}", link.remote_id().fmt_short(), new.as_ref().map(|f| &f.0)));
+    log(&format!("share: {} asks, has {have:?}, gets {:?}", link.remote_id().fmt_short(), new.as_ref().map(|f| &f.0)));
     if let Some((version, file)) = new {
         send.write_all(format!("{version}\n").as_bytes()).await?;
         send.write_all(&std::fs::read(file)?).await?;
     }
     send.finish()?;
     link.closed().await; // the guest closes when it has everything
+    // it counts as taken only when the guest comes again and says that it has it
+    if new_is_there(folder, &have) { std::fs::write(folder.join("taken.txt"), &have)?; }
     Ok(())
 }
 
@@ -176,6 +197,21 @@ mod tests {
         assert_eq!(waiting(&home), None);
         put("Rustify-900.10.1.exe");
         assert_eq!(waiting(&home).unwrap().0, "900.10.1");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn sharing_ends_when_the_newest_version_is_there() {
+        let home = place("taken");
+        assert!(taken(&home)); // nothing to share
+        std::fs::write(home.join("Rustify-1.0.9.exe"), "MZ").unwrap();
+        assert!(!taken(&home) && !new_is_there(&home, "1.0.8") && !new_is_there(&home, "rubbish") && new_is_there(&home, "1.0.9"));
+        std::fs::write(home.join("taken.txt"), "1.0.9").unwrap();
+        assert!(taken(&home));
+        std::fs::write(home.join("Rustify-1.0.10.exe"), "MZ").unwrap();
+        assert!(!taken(&home));
+        std::fs::write(home.join("hold"), "").unwrap();
+        assert!(taken(&home) && newest(&home).is_none());
         std::fs::remove_dir_all(home).unwrap();
     }
 

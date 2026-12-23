@@ -1,6 +1,7 @@
 //! The window itself: a frame without a system title bar, and the three layers in it.
 //! From the bottom up: the sky, the turning cover, the interface. Windows puts them together, so only
 //! what changes is drawn.
+use crate::backdrop::Backdrop;
 use crate::sky_layer::SkyLayer;
 use std::mem::size_of;
 use windows::Win32::Foundation::*;
@@ -77,6 +78,7 @@ pub struct Layers {
     pub composition: IDCompositionDesktopDevice,
     target: Option<IDCompositionTarget>,
     pub sky: SkyLayer,
+    pub backdrop: Backdrop,
     pub cover: IDCompositionVisual2,
     interface: IDCompositionVisual2,
     surface: Option<(IDCompositionSurface, (i32, i32))>,
@@ -94,9 +96,10 @@ impl Layers {
             let target = composition.CreateTargetForHwnd(window, true)?;
             let (root, cover, interface) = (composition.CreateVisual()?, composition.CreateVisual()?, composition.CreateVisual()?);
             let sky = SkyLayer::create(&composition)?;
-            for layer in [&sky.root, &cover, &interface] { root.AddVisual(layer, false, None)?; }
+            let backdrop = Backdrop::create(&composition)?;
+            for layer in [&sky.root, &backdrop.root, &cover, &interface] { root.AddVisual(layer, false, None)?; }
             target.SetRoot(&root)?;
-            Ok(Layers { device, dxgi, composition, target: Some(target), sky, cover, interface, surface: None })
+            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, cover, interface, surface: None })
         }
     }
 

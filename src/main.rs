@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod assets;
+mod backdrop;
+mod cuts;
 mod disk;
 mod draw;
+mod listen;
 mod lyrics;
 mod model;
 mod panel;
@@ -99,8 +102,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 let _ = ScreenToClient(window, &mut at);
                 let shape = match with(|app| ui::hit(&app.state, at.x as f32 / app.scale(), at.y as f32 / app.scale())).flatten() {
                     // the buttons of the window have an arrow everywhere in Windows, a row is played by a double click
-                    None | Some(Action::Nothing | Action::CloseMenu | Action::CloseDialog | Action::Row(_) | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
+                    None | Some(Action::Nothing | Action::CloseMenu | Action::CloseDialog | Action::CloseCut | Action::Row(_) | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
                     Some(Action::Focus(_)) => IDC_IBEAM,
+                    Some(Action::Wave) => IDC_SIZEWE,
                     Some(Action::Open(uri)) if uri.is_empty() => IDC_ARROW,
                     _ => IDC_HAND,
                 };
@@ -111,16 +115,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
             WM_LBUTTONDOWN => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.press() }); DONE }
             WM_LBUTTONDBLCLK => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.double() }); DONE }
             WM_LBUTTONUP => { let _ = ReleaseCapture(); with(|app| { app.mouse(at.x as f32, at.y as f32); app.release() }); DONE }
-            WM_RBUTTONUP => { with(|app| { app.mouse(at.x as f32, at.y as f32); app.right_click() }); DONE }
+            WM_RBUTTONDOWN => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.right_press() }); DONE }
+            WM_RBUTTONUP => { let _ = ReleaseCapture(); with(|app| { app.mouse(at.x as f32, at.y as f32); app.right_click() }); DONE }
             WM_XBUTTONUP => { let back = a.0 >> 16 & 0xffff == 1; with(|app| app.act(if back { Action::Back } else { Action::Forward })); LRESULT(1) }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if a.0 as u32 == HTMAXBUTTON => DONE,
             WM_NCLBUTTONUP if a.0 as u32 == HTMAXBUTTON => { let _ = ShowWindow(window, if IsZoomed(window).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); DONE }
             WM_MOUSEWHEEL => { let steps = (a.0 >> 16) as i16 as f32 / 120.0; with(|app| app.wheel(steps)); DONE }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let (control, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+                if alt && a.0 as u8 == b'S' { with(|app| app.mark_cut()); return DONE; }
                 if alt { if let Some(action) = match VIRTUAL_KEY(a.0 as u16) { VK_LEFT => Some(Action::Back), VK_RIGHT => Some(Action::Forward), _ => None } { with(|app| app.act(action)); return DONE; } return usual(); }
                 if with(|app| app.key(a.0 as u32, control, shift)) == Some(true) { DONE } else { usual() }
             }
+            WM_SYSCHAR if a.0 != VK_SPACE.0 as usize => DONE, // else Windows beeps at Alt+S
             WM_CHAR => { with(|app| app.letter(a.0 as u16)); DONE }
             WM_TIMER => {
                 with(|app| match a.0 {
@@ -130,12 +137,16 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::JOIN => app.join(),
                     app::RETRY => app.retry(),
                     app::LATER => app.later(),
+                    app::CARET => app.blink(),
+                    app::SING => app.sing(),
+                    app::LEAP => { let _ = KillTimer(Some(window), app::LEAP); app.tick() }
                     _ => app.search(),
                 });
                 DONE
             }
             work::WAKE => { with(|app| app.events()); DONE }
             WM_SETFOCUS => { with(|app| app.focus()); DONE }
+            WM_KILLFOCUS => { with(|app| app.leave()); DONE }
             WM_POWERBROADCAST if a.0 as u32 == PBT_APMRESUMEAUTOMATIC => { SetTimer(Some(window), app::RETRY, 5000, None); LRESULT(1) }
             WM_ERASEBKGND => LRESULT(1),
             WM_CLOSE => {
@@ -158,12 +169,12 @@ fn main() -> Result<()> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         // the file that was given away: it puts itself on this computer and starts from there
         let Some(folder) = setup::home() else { setup::install(); return Ok(()) };
-        for (word, work) in [("--share", update::share as fn(&std::path::Path)), ("--look", update::look), ("--replace", update::replace), ("--uninstall", setup::remove)] { if has(word) { work(&folder); return Ok(()); } }
+        for (word, work) in [("--look", update::look as fn(&std::path::Path)), ("--replace", update::replace), ("--uninstall", setup::remove)] { if has(word) { work(&folder); return Ok(()); } }
         let store = store::Store { folder: folder.join("data") };
         #[cfg(not(feature = "demo"))]
         let demo = None;
         #[cfg(feature = "demo")]
-        let demo = if has("--sheet") { Some(model::sheet()) } else if has("--demo") { Some(model::demo()) } else { None };
+        let demo = if has("--sing") { Some(model::song()) } else if has("--sheet") { Some(model::sheet()) } else if has("--demo") { Some(model::demo()) } else { None };
         let live = demo.is_none();
         if live && !only_one() { return Ok(()); }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(system::name()));

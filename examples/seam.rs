@@ -2,6 +2,9 @@
 //! Two own windows stand side by side on the second monitor, over everything else: on the left a black one with the
 //! real starry-sky over it, on the right the sky of Rustify. In every frame of the monitor the heads of the
 //! stars are looked for in both windows and compared with the formula. Nothing outside of the two windows is read.
+#[path = "../src/backdrop.rs"]
+#[allow(dead_code)]
+mod backdrop;
 #[path = "../src/sky_layer.rs"]
 #[allow(dead_code)]
 mod sky_layer;

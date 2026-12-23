@@ -3,6 +3,7 @@ use super::*;
 pub fn draw(ui: &Ui) {
     let (d, middle) = (ui.d, 32.0);
     window_buttons(ui);
+    if ui.s.cinema { return; }
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
     ui.button("dots16", (32.7, middle), 20.0, 40.0, ui.text(), Action::WindowMenu);
     if ui.s.update {
@@ -33,9 +34,7 @@ pub fn draw(ui: &Ui) {
     if focused { d.border(field, 24.0, 1.8, ui.text()); }
     d.icon("search24", (field.x + 23.6, middle), 24.0, if focused || ui.on(&Action::Focus(Field::Search)) { ui.text() } else { ui.dim() });
     ui.hit(field, Action::Focus(Field::Search));
-    ui.field(Field::Search, rect(field.x + 47.3, field.y, field.w - 145.0, 48.0), NAME, "Что хочешь включить?");
-    d.fill(rect(field.right() - 52.6, middle - 12.0, 0.9, 24.0), 0.0, ui.dim().fade(0.5));
-    ui.button("browse24", (field.right() - 28.2, middle), 24.0, 40.0, ui.dim(), Action::Browse);
+    ui.field(Field::Search, rect(field.x + 47.3, field.y, field.w - 71.0, 48.0), NAME, "Что хочешь включить?");
 
     let account = (ui.s.width - 162.87, middle);
     d.circle(account, if ui.on(&Action::Account) { 25.0 } else { 24.0 }, ui.t.card.into());

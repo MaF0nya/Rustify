@@ -13,7 +13,7 @@ use windows::core::{HSTRING, Result};
 pub struct FileSound(MediaPlayer);
 
 /// Spotify's volume, measured: 50 dB from 100 down to 10, from there straight to silence. A file has to be as loud as a song.
-fn loudness(volume: u8) -> f64 {
+pub fn loudness(volume: u8) -> f64 {
     let v = volume as f64 / 100.0;
     10f64.powf(2.5 * (v.max(0.1) - 1.0)) * (v * 10.0).min(1.0)
 }

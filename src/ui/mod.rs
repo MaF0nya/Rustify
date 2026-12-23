@@ -1,4 +1,6 @@
 //! The interface. Every part draws itself and notes in `hits` what can be pressed where; the last note wins.
+pub mod cinema;
+pub mod cut;
 mod front;
 pub mod pages;
 pub mod player;
@@ -19,11 +21,14 @@ pub const NAME: Style = style(Face::Text, 16);
 
 pub struct Ui<'a> {
     pub d: &'a Draw<'a>, pub s: &'a State, pub t: &'a Theme, pub hits: RefCell<Vec<(Rect, Action)>>, hover: Option<Action>,
-    side_height: Cell<f32>, page_height: Cell<f32>, line: Cell<Option<(usize, f32)>>, bars: Cell<Option<(f32, f32)>>,
+    side_height: Cell<f32>, page_height: Cell<f32>, line: Cell<Option<(usize, f32, f32)>>, bars: Cell<Option<(f32, f32)>>, fields: RefCell<Vec<Written>>,
 }
 
-/// What the picture tells about itself: what can be pressed, how high its parts are, where the sung line and the jumping bars are.
-pub struct Drawn { pub hits: Vec<(Rect, Action)>, pub side_height: f32, pub page_height: f32, pub line: Option<(usize, f32)>, pub bars: Option<(f32, f32)> }
+/// The text in a field: where it begins, how it looks, and what it is.
+pub type Written = (Field, f32, Style, String);
+
+/// What the picture tells about itself: what can be pressed, how high its parts are, where the sung line and the jumping bars are, and the texts in the fields.
+pub struct Drawn { pub hits: Vec<(Rect, Action)>, pub side_height: f32, pub page_height: f32, pub line: Option<(usize, f32, f32)>, pub bars: Option<(f32, f32)>, pub fields: Vec<Written> }
 
 /// Where the columns are, in units. The right column keeps its width, the left one takes the rest.
 #[derive(Clone, Copy)]
@@ -35,6 +40,9 @@ pub const DESIGN_WIDTH: f32 = 960.0 / ZOOM; // the window on the user's screensh
 pub const TOP: f32 = 64.0; // the height of the top bar
 
 impl<'a> Ui<'a> {
+    fn new(state: &'a State, d: &'a Draw<'a>, theme: &'a Theme) -> Ui<'a> {
+        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), hover: hit(state, state.mouse.0, state.mouse.1), side_height: Cell::new(0.0), page_height: Cell::new(0.0), line: Cell::new(None), bars: Cell::new(None), fields: Default::default() }
+    }
     pub fn text(&self) -> Color { self.t.text.into() }
     pub fn dim(&self) -> Color { self.t.subtext.into() }
     pub fn accent(&self) -> Color { self.t.button.into() }
@@ -75,16 +83,18 @@ impl<'a> Ui<'a> {
         let input = if field == Field::Key { &hidden } else { input };
         let focused = self.s.focus == Some(field);
         self.hit(area, Action::Focus(field));
-        if input.text.is_empty() { d.text(hint, style, area, self.dim()); if focused { self.caret(area, area.x, style); } return; }
-        if !focused { d.text(&input.text, style, area, self.text()); return; }
+        let caret_seen = focused && !self.s.caret_hidden;
+        if input.text.is_empty() { d.text(hint, style, area, self.dim()); if caret_seen { self.caret(area, area.x, style); } return; }
         // the text moves to the left when its caret would leave the field
-        let whole = d.width(&input.text, style);
-        let caret = d.width(&format!("{}|", input.before()), style) - d.width("|", style);
-        let left = (caret - area.w + 4.0).max(0.0);
+        let to = |letter: usize| d.width(&format!("{}|", input.part(0, letter)), style) - d.width("|", style);
+        let left = if focused { (to(input.caret) - area.w + 4.0).max(0.0) } else { 0.0 };
+        self.fields.borrow_mut().push((field, area.x - left, style, input.text.clone()));
+        if !focused { d.text(&input.text, style, area, self.text()); return; }
+        let (from, end) = input.selected();
         d.clipped(area, || {
-            if input.all { d.fill(rect(area.x, area.center().1 - 11.0, whole, 22.0), 2.0, self.accent().fade(0.35)); }
-            d.text(&input.text, style, rect(area.x - left, area.y, whole + 20.0, area.h), self.text());
-            if !input.all { self.caret(area, area.x + caret - left, style); }
+            if from < end { d.fill(rect(area.x + to(from) - left, area.center().1 - 11.0, to(end) - to(from), 22.0), 2.0, self.accent().fade(0.35)); }
+            d.text(&input.text, style, rect(area.x - left, area.y, d.width(&input.text, style) + 20.0, area.h), self.text());
+            if from == end && caret_seen { self.caret(area, area.x + to(end) - left, style); }
         });
     }
     fn caret(&self, area: Rect, x: f32, style: Style) { self.d.fill(rect(x, area.center().1 - style.size() * 0.65, 1.0, style.size() * 1.3), 0.0, self.text()); }
@@ -99,21 +109,31 @@ pub fn columns(state: &State) -> Columns {
 pub fn page_area(state: &State) -> Rect { let c = columns(state); rect(8.0, TOP, c.right + 16.0, state.height - 8.0 - TOP) }
 
 pub fn draw(state: &State, d: &Draw, theme: &Theme) -> Drawn {
-    let ui = Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), hover: hit(state, state.mouse.0, state.mouse.1), side_height: Cell::new(0.0), page_height: Cell::new(0.0), line: Cell::new(None), bars: Cell::new(None) };
-    if !state.mini {
-        if state.no_key { front::key(&ui); }
-        else if !state.signed_in { front::welcome(&ui); }
-        else if state.unpaired { front::pair(&ui); }
-        else { match &state.page { Page::List(_) => playlist::draw(&ui), Page::Home => pages::home(&ui), Page::Search => pages::search(&ui), Page::Artist(uri) => pages::artist(&ui, uri) } }
-    }
-    side::draw(&ui);
-    player::draw(&ui);
+    let ui = Ui::new(state, d, theme);
+    if state.cinema { cinema::draw(&ui); } else { window(&ui); }
     top_bar::draw(&ui);
     front::message(&ui);
     if state.dialog { front::details(&ui); }
     if state.ask_update { front::update(&ui); }
+    if let Some(cutter) = state.cutter.as_ref().filter(|c| c.open) { cut::window(&ui, cutter); }
     if let Some(menu) = &state.menu { front::menu(&ui, menu); }
-    Drawn { hits: ui.hits.into_inner(), side_height: ui.side_height.get(), page_height: ui.page_height.get(), line: ui.line.get(), bars: ui.bars.get() }
+    Drawn { hits: ui.hits.into_inner(), side_height: ui.side_height.get(), page_height: ui.page_height.get(), line: ui.line.get(), bars: ui.bars.get(), fields: ui.fields.into_inner() }
 }
+
+/// The page, the lyrics and the player.
+fn window(ui: &Ui) {
+    let state = ui.s;
+    if !state.mini {
+        if state.no_key { front::key(ui); }
+        else if !state.signed_in { front::welcome(ui); }
+        else if state.unpaired { front::pair(ui); }
+        else { match &state.page { Page::List(_) => playlist::draw(ui), Page::Home => pages::home(ui), Page::Search => pages::search(ui), Page::Artist(uri) => pages::artist(ui, uri) } }
+    }
+    side::draw(ui);
+    player::draw(ui);
+}
+
+/// Draws only the lyrics, to renew the line that is sung.
+pub fn lyrics(state: &State, d: &Draw, theme: &Theme) { let ui = Ui::new(state, d, theme); if state.cinema { cinema::lyrics(&ui) } else { side::lyrics(&ui) } }
 
 pub fn hit(state: &State, x: f32, y: f32) -> Option<Action> { state.hits.iter().rev().find(|h| h.0.holds(x, y)).map(|h| h.1.clone()) }

@@ -1,10 +1,10 @@
 use super::*;
 
 /// The middle of the round cover, in units; its picture lies in a layer below the interface.
-pub fn cover(state: &State) -> ((f32, f32), f32) { ((694.48 + columns(state).shift, 179.84), 110.0) }
+pub fn cover(state: &State) -> ((f32, f32), f32) { if state.cinema { return cinema::cover(state); } ((694.48 + columns(state).shift, 179.84), 110.0) }
 
 /// The places of the two sliders.
-pub fn progress(state: &State) -> Rect { rect(570.56 + columns(state).shift, 343.53, 240.09, 4.0) }
+pub fn progress(state: &State) -> Rect { if state.cinema { return cinema::progress(state); } rect(570.56 + columns(state).shift, 343.53, 240.09, 4.0) }
 pub fn volume(state: &State) -> Rect { rect(645.37 + columns(state).shift, 415.53, 102.22, 4.0) }
 
 pub fn draw(ui: &Ui) {
@@ -23,23 +23,8 @@ pub fn draw(ui: &Ui) {
     let (icon, color, action) = if ui.s.now.saved { ("saved16", ui.accent(), Action::Save) } else if ui.s.is_mine(&track.uri) { ("saved16", ui.accent(), Action::TrackMenu) } else { ("save16", ui.dim(), Action::Save) };
     ui.button(icon, (left + name + 30.3, 311.89), 16.0, 28.0, color, action);
 
-    let middle = 690.56 + shift;
-    let (at, line) = (ui.s.position(), 345.83);
-    d.text_at(&clock(at), SMALL.even(), rect(middle - 180.0, line - 9.0, 52.7, 18.0), ui.dim(), Align::Right);
-    d.text(&clock(track.ms + 500), SMALL.even(), rect(middle + 127.83, line - 9.0, 52.7, 18.0), ui.dim());
-    ui.slider(progress(ui.s), at as f32 / track.ms.max(1) as f32, Bar::Progress);
-
-    let line = 370.33;
-    let shuffled = ui.s.now.shuffle;
-    ui.button("shuffle16", (middle - 88.57, line), 16.0, 32.0, if shuffled { ui.accent() } else { ui.dim() }, Action::Shuffle);
-    if shuffled { d.circle((middle - 88.57, line + 14.0), 2.0, ui.accent()); }
-    ui.button("previous16", (middle - 47.7, line), 16.0, 32.0, ui.dim(), Action::Previous);
-    d.circle((middle, line), if ui.on(&Action::PlayPause) { 16.8 } else { 16.0 }, WHITE);
-    d.icon(if ui.s.now.playing { "pause16" } else { "play16" }, (middle, line), 16.0, Color(ui.t.sky_bottom, 1.0));
-    ui.hit(Rect::around((middle, line), 32.0, 32.0), Action::PlayPause);
-    ui.button("next16", (middle + 47.8, line), 16.0, 32.0, ui.dim(), Action::Next);
-    if ui.s.now.repeat == Repeat::Off { ui.button("cross16", (middle + 87.66, line), 16.0, 32.0, ui.dim(), Action::Remove); }
-    else { ui.button(if ui.s.now.repeat == Repeat::Track { "repeat116" } else { "repeat16" }, (middle + 87.66, line), 16.0, 32.0, ui.accent(), Action::Repeat); d.circle((middle + 87.66, line + 14.0), 2.0, ui.accent()); }
+    times(ui, progress(ui.s));
+    buttons(ui, 690.56 + shift, 370.33);
 
     let line = 417.93;
     for (name, x, side, action) in [("microphone16", 530.8, None, Action::ShowLyrics), ("queue16", 563.23, Some(crate::model::Side::Queue), Action::ShowQueue), ("devices16", 595.67, Some(crate::model::Side::Devices), Action::ShowDevices)] {
@@ -53,4 +38,28 @@ pub fn draw(ui: &Ui) {
     d.text(&format!("{volume}%"), BODY, rect(756.73 + shift, line - 10.0, 50.0, 20.0), ui.dim());
     ui.button("pip16", (818.4 + shift, line), 16.0, 30.0, ui.dim(), Action::Mini);
     ui.button("fullscreen16", (851.22 + shift, line), 16.0, 30.0, ui.dim(), Action::FullScreen);
+}
+
+/// The slider of the song with the times at its ends.
+pub fn times(ui: &Ui, area: Rect) {
+    let (d, at, ms) = (ui.d, ui.s.position(), ui.s.now.track.as_ref().map_or(0, |t| t.ms));
+    let top = area.y - 6.7;
+    d.text_at(&clock(at), SMALL.even(), rect(area.x - 60.0, top, 52.7, 18.0), ui.dim(), Align::Right);
+    d.text(&clock(ms + 500), SMALL.even(), rect(area.right() + 7.74, top, 52.7, 18.0), ui.dim());
+    cut::bar(ui, area);
+}
+
+/// Shuffle, back, play, on, and remove or repeat.
+pub fn buttons(ui: &Ui, middle: f32, line: f32) {
+    let d = ui.d;
+    let shuffled = ui.s.now.shuffle;
+    ui.button("shuffle16", (middle - 88.57, line), 16.0, 32.0, if shuffled { ui.accent() } else { ui.dim() }, Action::Shuffle);
+    if shuffled { d.circle((middle - 88.57, line + 14.0), 2.0, ui.accent()); }
+    ui.button("previous16", (middle - 47.7, line), 16.0, 32.0, ui.dim(), Action::Previous);
+    d.circle((middle, line), if ui.on(&Action::PlayPause) { 16.8 } else { 16.0 }, WHITE);
+    d.icon(if ui.s.now.playing { "pause16" } else { "play16" }, (middle, line), 16.0, Color(ui.t.sky_bottom, 1.0));
+    ui.hit(Rect::around((middle, line), 32.0, 32.0), Action::PlayPause);
+    ui.button("next16", (middle + 47.8, line), 16.0, 32.0, ui.dim(), Action::Next);
+    if ui.s.now.repeat == Repeat::Off { ui.button("cross16", (middle + 87.66, line), 16.0, 32.0, ui.dim(), Action::Remove); }
+    else { ui.button(if ui.s.now.repeat == Repeat::Track { "repeat116" } else { "repeat16" }, (middle + 87.66, line), 16.0, 32.0, ui.accent(), Action::Repeat); d.circle((middle + 87.66, line + 14.0), 2.0, ui.accent()); }
 }

@@ -1,6 +1,6 @@
-﻿# Выпускает новую версию: проверяет, собирает и кладёт её в папку share. Оттуда её берёт раздача, и у друга появляется «Доступно обновление».
-# pwsh -File tools\release.ps1 [-Version 1.2.3]     без номера последняя цифра растёт на единицу
-param([string]$Version)
+﻿# Выпускает новую версию: проверяет, собирает и ставит её тебе. Другу она уходит только с -ForFriend: тогда у него появляется «Доступно обновление».
+# pwsh -File tools\release.ps1 [-Version 1.2.3] [-ForFriend]     без номера последняя цифра растёт на единицу
+param([string]$Version, [switch]$ForFriend)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 if (git status --porcelain) { throw 'Есть незаписанные правки: сначала git commit' }
@@ -19,9 +19,15 @@ try {
     $done = $true
 } finally { if (-not $done) { [IO.File]::WriteAllText("$PWD\Cargo.toml", $toml); cargo metadata --format-version 1 --offline *> $null } }
 New-Item -ItemType Directory -Force share | Out-Null
+if (-not $ForFriend) { Set-Content share\hold 'Пока этот файл здесь, другу ничего не отдаётся. Снимает его: pwsh -File tools\release.ps1 -ForFriend' }
 Copy-Item $program share\part -Force
 Copy-Item $program share\Rustify-Setup.exe -Force
 Move-Item share\part "share\Rustify-$Version.exe"
 Get-ChildItem share\Rustify-*.*.*.exe | Sort-Object { [version]($_.BaseName -replace 'Rustify-') } | Select-Object -SkipLast 3 | Remove-Item
 if (git status --porcelain) { git commit -qam "Версия $Version" -m 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>' }
-"Версия $Version выложена. Файл для друга: $PWD\share\Rustify-Setup.exe"
+# и свой клиент: работающую программу можно только переименовать, новая откроется при следующем запуске
+Remove-Item Rustify.old.exe -ErrorAction SilentlyContinue
+if (Test-Path Rustify.exe) { Rename-Item Rustify.exe Rustify.old.exe }
+Copy-Item $program Rustify.exe
+if ($ForFriend) { Remove-Item share\hold -ErrorAction SilentlyContinue; "Версия $Version выложена, друг получит её сам, пока у тебя открыт Rustify. Файл для установки: $PWD\share\Rustify-Setup.exe" }
+else { "Версия $Version стоит у тебя, другу она не отправляется" }

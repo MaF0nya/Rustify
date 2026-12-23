@@ -154,6 +154,16 @@ impl Assets {
         }
     }
 
+    /// The letter of a one-line text before which a caret would stand at `x`.
+    pub fn letter_at(&self, text: &str, style: Style, x: f32) -> usize {
+        let Ok(layout) = self.layout(text, style, 10_000.0, None) else { return 0 };
+        let (mut behind, mut inside, mut place) = Default::default();
+        let mut about = DWRITE_HIT_TEST_METRICS::default();
+        unsafe { if layout.HitTestPoint(x, 1.0, &mut behind, &mut inside, &mut about).is_err() { return 0; } }
+        place += about.textPosition as usize + if behind.as_bool() { about.length as usize } else { 0 };
+        text.chars().scan(0, |units, c| { *units += c.len_utf16(); Some(*units) }).take_while(|units| *units <= place).count()
+    }
+
     /// Forgets pictures that were not shown lately when they take more than 32 MB.
     pub fn tidy(&self) {
         let mut pictures = self.pictures.borrow_mut();
