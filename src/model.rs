@@ -225,6 +225,7 @@ pub fn many(n: u32, one: &str, few: &str, many: &str) -> String {
 }
 
 /// A made-up playlist, to look at the window without an account. Its covers are cut from assets/demo.png.
+#[cfg(any(test, feature = "demo"))]
 pub fn demo() -> State {
     let cut = |x, y, w, h| format!("demo:{x},{y},{w},{h}");
     let named = |name: &str| Named { name: name.into(), uri: String::new() };
@@ -247,6 +248,7 @@ pub fn demo() -> State {
 }
 
 /// The demonstration with names in many scripts and a line that is being sung.
+#[cfg(any(test, feature = "demo"))]
 pub fn sheet() -> State {
     let mut state = demo();
     let names = ["Ёжик и ёлка — «Ночь» № 5", "Звёзды 🌌✨ падают 😴🔥", "أغنية عربية جميلة", "夜に駆ける・星空の歌", "한국어 노래 제목", "שיר בעברית", "Ελληνικό τραγούδι", "เพลงไทยเพราะมาก", "Zażółć gęślą jaźń ƒ ß ñ", "Příliš žluťoučký kůň"];

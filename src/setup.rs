@@ -1,15 +1,17 @@
 //! How the program puts itself on a computer and takes itself away again. The one file that is given away is the program itself.
 use crate::system::{self, name};
 use crate::update::MINE;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::UI::Shell::{IShellLinkW, PropertiesSystem::IPropertyStore, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Interface, Result, w};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 macro_rules! theme { ($name:literal) => { ($name, include_str!(concat!("../themes/", $name, ".ini"))) } }
 const THEMES: [(&str, &str); 7] = [theme!("Звёздная ночь"), theme!("Cotton-candy"), theme!("Forest"), theme!("Galaxy"), theme!("Orange"), theme!("Sky"), theme!("Sunrise")];
@@ -100,32 +102,104 @@ pub fn remove(home: &Path) {
 const FAMILIES: [(&str, [&str; 2]); 2] = [("SpotifyMixUI", ["Regular", "Bold"]), ("SpotifyMixUITitle", ["Bold", "Extrabold"])];
 const SCRIPTS: [&str; 6] = ["", "-Cyrl", "-Grek", "-Hebr", "-Arab", "-Thai"];
 
-/// Takes the fonts from the Spotify of this computer, once. They belong to Spotify and are never given away with the program.
-pub fn fonts(home: &Path) {
-    let (out, spotify) = (home.join("assets/spotify"), place("APPDATA", "Spotify/Apps"));
-    if out.join("SpotifyMixUI-Regular.ttf").exists() { return; }
-    let unpacked = home.join("data/fonts");
-    let mut from = spotify.join("xpui/fonts");
+/// The folder of the Spotify of this computer: the one from its site, or the one from the Microsoft Store.
+fn spotify() -> Option<PathBuf> {
+    let usual = place("APPDATA", "Spotify");
+    if usual.join("Apps").is_dir() { return Some(usual); }
+    package(w!("SpotifyAB.SpotifyMusic_zpdnekdrzrea0")).filter(|p| p.join("Apps").is_dir())
+}
+
+/// Where a program from the Microsoft Store lies.
+fn package(family: PCWSTR) -> Option<PathBuf> {
+    unsafe {
+        let (mut count, mut size) = (0, 0);
+        let _ = GetPackagesByPackageFamily(family, &mut count, None, &mut size, None);
+        if count == 0 { return None; }
+        let (mut names, mut text) = (vec![PWSTR::null(); count as usize], vec![0u16; size as usize]);
+        GetPackagesByPackageFamily(family, &mut count, Some(names.as_mut_ptr()), &mut size, Some(PWSTR(text.as_mut_ptr()))).ok().ok()?;
+        let (mut path, mut size) = (vec![0u16; 1024], 1024);
+        GetPackagePathByFullName(names[0], &mut size, Some(PWSTR(path.as_mut_ptr()))).ok().ok()?;
+        path.truncate(size.saturating_sub(1) as usize);
+        Some(PathBuf::from(String::from_utf16(&path).ok()?))
+    }
+}
+
+const MARKS: &str = include_str!("../assets/icon-marks.txt");
+/// The name of this list of icons. While it stays the same, a new version does not search again.
+fn list() -> String { format!("{:016x}", mark(MARKS.as_bytes())) }
+
+/// Takes the fonts and the icons from the Spotify of this computer. They belong to Spotify and are never given away with the program.
+pub fn looks(home: &Path) {
+    let out = home.join("assets/spotify");
+    let fonts = !out.join("SpotifyMixUI-Regular.ttf").exists();
+    let icons = !std::fs::read_to_string(out.join("icons.txt")).is_ok_and(|t| t.lines().next() == Some(&list()));
+    if !fonts && !icons { return; }
+    let Some(spotify) = spotify() else { return };
+    let unpacked = home.join("data/spotify");
+    let mut from = spotify.join("Apps/xpui");
     if !from.is_dir() {
-        let archive = spotify.join("xpui.spa");
+        let archive = spotify.join("Apps/xpui.spa");
         if !archive.is_file() || std::fs::create_dir_all(&unpacked).is_err() { return; }
         let tar = place("SystemRoot", "System32/tar.exe");
-        let _ = Command::new(tar).arg("-xf").arg(archive).arg("-C").arg(&unpacked).arg("fonts/SpotifyMixUI*").creation_flags(NO_WINDOW).status();
-        from = unpacked.join("fonts");
+        let _ = Command::new(tar).arg("-xf").arg(archive).arg("-C").arg(&unpacked).args(["fonts/SpotifyMixUI*", "*.js"]).creation_flags(NO_WINDOW).status();
+        from = unpacked.clone();
     }
-    let done = (|| -> Result<()> {
-        std::fs::create_dir_all(&out)?;
+    if fonts { system::log(&format!("fonts of Spotify: {:?}", take_fonts(&from.join("fonts"), &out))); }
+    if icons { system::log(&format!("icons of Spotify: {:?}", take_icons(&spotify, &from, &out))); }
+    let _ = std::fs::remove_dir_all(&unpacked);
+}
+
+fn take_fonts(from: &Path, out: &Path) -> Result<()> {
+    let all = || -> Result<()> {
+        std::fs::create_dir_all(out)?;
         // the one that is looked for above comes last: then all of them are there
         for (family, weights) in FAMILIES.iter().rev() { for script in SCRIPTS.iter().rev() { for weight in weights.iter().rev() {
             let name = format!("{family}{script}-{weight}");
             std::fs::write(out.join(&name).with_extension("ttf"), unpack(&std::fs::read(from.join(name).with_extension("woff2"))?)?)?;
         } } }
         Ok(())
-    })();
-    system::log(&format!("fonts of Spotify: {done:?}"));
-    if done.is_err() { let _ = std::fs::remove_dir_all(&out); }
-    let _ = std::fs::remove_dir_all(&unpacked);
+    };
+    let done = all();
+    if done.is_err() { for file in std::fs::read_dir(out).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "ttf")) { let _ = std::fs::remove_file(file.path()); } }
+    done
 }
+
+/// Writes the icons that are found, under the name of the list by which they were looked for; how many of how many drawings.
+/// What was found by an earlier list stays, what is not there is drawn with a free icon.
+fn take_icons(spotify: &Path, scripts: &Path, out: &Path) -> std::io::Result<(usize, usize)> {
+    let marks: Vec<(&str, u64)> = MARKS.lines().filter_map(|l| { let (icon, mark) = l.rsplit_once('\t')?; Some((icon, u64::from_str_radix(mark, 16).ok()?)) }).collect();
+    let wanted: HashSet<u64> = marks.iter().map(|m| m.1).collect();
+    let mut found = HashMap::new();
+    let mut search = |file: &Path, wide| if let Ok(bytes) = std::fs::read(file) { drawings(&bytes, wide, |path| { let mark = mark(path); if wanted.contains(&mark) { found.entry(mark).or_insert_with(|| String::from_utf8_lossy(path).into_owned()); } }) };
+    // most of its program lies ready-made in the snapshot, the rest in scripts
+    search(&spotify.join("v8_context_snapshot.bin"), true);
+    for file in std::fs::read_dir(scripts)?.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "js")) { search(&file.path(), false); }
+    let name = |line: &str| line.split('\t').next().unwrap_or_default().to_string();
+    // an icon of several drawings counts only as a whole
+    let broken: HashSet<String> = marks.iter().filter(|m| !found.contains_key(&m.1)).map(|m| name(m.0)).collect();
+    let mut lines: Vec<String> = marks.iter().filter(|m| !broken.contains(&name(m.0))).map(|(icon, mark)| format!("{icon}\t{}", found[mark])).collect();
+    let count = (lines.len(), marks.len());
+    lines.extend(std::fs::read_to_string(out.join("icons.txt")).unwrap_or_default().lines().filter(|l| broken.contains(&name(l))).map(String::from));
+    std::fs::create_dir_all(out)?;
+    std::fs::write(out.join("icons.txt"), format!("{}\n{}\n", list(), lines.join("\n")))?;
+    Ok(count)
+}
+
+/// Everything in a file that looks like the path of a drawing ("M8 1.85..."), in letters of one byte or of two.
+fn drawings(bytes: &[u8], wide: bool, mut each: impl FnMut(&[u8])) {
+    let step = 1 + wide as usize;
+    let letter = |i: usize| bytes.get(i).copied().filter(|b| (b.is_ascii_alphanumeric() || b" .,-".contains(b)) && (!wide || bytes.get(i + 1) == Some(&0)));
+    let mut i = 0;
+    while i < bytes.len() {
+        if !matches!(letter(i), Some(b'M' | b'm')) { i += 1; continue; }
+        let path: Vec<u8> = (i..).step_by(step).map_while(letter).collect();
+        i += path.len() * step;
+        each(&path);
+    }
+}
+
+/// FNV-1a, as in tools/icon_marks.py.
+fn mark(path: &[u8]) -> u64 { path.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) }
 
 /// A font from the form for web pages to the one for Windows.
 fn unpack(woff2: &[u8]) -> Result<Vec<u8>> {
@@ -144,6 +218,26 @@ fn unpack(woff2: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawings_are_found_in_both_kinds_of_letters() {
+        let path = b"M8 1.85.77.694H6.095V1.488q1.046-.077";
+        let wide = [b"\x07x\0\"\0".to_vec(), path.iter().flat_map(|b| [*b, 0]).collect(), b"\"\0".to_vec()].concat();
+        for (bytes, is_wide) in [([b"d:\"", &path[..], b"\"}"].concat(), false), (wide, true)] {
+            let mut found = Vec::new();
+            drawings(&bytes, is_wide, |p| found.push(p.to_vec()));
+            assert_eq!(found, [path.to_vec()]);
+        }
+        assert_eq!(mark(b"a"), 0xaf63_dc4c_8601_ec8c); // the known value of FNV-1a
+        assert_ne!(mark(b"M0 0"), mark(b"M0 1"));
+    }
+
+    #[test]
+    #[ignore = "needs the calculator of Windows"]
+    fn a_program_from_the_store_has_a_folder() { assert!(package(w!("Microsoft.WindowsCalculator_8wekyb3d8bbwe")).unwrap().join("AppxManifest.xml").is_file()); }
+
+    #[test]
+    fn a_program_that_is_not_there_has_no_folder() { assert_eq!(package(w!("Nobody.Nothing_0000000000000")), None); }
 
     #[test]
     fn every_theme_is_given_away() {

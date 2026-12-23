@@ -92,7 +92,10 @@ impl Assets {
             };
             let fallback = [fallback("SpotifyMixUI")?, fallback("SpotifyMixUITitle")?];
             let mut icons: HashMap<String, Icon> = HashMap::new();
-            for line in std::fs::read_to_string(folder.join("icons.txt")).unwrap_or(include_str!("../assets/icons.txt").into()).lines() {
+            let spotify = std::fs::read_to_string(folder.join("icons.txt")).unwrap_or_default();
+            let given: std::collections::HashSet<&str> = spotify.lines().filter_map(|l| Some(l.split_once('\t')?.0)).collect();
+            let free = include_str!("../assets/icons.txt").lines().filter(|l| l.split_once('\t').is_some_and(|l| !given.contains(l.0)));
+            for line in spotify.lines().chain(free) {
                 let parts: Vec<&str> = line.split('\t').collect();
                 let [name, area, rule, path] = parts[..] else { continue };
                 let area: Vec<f32> = area.split(' ').filter_map(|n| n.parse().ok()).collect();

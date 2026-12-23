@@ -160,12 +160,15 @@ fn main() -> Result<()> {
         let Some(folder) = setup::home() else { setup::install(); return Ok(()) };
         for (word, work) in [("--share", update::share as fn(&std::path::Path)), ("--look", update::look), ("--replace", update::replace), ("--uninstall", setup::remove)] { if has(word) { work(&folder); return Ok(()); } }
         let store = store::Store { folder: folder.join("data") };
+        #[cfg(not(feature = "demo"))]
+        let demo = None;
+        #[cfg(feature = "demo")]
         let demo = if has("--sheet") { Some(model::sheet()) } else if has("--demo") { Some(model::demo()) } else { None };
         let live = demo.is_none();
         if live && !only_one() { return Ok(()); }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(system::name()));
         if live { system::open_log(&folder.join("data/rustify.log")); }
-        if !setup::own(&folder) { let _ = setup::refresh(&folder); setup::fonts(&folder); }
+        if !setup::own(&folder) { let _ = setup::refresh(&folder); setup::looks(&folder); }
         let settings = if live { store.settings() } else { Default::default() };
         // the first time the window stands in the middle of the main screen: a place on no screen is moved there
         let grown = |n: i32| n * GetDpiForSystem() as i32 / 96;
