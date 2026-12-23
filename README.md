@@ -1,57 +1,62 @@
 # Rustify
 
-Лёгкий клиент Spotify для Windows. Написан на Rust без браузера внутри: открывается сразу, во время музыки занимает около 100 МБ памяти и почти не трогает процессор.
+**English** · [Русский](README.ru.md)
 
-![Плейлист, обложка в такт музыке и текст песни](assets/screens/playlist.png)
+A lightweight Spotify client for Windows. Written in Rust with no browser inside: it opens instantly, uses about 100 MB of memory while playing and barely touches the CPU.
 
-**[Скачать последнюю версию](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe)** · [Все версии и что в них нового](https://github.com/Midasikkk/Rustify/releases)
+> The app itself is in Russian for now.
 
-## Что умеет
+![A playlist, a cover that moves with the music, and lyrics](assets/screens/playlist.png)
 
-- Плейлисты, поиск, любимые треки, очередь, перемешивание, повтор. Сыгранные треки остаются в кэше и второй раз не качаются
-- Текст песни, который загорается слово за словом, в окне и на весь экран
-- Обложка и звёздное небо, которые двигаются в такт музыке
-- Пропуск кусков песни: отметь начало и конец, и дальше Rustify перескакивает их сам
-- Правка своих плейлистов: перетаскивание, выделение нескольких треков, поиск дублей, отмена по Ctrl+Z
-- Свои файлы: перетащи музыку в окно, поменяй название и обложку
-- Горячие клавиши поверх игр, плавная пауза, узкий плеер поверх всех окон
-- Семь тем. Свою можно сделать в обычном текстовом файле, цвета меняются сразу после сохранения
+**[Download the latest version](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe)** · [All versions and what's new](https://github.com/Midasikkk/Rustify/releases)
 
-![Полный экран](assets/screens/cinema.png)
+## Features
 
-![Настройки](assets/screens/settings.png)
+- Playlists, search, liked songs, queue, shuffle, repeat. Songs you have played stay in the cache and are not downloaded again
+- Lyrics that light up word by word, in the window or full screen
+- A cover and a starry sky that move with the music
+- Skip parts of a song: mark the start and the end, and Rustify jumps over them from then on
+- Edit your playlists: drag and drop, multi-select, duplicate search, undo with Ctrl+Z
+- Your own files: drop music into the window, change its title and cover
+- "Listening to Rustify" status in Discord, for your own files only or for all music
+- Hotkeys that work over games, pause with a fade, a narrow always-on-top player
+- Seven themes. Make your own in a plain text file, colors change as soon as you save it
 
-## Что нужно
+![Full screen](assets/screens/cinema.png)
 
-- Windows 10 или 11, 64 бита
+![Settings](assets/screens/settings.png)
+
+## Requirements
+
+- Windows 10 or 11, 64-bit
 - Spotify Premium
-- Свой ключ Spotify Soloist и своё приложение на [сайте Spotify для разработчиков](https://developer.spotify.com/dashboard). Это бесплатно, создаются один раз
-- Желательно установленный обычный Spotify: Rustify возьмёт из него шрифты и значки. Без него всё работает с запасными
+- Your own Spotify Soloist key and your own app on the [Spotify developer site](https://developer.spotify.com/dashboard). Both are free, and you only create them once
+- The regular Spotify app, if possible: Rustify takes its fonts and icons from there. Without it, built-in replacements are used
 
-## Установка
+## Installation
 
-1. Скачай [Rustify-Setup.exe](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe) и запусти. Программа не подписана, поэтому Windows может предупредить: «Подробнее» → «Выполнить в любом случае»
-2. Вставь ключ Soloist. Он останется только на твоём компьютере
-3. Создай на сайте Spotify приложение: имя любое без слова Spotify, адрес возврата `http://127.0.0.1:8989/login`, галочка Web API. Вставь его Client ID и войди
-4. Открой Spotify на телефоне или компьютере в той же сети, включи любой трек, нажми на значок устройств и выбери Rustify
+1. Download [Rustify-Setup.exe](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe) and run it. The program is not signed, so Windows may show a warning: "More info" → "Run anyway"
+2. Paste your Soloist key. It stays on your computer
+3. Create an app on the Spotify site: any name without the word Spotify, redirect URI `http://127.0.0.1:8989/login`, Web API checked. Paste its Client ID and sign in
+4. Open Spotify on your phone or on a computer in the same network, play any song, tap the devices icon and choose Rustify
 
-Когда выйдет новая версия, сверху появится красная надпись «Доступно обновление». Нажми на неё, и Rustify обновится сам. Удаляется он как обычная программа, через «Приложения» в Windows.
+When a new version is out, a red line "Доступно обновление" (update available) appears at the top. Click it and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".
 
-Если Rustify вдруг закроется с ошибкой, появится окно с предложением отправить отчёт. В отчёте сама ошибка и конец журнала, без ключей и названий треков.
+If Rustify ever closes because of an error, a window offers to send a report. It contains the error and the end of the log, without keys or song titles.
 
-## Собрать самому
+## Build it yourself
 
-Нужны [Rust](https://rustup.rs) и сборочные инструменты Visual C++.
+You need [Rust](https://rustup.rs) and the Visual C++ build tools.
 
 ```
 cargo test
 cargo build --release
 ```
 
-Посмотреть на окно без аккаунта: `cargo run --profile quick --features demo -- --sing`.
+To see the window without an account: `cargo run --profile quick --features demo -- --sing`.
 
-## Чьё здесь что
+## Credits
 
-Rustify не связан со Spotify. Музыку играет движок самого Spotify, программа скачивает его с серверов Spotify при первом запуске. Шрифты и значки Spotify здесь не лежат и с программой не раздаются.
+Rustify is not affiliated with Spotify. The music is played by Spotify's own engine, which the program downloads from Spotify's servers on first launch. Spotify's fonts and icons are not stored here and are not distributed with the program.
 
-Звёздное небо и цвета тем сделаны по теме StarryNight из [spicetify-themes](https://github.com/spicetify/spicetify-themes) (MIT). Запасные значки: [Phosphor Icons](https://phosphoricons.com) (MIT). Тексты песен: [LRCLIB](https://lrclib.net). Мод радио для GTA: [GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (MIT).
+The starry sky and the theme colors are based on the StarryNight theme from [spicetify-themes](https://github.com/spicetify/spicetify-themes) (MIT). Replacement icons: [Phosphor Icons](https://phosphoricons.com) (MIT). Lyrics: [LRCLIB](https://lrclib.net). GTA radio mod: [GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (MIT).

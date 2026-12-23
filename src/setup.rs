@@ -9,7 +9,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
-use windows::Win32::UI::Shell::{IShellLinkW, PropertiesSystem::IPropertyStore, ShellLink};
+use windows::Win32::UI::Shell::{IShellLinkW, PropertiesSystem::IPropertyStore, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -61,6 +61,9 @@ pub fn refresh(home: &Path) -> std::io::Result<()> {
     for (key, value) in [("DisplayName", name()), ("DisplayVersion", MINE.into()), ("DisplayIcon", program.clone()), ("InstallLocation", home.display().to_string()), ("UninstallString", format!("\"{program}\" --uninstall"))] {
         system::note(&entry(), key, &value);
     }
+    // Windows remembers the icon of the shortcut, also for the taskbar, until it is told to look again
+    if shortcut().exists() { let _ = link(&home.join("Rustify.exe"), home); }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
     std::fs::write(mark, MINE)
 }
 
