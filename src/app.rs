@@ -2,6 +2,7 @@
 use crate::assets::{Assets, Picture, PictureKey};
 use crate::backdrop;
 use crate::cuts::{self, Cut, Cutter};
+use crate::discord::Discord;
 use crate::disk::FileSound;
 use crate::draw::{Draw, Rect, rect};
 use crate::listen;
@@ -66,7 +67,7 @@ pub struct App {
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, resume: Option<(String, u32)>,
-    panel: Option<Panel>, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
+    panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
     file: Option<FileSound>, file_number: usize, faded: bool,
     fields: Vec<ui::Written>, selecting: bool, doubled: Option<Instant>, caret: Option<(Field, Input)>, in_front: bool,
     before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool, wave_known: bool, trail: Vec<Track>, own: Own,
@@ -100,7 +101,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
@@ -158,8 +159,9 @@ impl App {
         self.layers.commit()
     }
 
-    /// Tells the media keys and the card in Windows what plays.
+    /// Tells the media keys and the card in Windows what plays, and Discord if it is a file.
     pub fn tell_windows(&mut self) {
+        if self.demo.is_none() { self.discord.show(&self.state.now, self.file.is_some()); }
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
         let has = now.track.as_ref().is_some_and(|t| self.disc.faces[1].as_ref().is_some_and(|f| f.picture == t.cover_large)); // it is on the disc, so it is on the disk

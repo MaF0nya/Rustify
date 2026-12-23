@@ -4,6 +4,7 @@ mod assets;
 mod backdrop;
 mod course;
 mod cuts;
+mod discord;
 mod disk;
 mod draw;
 mod fall;
