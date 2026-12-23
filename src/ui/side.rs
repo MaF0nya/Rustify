@@ -13,6 +13,7 @@ pub fn lyrics_area(state: &State) -> Rect { if state.cinema { return cinema::wor
 pub fn draw(ui: &Ui) {
     if ui.s.takes() { return targets(ui); }
     match ui.s.side { crate::model::Side::Lyrics => {} side => return list(ui, side) }
+    if ui.s.now.track.is_none() { return; } // nothing plays yet
     let (d, c) = (ui.d, columns(ui.s));
     d.text("Текст трека", HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
     ui.button(if ui.s.lyrics_folded { "unfold" } else { "fold" }, (c.side + 315.41, 466.53), 16.0, 32.0, ui.text(), Action::FoldLyrics);
