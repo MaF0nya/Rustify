@@ -180,14 +180,16 @@ pub fn choose_picture(owner: isize, done: impl FnOnce(PathBuf) + Send + 'static)
 }
 
 /// The picture at an address, or the one that a page shows of itself: SoundCloud, YouTube, Bandcamp and most others name it for previews.
-pub fn cover_at(agent: &ureq::Agent, address: &str) -> Option<Vec<u8>> {
+/// With the address of the picture itself.
+pub fn cover_at(agent: &ureq::Agent, address: &str) -> Option<(String, Vec<u8>)> {
     let load = |address: &str| {
         let mut answer = agent.get(address).call().ok().filter(|a| a.status() == 200)?;
         answer.body_mut().with_config().limit(20 << 20).read_to_vec().ok()
     };
     let bytes = load(address)?;
-    if crate::pictures::decode(&bytes, 8, 8).is_ok() { return Some(bytes); }
-    load(&page_picture(&String::from_utf8_lossy(&bytes))?)
+    if crate::pictures::decode(&bytes, 8, 8).is_ok() { return Some((address.into(), bytes)); }
+    let address = page_picture(&String::from_utf8_lossy(&bytes))?;
+    load(&address).map(|bytes| (address, bytes))
 }
 
 /// `<meta property="og:image" content="…">`, in any order.
@@ -219,9 +221,9 @@ mod tests {
     fn covers_from_the_net() {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         for address in ["https://soundcloud.com/fortunasound/closertoher", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"] {
-            let picture = cover_at(&crate::web_api::agent(), address).expect(address);
+            let (own, picture) = cover_at(&crate::web_api::agent(), address).expect(address);
             let small = crate::pictures::cover(&picture).unwrap();
-            println!("{address}: {} bytes, kept {}", picture.len(), small.len());
+            println!("{address}: {own} {} bytes, kept {}", picture.len(), small.len());
         }
     }
 

@@ -159,9 +159,9 @@ impl App {
         self.layers.commit()
     }
 
-    /// Tells the media keys and the card in Windows what plays, and Discord if it is a file.
+    /// Tells the media keys and the card in Windows what plays, and Discord.
     pub fn tell_windows(&mut self) {
-        if self.demo.is_none() { self.discord.show(&self.state.now, self.file.is_some(), &self.api); }
+        if self.demo.is_none() { self.discord.show(&self.state.now, self.active || self.file.is_some(), &self.api); }
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
         let has = now.track.as_ref().is_some_and(|t| self.disc.faces[1].as_ref().is_some_and(|f| f.picture == t.cover_large)); // it is on the disc, so it is on the disk
@@ -739,7 +739,7 @@ impl App {
                 }
                 Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
                 Event::Taken(taken, list) => self.taken(taken, list),
-                Event::Cover(uri, bytes) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(bytes); },
+                Event::Cover(uri, picture) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(picture); },
                 Event::Themes => { self.read_theme(); if self.state.page == Page::Setup { self.fill_setup(); } }
                 Event::Update => self.state.update = true,
                 Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::List(_, _, Err(e)) | Event::Edited(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
@@ -778,7 +778,7 @@ impl App {
 
     /// Files were dropped into the window: songs go to the folder of Rustify and into the playlist that is open, a picture becomes a cover.
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
-        if self.state.editing.is_some() && let [path] = &paths[..] && !crate::disk::is_song(path) && path.is_file() { return self.cover_from(std::fs::read(path).ok()); }
+        if self.state.editing.is_some() && let [path] = &paths[..] && !crate::disk::is_song(path) && path.is_file() { return self.cover_from(std::fs::read(path).ok().map(|b| (String::new(), b))); }
         if !paths.iter().any(|p| p.is_dir() || crate::disk::is_song(p)) { return self.say("Сюда можно перетащить музыку: mp3, m4a, flac, wav, ogg и другие"); }
         let Some(folder) = own::folder() else { return self.say("Не нашлась папка «Музыка»") };
         let list = self.state.list().filter(|l| l.mine && l.uri.contains(":playlist:")).map(|l| l.uri.clone());
@@ -807,10 +807,11 @@ impl App {
     }
 
     /// A picture for the file that is being changed.
-    fn cover_from(&mut self, bytes: Option<Vec<u8>>) {
-        let Some(bytes) = bytes.and_then(|b| crate::pictures::cover(&b).ok()) else { return self.say("Картинки там не нашлось") };
+    fn cover_from(&mut self, picture: Option<(String, Vec<u8>)>) {
+        let Some((address, bytes)) = picture.and_then(|(a, b)| Some((a, crate::pictures::cover(&b).ok()?))) else { return self.say("Картинки там не нашлось") };
         let Some((uri, cover)) = &mut self.state.editing else { return };
-        *cover = format!("{uri}:{:x}", sky::now_ms() as u64); // a new address, so that the old picture is not shown
+        // Discord takes covers only from the net; else a new address, so that the old picture is not shown
+        *cover = if address.starts_with("https://") { address } else { format!("{uri}:{:x}", sky::now_ms() as u64) };
         self.store.keep_bytes("pictures", cover, &bytes);
         self.hush();
         self.dirty = true;
@@ -828,7 +829,7 @@ impl App {
             return true;
         }
         let Some(bytes) = system::paste_picture() else { return false };
-        self.cover_from(Some(bytes));
+        self.cover_from(Some((String::new(), bytes)));
         true
     }
 
@@ -1702,7 +1703,7 @@ impl App {
                 self.state.inputs.insert(Field::Singer, Input::with(&track.artist_names()));
                 (self.state.editing, self.state.focus) = (Some((uri, track.cover_large)), Some(Field::Song));
             },
-            Action::PickCover => if let Some((uri, _)) = self.state.editing.clone() { let post = self.post.clone(); own::choose_picture(self.window.0 as isize, move |path| post.send(Event::Cover(uri, std::fs::read(path).ok()))); },
+            Action::PickCover => if let Some((uri, _)) = self.state.editing.clone() { let post = self.post.clone(); own::choose_picture(self.window.0 as isize, move |path| post.send(Event::Cover(uri, std::fs::read(path).ok().map(|b| (String::new(), b))))); },
             Action::PasteCover => if !self.paste_cover() { self.say("Сначала скопируй картинку или ссылку на неё"); },
             Action::SaveSong => {
                 let (name, artist) = (self.state.typed(Field::Song).trim().to_string(), self.state.typed(Field::Singer).trim().to_string());
