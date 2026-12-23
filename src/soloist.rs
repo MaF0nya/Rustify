@@ -234,13 +234,13 @@ pub fn has_key(folder: &Path) -> bool { key_file(folder).exists() }
 fn keep_key(folder: &Path, key: &str) -> std::result::Result<(), String> {
     use std::{io::Write, os::windows::process::CommandExt};
     let program = folder.join("app/soloist.exe");
-    if !program.exists() { fetch(folder).map_err(|e| format!("Не получилось скачать звук Spotify: {e}"))?; install(folder); }
+    if !program.exists() { fetch(folder).map_err(|e| trf!("Не получилось скачать звук Spotify: {e}", "Couldn't download the Spotify sound engine: {e}"))?; install(folder); }
     let done = || -> std::io::Result<bool> {
         let mut child = Program::new(program).args(["setup-api-key", "-D"]).arg(folder.join("data")).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).spawn()?;
         child.stdin.take().unwrap().write_all(format!("{key}\n").as_bytes())?;
         Ok(child.wait()?.success())
     };
-    if done().is_ok_and(|good| good) && has_key(folder) { Ok(()) } else { Err("Ключ не записался, попробуй ещё раз".into()) }
+    if done().is_ok_and(|good| good) && has_key(folder) { Ok(()) } else { Err(tr!("Ключ не записался, попробуй ещё раз", "The key wasn't saved, try again").into()) }
 }
 
 fn run(folder: &Path, mut quality: u8, inbox: Receiver<Order>, own: Sender<Order>, tell: impl Fn(Heard) + Send + Clone + 'static) {

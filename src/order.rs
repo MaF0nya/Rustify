@@ -99,7 +99,7 @@ pub fn quick<'a>(lists: impl Iterator<Item = &'a List>, first: &str, words: &str
     lists.sort_by_key(|l| (l.uri != first, l.uri.clone()));
     let (mut found, mut seen): (Vec<(u32, Quick)>, HashSet<&str>) = (vec![], HashSet::new());
     for list in lists {
-        if let Some(fit) = fit(&list.name, "", &words) { found.push((fit, Quick::List(Card { uri: list.uri.clone(), name: list.name.clone(), cover: list.cover.clone(), ..Default::default() }))); }
+        if let Some(fit) = fit(list.title(), "", &words) { found.push((fit, Quick::List(Card { uri: list.uri.clone(), name: list.title().into(), cover: list.cover.clone(), ..Default::default() }))); }
         for track in &list.tracks {
             if let Some(fit) = fit(&track.name, &track.artist_names(), &words) && seen.insert(&track.uri) { found.push((fit, Quick::Song(list.uri.clone(), Box::new(track.clone())))); }
         }

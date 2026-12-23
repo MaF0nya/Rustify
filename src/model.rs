@@ -22,12 +22,21 @@ pub struct List {
     pub tracks: Vec<Track>,
 }
 
+impl List {
+    /// The lists of the client itself are kept with Russian words and shown in the chosen language.
+    pub fn title(&self) -> &str { match self.uri.as_str() { LIKED => tr!("Любимые треки", "Liked Songs"), crate::own::OWN => tr!("Локальные треки", "Local tracks"), _ => &self.name } }
+    pub fn kind_words(&self) -> &str {
+        if !crate::words::english() { return &self.kind; }
+        match self.kind.as_str() { "Плейлист" => "Playlist", "Открытый плейлист" => "Public playlist", "Закрытый плейлист" => "Private playlist", "Альбом" => "Album", "Сингл" => "Single", "Сборник" => "Compilation", "Файлы с твоего диска" => "Files from your disk", kind => kind }
+    }
+}
+
 /// What the user has done with a list. Spotify still answers with the old list for a second, so the
 /// change is made here at once, and the list without its snapshot is asked for a little later.
 pub enum Change { Added(Vec<Track>), Removed(String), Edited(String, String) }
 
 impl Change {
-    pub fn words(&self) -> &'static str { match self { Change::Added(_) => "Добавлено", Change::Removed(_) => "Убрано", Change::Edited(..) => "Сохранено" } }
+    pub fn words(&self) -> &'static str { match self { Change::Added(_) => tr!("Добавлено", "Added"), Change::Removed(_) => tr!("Убрано", "Removed"), Change::Edited(..) => tr!("Сохранено", "Saved") } }
     /// `me` has done it, just now.
     pub fn make(self, list: &mut List, now_ms: u64, me: &str) {
         let songs = matches!(self, Change::Added(_)) && list.uri != LIKED;
@@ -66,7 +75,7 @@ pub enum Order { #[default] Own, Name, Artist, Album, Added, Length, By, Release
 impl Order {
     pub const ALL: [Order; 8] = [Order::Own, Order::Name, Order::Artist, Order::Album, Order::Added, Order::Length, Order::By, Order::Released];
     pub fn key(self) -> &'static str { ["own", "name", "artist", "album", "added", "length", "by", "released"][self as usize] }
-    pub fn words(self) -> &'static str { ["Свой порядок", "По названию", "По исполнителю", "По альбому", "По дате добавления", "По длительности", "По добавившему", "По дате выпуска"][self as usize] }
+    pub fn words(self) -> &'static str { tr!(["Свой порядок", "По названию", "По исполнителю", "По альбому", "По дате добавления", "По длительности", "По добавившему", "По дате выпуска"], ["Custom order", "Title", "Artist", "Album", "Date added", "Duration", "Added by", "Release date"])[self as usize] }
 }
 
 /// How a list is sorted: `turned` is the other way round than usual. Usually dates begin with the newest one, everything else with the smallest.
@@ -90,18 +99,19 @@ impl Sort {
 pub enum Column { Album, By, Added, Released, Length }
 impl Column {
     pub const ALL: [Column; 5] = [Column::Album, Column::By, Column::Added, Column::Released, Column::Length];
-    pub fn words(self) -> &'static str { ["Альбом", "Добавлено пользователем", "Дата добавления", "Дата выпуска", "Длительность"][self as usize] }
+    pub fn words(self) -> &'static str { tr!(["Альбом", "Добавлено пользователем", "Дата добавления", "Дата выпуска", "Длительность"], ["Album", "Added by", "Date added", "Release date", "Duration"])[self as usize] }
     /// The same for a narrow window.
-    pub fn short(self) -> &'static str { ["Альбом", "Добавил", "Дата", "Выпуск", ""][self as usize] }
+    pub fn short(self) -> &'static str { tr!(["Альбом", "Добавил", "Дата", "Выпуск", ""], ["Album", "Added by", "Added", "Released", ""])[self as usize] }
     pub fn order(self) -> Order { [Order::Album, Order::By, Order::Added, Order::Released, Order::Length][self as usize] }
 }
 
 const MONTHS: [&str; 12] = ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."];
+const ENGLISH_MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// "2024-05-03" as "3 мая 2024 г."; a year alone stays as it is.
+/// "2024-05-03" as "3 мая 2024 г." or "May 3, 2024"; a year alone stays as it is.
 pub fn day(date: &str) -> String {
     let n: Vec<usize> = date.get(..10).unwrap_or("").split('-').filter_map(|n| n.parse().ok()).collect();
-    match n[..] { [year, month @ 1..=12, day] => format!("{day} {} {year} г.", MONTHS[month - 1]), _ => date.to_string() }
+    match n[..] { [year, month @ 1..=12, day] => tr!(format!("{day} {} {year} г.", MONTHS[month - 1]), format!("{} {day}, {year}", ENGLISH_MONTHS[month - 1])), _ => date.to_string() }
 }
 
 /// A moment as Spotify writes it: "2026-12-23T16:38:25Z".
@@ -119,7 +129,7 @@ pub fn stamp(now_ms: u64) -> String {
 
 /// How long ago "2026-12-23T16:38:25Z" was, rounded as Spotify does it: after seven and a half days it is one week, after ten and a half two; after 30 days the day itself. `short` for a narrow window: "2 нед.", "29.02.24".
 pub fn ago(date: &str, now_ms: u64, short: bool) -> String {
-    let just = if short { "сейчас" } else { "только что" };
+    let just = if short { tr!("сейчас", "now") } else { tr!("только что", "just now") };
     let n: Vec<i64> = date.split(['-', 'T', ':', 'Z', '.']).filter_map(|n| n.parse().ok()).collect();
     let [year, month, d, hour, minute, ..] = n[..] else { return if date == "9" { just.into() } else { String::new() } };
     // the days since 1970, with years that begin in March
@@ -127,23 +137,24 @@ pub fn ago(date: &str, now_ms: u64, short: bool) -> String {
     let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d - 1 - 719_468;
     let minutes = (now_ms / 60_000) as i64 - (days * 1440 + hour * 60 + minute);
     let round = |by: i64| (minutes + by / 2) / by;
-    let some = |n: i64, one, few, more| format!("{} назад", many(n as u32, one, few, more));
+    let some = |n: i64, ru, en| trf!("{} назад", "{} ago", many(n as u32, ru, en));
     if short {
         return match minutes {
             ..1 => just.into(),
-            1..60 => format!("{minutes} мин."),
-            60..1410 => format!("{} ч.", round(60)),
-            1410..9360 => format!("{} дн.", round(1440)),
-            9360..43_200 => format!("{} нед.", round(10_080)),
+            1..60 => trf!("{minutes} мин.", "{minutes}m"),
+            60..1410 => trf!("{} ч.", "{}h", round(60)),
+            1410..9360 => trf!("{} дн.", "{}d", round(1440)),
+            9360..43_200 => trf!("{} нед.", "{}w", round(10_080)),
+            _ if crate::words::english() => format!("{} {year}", ENGLISH_MONTHS[(month - 1).clamp(0, 11) as usize]),
             _ => format!("{d:02}.{month:02}.{:02}", year % 100),
         };
     }
     match minutes {
         ..1 => just.into(),
-        1..60 => some(minutes, "минуту", "минуты", "минут"),
-        60..1410 => some(round(60), "час", "часа", "часов"),
-        1410..9360 => some(round(1440), "день", "дня", "дней"),
-        9360..43_200 => some(round(10_080), "неделю", "недели", "недель"),
+        1..60 => some(minutes, ["минуту", "минуты", "минут"], ["minute", "minutes"]),
+        60..1410 => some(round(60), ["час", "часа", "часов"], ["hour", "hours"]),
+        1410..9360 => some(round(1440), ["день", "дня", "дней"], ["day", "days"]),
+        9360..43_200 => some(round(10_080), ["неделю", "недели", "недель"], ["week", "weeks"]),
         _ => day(date),
     }
 }
@@ -221,20 +232,21 @@ impl Around {
 pub enum Tab { #[default] Sound, Keys, Themes, Styles, Program }
 impl Tab {
     pub const ALL: [Tab; 5] = [Tab::Sound, Tab::Keys, Tab::Themes, Tab::Styles, Tab::Program];
-    pub fn words(self) -> &'static str { ["Звук", "Горячие клавиши", "Темы", "Стили", "Программа"][self as usize] }
+    pub fn words(self) -> &'static str { tr!(["Звук", "Горячие клавиши", "Темы", "Стили", "Программа"], ["Sound", "Hotkeys", "Themes", "Styles", "App"])[self as usize] }
 }
 
 /// Keys that are pressed together: Alt 1, Ctrl 2, Shift 4, as Windows counts them, and the number of the last key.
 pub type Combo = (u32, u32);
-/// What the keys over other windows do: its name in the settings file, and in words.
-pub const KEYS: [(&str, &str); 6] = [("pause", "Пауза"), ("next", "Следующий трек"), ("previous", "Предыдущий трек"), ("louder", "Громче"), ("quieter", "Тише"), ("like", "Добавить в любимые")];
+/// What the keys over other windows do: its name in the settings file. `key_words` tells it.
+pub const KEYS: [&str; 6] = ["pause", "next", "previous", "louder", "quieter", "like"];
+pub fn key_words(n: usize) -> &'static str { tr!(["Пауза", "Следующий трек", "Предыдущий трек", "Громче", "Тише", "Добавить в любимые"], ["Pause", "Next track", "Previous track", "Volume up", "Volume down", "Add to Liked Songs"])[n] }
 pub const COMBOS: [Option<Combo>; 6] = [Some((3, 0x20)), Some((3, 0x27)), Some((3, 0x25)), Some((3, 0x26)), Some((3, 0x28)), Some((3, 0x4c))]; // Ctrl+Alt and the space bar, the arrows, L
 pub fn combo_words((with, key): Combo) -> String {
     let last = match key {
-        0x20 => "Пробел".into(), 0x25 => "←".into(), 0x26 => "↑".into(), 0x27 => "→".into(), 0x28 => "↓".into(), 0x30..=0x39 | 0x41..=0x5a => (key as u8 as char).to_string(), 0x60..=0x69 => format!("Num {}", key - 0x60), 0x70..=0x87 => format!("F{}", key - 0x6f),
+        0x20 => tr!("Пробел", "Space").into(), 0x25 => "←".into(), 0x26 => "↑".into(), 0x27 => "→".into(), 0x28 => "↓".into(), 0x30..=0x39 | 0x41..=0x5a => (key as u8 as char).to_string(), 0x60..=0x69 => format!("Num {}", key - 0x60), 0x70..=0x87 => format!("F{}", key - 0x6f),
         0x21 => "PgUp".into(), 0x22 => "PgDn".into(), 0x23 => "End".into(), 0x24 => "Home".into(), 0x2d => "Insert".into(), 0x0d => "Enter".into(), 0x09 => "Tab".into(), 0x08 => "Backspace".into(), 0x13 => "Pause".into(),
         0x6a => "Num *".into(), 0x6b => "Num +".into(), 0x6d => "Num -".into(), 0x6e => "Num .".into(), 0x6f => "Num /".into(), 0xba => ";".into(), 0xbb => "=".into(), 0xbc => ",".into(), 0xbd => "-".into(), 0xbe => ".".into(), 0xbf => "/".into(), 0xc0 => "`".into(),
-        0xdb => "[".into(), 0xdc => "\\".into(), 0xdd => "]".into(), 0xde => "'".into(), _ => format!("клавиша {key}"),
+        0xdb => "[".into(), 0xdc => "\\".into(), 0xdd => "]".into(), 0xde => "'".into(), _ => trf!("клавиша {key}", "key {key}"),
     };
     [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+")].iter().filter(|m| with & m.0 != 0).map(|m| m.1).collect::<String>() + &last
 }
@@ -319,7 +331,7 @@ pub enum Action {
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
-    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
+    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
     SaveKey, ForgetKey, CopyRedirect, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
@@ -434,11 +446,13 @@ pub fn clock(ms: u32) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// "1 трек", "2 трека", "5 треков"
-pub fn many(n: u32, one: &str, few: &str, many: &str) -> String {
+/// "1 трек", "2 трека", "5 треков"; "1 track", "2 tracks"
+pub fn many(n: u32, [one, few, many]: [&str; 3], [single, plural]: [&str; 2]) -> String {
+    if crate::words::english() { return format!("{n} {}", if n == 1 { single } else { plural }); }
     let word = match (n % 10, n % 100) { (1, x) if x != 11 => one, (2..=4, x) if !(12..=14).contains(&x) => few, _ => many };
     format!("{n} {word}")
 }
+pub fn tracks(n: u32) -> String { many(n, ["трек", "трека", "треков"], ["track", "tracks"]) }
 
 /// A made-up playlist, to look at the window without an account. Its covers are cut from assets/demo.png.
 #[cfg(any(test, feature = "demo"))]
@@ -650,8 +664,22 @@ mod tests {
     }
 
     #[test]
+    fn english_words() {
+        crate::words::choose(true);
+        let now = 1_798_050_000_000; // 2026-12-23T18:20:00Z
+        assert_eq!([1, 2, 21].map(tracks), ["1 track", "2 tracks", "21 tracks"]);
+        assert_eq!((day("2024-05-03"), day("2024")), ("May 3, 2024".into(), "2024".into()));
+        assert_eq!(["2026-12-23T17:20:00Z", "2026-12-21T18:20:00Z", "2024-02-29T10:00:00Z"].map(|d| ago(d, now, false)), ["1 hour ago", "2 days ago", "Feb 29, 2024"]);
+        assert_eq!(["9", "2026-12-23T17:20:00Z", "2026-12-21T18:20:00Z", "2024-02-29T10:00:00Z"].map(|d| ago(d, now, true)), ["now", "1h", "2d", "Feb 2024"]);
+        let list = |uri: &str| List { uri: uri.into(), name: "Моё".into(), kind: "Плейлист".into(), ..Default::default() };
+        assert_eq!((list(LIKED).title(), list("spotify:playlist:p").title(), list(LIKED).kind_words()), ("Liked Songs", "Моё", "Playlist"));
+        assert_eq!((Order::Own.words(), Tab::Program.words(), combo_words((3, 0x20))), ("Custom order", "App", "Ctrl+Alt+Space".into()));
+        crate::words::choose(false);
+    }
+
+    #[test]
     fn russian_numbers() {
-        assert_eq!([1, 2, 5, 11, 21, 112, 457].map(|n| many(n, "трек", "трека", "треков")), ["1 трек", "2 трека", "5 треков", "11 треков", "21 трек", "112 треков", "457 треков"]);
+        assert_eq!([1, 2, 5, 11, 21, 112, 457].map(|n| tracks(n)), ["1 трек", "2 трека", "5 треков", "11 треков", "21 трек", "112 треков", "457 треков"]);
         assert_eq!([clock(59_999), clock(196_000), clock(3_727_000)], ["0:59", "3:16", "1:02:07"]);
     }
 }

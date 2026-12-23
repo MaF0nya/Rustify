@@ -54,7 +54,7 @@ pub const SOFT: usize = 12;
 pub const TAKEN: usize = 13;
 const ROLLED: f32 = 18.0; // units: the ring of light around the cover
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
-const NO_FILE: &str = "Файла этого трека нет в папках «Музыка» и «Загрузки»";
+fn no_file() -> &'static str { tr!("Файла этого трека нет в папках «Музыка» и «Загрузки»", "This track's file is not in your Music or Downloads folder") }
 const WHEEL: f32 = 91.0; // units for one step of the wheel, as in Chromium
 
 type Reply<T> = std::result::Result<T, ApiError>;
@@ -84,7 +84,7 @@ struct Disc { faces: [Option<Face>; 3], side: u32, view: (bool, bool), around: A
 
 /// What the picture before showed: where it differs from the next one, the change is played.
 #[derive(Clone, PartialEq)]
-struct Seen { cinema: bool, mini: (bool, bool), theme: Theme, page: Page, filled: String, first: (bool, bool, bool), song: String, next: String, side: (Side, bool, u8), buttons: (bool, bool, Repeat, bool, bool) }
+struct Seen { cinema: bool, mini: (bool, bool), theme: Theme, english: bool, page: Page, filled: String, first: (bool, bool, bool), song: String, next: String, side: (Side, bool, u8), buttons: (bool, bool, Repeat, bool, bool) }
 
 impl App {
     pub fn new(window: HWND, folder: PathBuf, settings: Settings, store: Store, demo: Option<State>) -> Result<App> {
@@ -319,7 +319,7 @@ impl App {
         let s = &self.state;
         let filled = match &s.page { Page::List(uri) => format!("{} {:?} {:?}", s.lists.contains_key(uri), s.order, s.columns), Page::Home => format!("{} {}", s.cards.is_empty(), s.recent.is_empty()), Page::Search => s.found.words.clone(), Page::Artist(uri) => s.artists.contains_key(uri).to_string(), Page::Setup => format!("{:?}", s.setup.tab) };
         let words = match s.lyrics { _ if s.takes() => 9, Lyrics::None => 0, Lyrics::Loading => 1, Lyrics::Missing => 2, _ => 3 };
-        let new = Seen { cinema: s.cinema, mini: (s.mini, s.strip), theme: self.theme.clone(), page: s.page.clone(), filled, first: (s.no_key, s.signed_in, s.unpaired), song: s.now.track.as_ref().map_or(String::new(), |t| t.uri.clone()), next: s.next.as_ref().map_or(String::new(), |t| t.uri.clone()),
+        let new = Seen { cinema: s.cinema, mini: (s.mini, s.strip), theme: self.theme.clone(), english: crate::words::english(), page: s.page.clone(), filled, first: (s.no_key, s.signed_in, s.unpaired), song: s.now.track.as_ref().map_or(String::new(), |t| t.uri.clone()), next: s.next.as_ref().map_or(String::new(), |t| t.uri.clone()),
             side: (s.side, s.lyrics_folded, words), buttons: (s.now.playing, s.now.shuffle, s.now.repeat, s.now.saved, s.now.volume == 0) };
         let back = if std::mem::take(&mut self.backward) { -1.0 } else { 1.0 };
         let Some(old) = self.seen.replace(new.clone()) else { return vec![] };
@@ -327,7 +327,7 @@ impl App {
         let px = |units: f32| (units * self.scale()).round();
         let fade = |time| Shift { time, still: true, ..Default::default() };
         if old.cinema != new.cinema { return vec![(0, Shift { time: 0.4, ..Default::default() })]; }
-        if old.theme != new.theme { return (0..7).map(|n| (n, fade(0.4))).collect(); }
+        if old.theme != new.theme || old.english != new.english { return (0..7).map(|n| (n, fade(0.4))).collect(); }
         let mut shifts = Vec::new();
         if old.page != new.page { shifts.extend([(1, Shift { out: (px(-46.0 * back), 0.0), into: (px(64.0 * back), 0.0), time: 0.42, still: false }), (0, fade(0.25))]); }
         else if old.first != new.first { shifts.push((1, Shift { out: (px(-46.0), 0.0), into: (px(64.0), 0.0), time: 0.42, still: false })); }
@@ -577,10 +577,10 @@ impl App {
 
     fn read_theme(&mut self) {
         let name = self.settings.theme.clone();
-        match std::fs::read_to_string(self.folder.join("themes").join(format!("{name}.ini"))).map_err(|_| "файла нет".to_string()).and_then(|t| Theme::parse(&t)) {
+        match std::fs::read_to_string(self.folder.join("themes").join(format!("{name}.ini"))).map_err(|_| tr!("файла нет", "file not found").to_string()).and_then(|t| Theme::parse(&t)) {
             Ok(theme) if theme != self.theme => { self.theme = theme; self.dirty = true; let _ = self.place(); }
             Ok(_) => {}
-            Err(error) => self.say(&format!("Тема «{name}»: {error}")),
+            Err(error) => self.say(&trf!("Тема «{name}»: {error}", "Theme \"{name}\": {error}")),
         }
     }
 
@@ -695,7 +695,7 @@ impl App {
                 Event::Press(press) => self.media(press),
                 Event::Files(files) => { self.state.files.extend(files); self.find_next(); }
                 Event::FileDone(number, ended) => if number == self.file_number && self.file.is_some() {
-                    if !ended { self.file = None; self.stop_clock(); self.say("Этот файл не получилось проиграть"); }
+                    if !ended { self.file = None; self.stop_clock(); self.say(tr!("Этот файл не получилось проиграть", "Couldn't play this file")); }
                     else if self.state.now.repeat == Repeat::Track { self.seek(0); self.file.iter().for_each(FileSound::play); }
                     else { self.skip(false); }
                 },
@@ -719,7 +719,7 @@ impl App {
                     let card = self.state.cards.iter().chain(&self.state.found.playlists).find(|c| c.uri == uri).cloned().unwrap_or_default();
                     self.state.lists.insert(uri.clone(), List { uri, name: card.name, kind: "Плейлист".into(), cover: card.cover, people: vec![Named { name: card.below, uri: String::new() }], ..Default::default() });
                     self.order_rows();
-                    self.say("Список треков этого плейлиста Spotify другим программам не отдаёт, но включить его можно");
+                    self.say(tr!("Список треков этого плейлиста Spotify другим программам не отдаёт, но включить его можно", "Spotify doesn't share this playlist's tracks with other apps, but you can still play it"));
                 }
                 Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
                 Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; },
@@ -750,7 +750,7 @@ impl App {
                     }
                     self.say(&e.to_string());
                 }
-                Event::Started(Err(e)) => { self.start_uri = None; self.state.now.playing = false; self.say(&if matches!(e, ApiError::Http(404, _)) { "Звук ещё не подключился к Spotify, попробуй через пару секунд".to_string() } else { e.to_string() }); }
+                Event::Started(Err(e)) => { self.start_uri = None; self.state.now.playing = false; self.say(&if matches!(e, ApiError::Http(404, _)) { tr!("Звук ещё не подключился к Spotify, попробуй через пару секунд", "The sound is still connecting to Spotify, try again in a few seconds").to_string() } else { e.to_string() }); }
                 Event::Started(Ok(())) => {}
             }
         }
@@ -779,12 +779,12 @@ impl App {
     /// Files were dropped into the window: songs go to the folder of Rustify and into the playlist that is open, a picture becomes a cover.
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
         if self.state.editing.is_some() && let [path] = &paths[..] && !crate::disk::is_song(path) && path.is_file() { return self.cover_from(std::fs::read(path).ok().map(|b| (String::new(), b))); }
-        if !paths.iter().any(|p| p.is_dir() || crate::disk::is_song(p)) { return self.say("Сюда можно перетащить музыку: mp3, m4a, flac, wav, ogg и другие"); }
-        let Some(folder) = own::folder() else { return self.say("Не нашлась папка «Музыка»") };
+        if !paths.iter().any(|p| p.is_dir() || crate::disk::is_song(p)) { return self.say(tr!("Сюда можно перетащить музыку: mp3, m4a, flac, wav, ogg и другие", "You can drop music here: mp3, m4a, flac, wav, ogg and more")); }
+        let Some(folder) = own::folder() else { return self.say(tr!("Не нашлась папка «Музыка»", "Couldn't find your Music folder")) };
         let list = self.state.list().filter(|l| l.mine && l.uri.contains(":playlist:")).map(|l| l.uri.clone());
         // a file that plays right now cannot be moved
-        if let Some(track) = self.state.now.track.as_ref().filter(|_| self.file.is_some()) && let Some(file) = self.state.files.get(&track.uri) && paths.contains(file) { return self.say("Этот файл сейчас играет, сначала включи другой трек"); }
-        self.say("Переношу файлы…");
+        if let Some(track) = self.state.now.track.as_ref().filter(|_| self.file.is_some()) && let Some(file) = self.state.files.get(&track.uri) && paths.contains(file) { return self.say(tr!("Этот файл сейчас играет, сначала включи другой трек", "This file is playing, start another track first")); }
+        self.say(tr!("Переношу файлы…", "Moving files…"));
         let (post, store) = (self.post.clone(), self.store.clone());
         self.net.run(move || post.send(Event::Taken(own::take(&folder, &paths, sky::now_ms() as u64, |address, bytes| store.keep_bytes("pictures", address, bytes)), list)));
     }
@@ -800,15 +800,15 @@ impl App {
             if let Some(list) = &list { let uris = self.own.lists.entry(list.clone()).or_default(); if !uris.contains(&uri) { uris.push(uri); } }
         }
         self.own_files();
-        let place = list.and_then(|l| self.state.lists.get(&l)).map_or("Локальные треки".to_string(), |l| l.name.clone());
-        let failed = if taken.failed > 0 { format!(". Не получилось перенести: {}", taken.failed) } else { String::new() };
-        self.say(&if count > 0 { format!("Добавлено в «{place}»: {}{failed}", many(count, "трек", "трека", "треков")) } else if taken.failed > 0 { failed[2..].to_string() } else { "Музыки там не нашлось".into() });
-        if place == "Локальные треки" && count > 0 && self.state.page != Page::List(OWN.into()) { self.go(Page::List(OWN.into())); }
+        let place = list.and_then(|l| self.state.lists.get(&l)).map_or(tr!("Локальные треки", "Local tracks").to_string(), |l| l.title().to_string());
+        let failed = if taken.failed > 0 { trf!(". Не получилось перенести: {}", ". Couldn't move: {}", taken.failed) } else { String::new() };
+        self.say(&if count > 0 { trf!("Добавлено в «{place}»: {}{failed}", "Added to \"{place}\": {}{failed}", tracks(count)) } else if taken.failed > 0 { failed[2..].to_string() } else { tr!("Музыки там не нашлось", "No music found there").into() });
+        if place == tr!("Локальные треки", "Local tracks") && count > 0 && self.state.page != Page::List(OWN.into()) { self.go(Page::List(OWN.into())); }
     }
 
     /// A picture for the file that is being changed.
     fn cover_from(&mut self, picture: Option<(String, Vec<u8>)>) {
-        let Some((address, bytes)) = picture.and_then(|(a, b)| Some((a, crate::pictures::cover(&b).ok()?))) else { return self.say("Картинки там не нашлось") };
+        let Some((address, bytes)) = picture.and_then(|(a, b)| Some((a, crate::pictures::cover(&b).ok()?))) else { return self.say(tr!("Картинки там не нашлось", "No picture found there")) };
         let Some((uri, cover)) = &mut self.state.editing else { return };
         // Discord takes covers only from the net; else a new address, so that the old picture is not shown
         *cover = if address.starts_with("https://") { address } else { format!("{uri}:{:x}", sky::now_ms() as u64) };
@@ -823,7 +823,7 @@ impl App {
         let address = words.trim();
         if address.starts_with("http://") || address.starts_with("https://") {
             let Some((uri, _)) = self.state.editing.clone() else { return false };
-            self.say("Ищу обложку по ссылке…");
+            self.say(tr!("Ищу обложку по ссылке…", "Looking for a cover at this link…"));
             let (agent, post, address) = (self.agent.clone(), self.post.clone(), address.to_string());
             self.net.run(move || post.send(Event::Cover(uri, own::cover_at(&agent, &address))));
             return true;
@@ -958,11 +958,11 @@ impl App {
                 if self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
                 self.active = false;
                 self.stop_clock();
-                self.say("Звук прервался, запускаю заново");
+                self.say(tr!("Звук прервался, запускаю заново", "The sound stopped, restarting it"));
             }
             Heard::Key(Ok(())) => { self.state.no_key = false; self.state.inputs.remove(&Field::Key); }
             Heard::Key(Err(words)) => self.say(&words),
-            Heard::GaveUp => { self.gave_up = true; self.active = false; self.stop_clock(); self.say("Звук не запускается. Нажми «играть», чтобы попробовать ещё раз"); }
+            Heard::GaveUp => { self.gave_up = true; self.active = false; self.stop_clock(); self.say(tr!("Звук не запускается. Нажми «играть», чтобы попробовать ещё раз", "The sound won't start. Press play to try again")); }
         }
     }
 
@@ -982,7 +982,7 @@ impl App {
     pub fn join(&mut self) {
         unsafe { let _ = KillTimer(Some(self.window), JOIN); }
         if self.state.now.track.is_none() { self.state.unpaired = true; self.dirty = true; return; } // nothing has ever played here
-        self.say("Открой Spotify на телефоне и выбери устройство Rustify, чтобы включить звук");
+        self.say(tr!("Открой Spotify на телефоне и выбери устройство Rustify, чтобы включить звук", "Open Spotify on your phone and choose the device Rustify to turn on the sound"));
     }
 
     fn stop_clock(&mut self) {
@@ -1097,7 +1097,7 @@ impl App {
         // songs that were started by hand are in a list that lives only as long as they play: then a playlist with this song goes on
         if !can_start(&context) && let Some(uri) = &uri { context = self.state.lists.values().find(|l| l.mine && l.tracks.iter().any(|t| t.uri == *uri)).map_or(String::new(), |l| context_of(&l.uri, &self.state.me.uri)); }
         let file = uri.as_ref().and_then(|uri| self.state.files.get(uri)).cloned();
-        if file.is_none() && uri.as_ref().is_some_and(|uri| uri.contains(":local:")) { return self.say(NO_FILE); }
+        if file.is_none() && uri.as_ref().is_some_and(|uri| uri.contains(":local:")) { return self.say(no_file()); }
         self.unsoften();
         self.file = None;
         if let Some(uri) = &uri {
@@ -1134,7 +1134,7 @@ impl App {
                 system::log(&format!("file: {error:?}"));
                 if let Some(track) = &self.state.now.track { self.state.files.remove(&track.uri); } // it is looked for again with the next refresh
                 self.stop_clock();
-                self.say(NO_FILE);
+                self.say(no_file());
             }
         }
     }
@@ -1157,8 +1157,8 @@ impl App {
 
     fn play_row(&mut self, n: usize) {
         let Some(track) = self.state.track_at(n).cloned() else { return };
-        if track.local && !self.state.can_play(&track) { return self.say(NO_FILE); }
-        if !track.playable { return self.say("Этот трек сейчас недоступен в Spotify"); }
+        if track.local && !self.state.can_play(&track) { return self.say(no_file()); }
+        if !track.playable { return self.say(tr!("Этот трек сейчас недоступен в Spotify", "This track isn't available on Spotify right now")); }
         if let Page::List(uri) = &self.state.page { return self.start(context_of(uri, &self.state.me.uri), Some(track.uri), 0); }
         // rows of the search and of the home page: this one and the ones below it
         let all = if self.state.page == Page::Home { &self.state.recent } else { &self.state.found.tracks };
@@ -1181,7 +1181,7 @@ impl App {
         let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
         let good: Vec<&Track> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t)).collect();
         // the lists that Spotify itself has made come without their songs: such a one is started as a whole
-        if good.is_empty() && (list.kind != "Плейлист" || uri == LIKED) { return self.say("Здесь пока нечего играть"); }
+        if good.is_empty() && (list.kind != "Плейлист" || uri == LIKED) { return self.say(tr!("Здесь пока нечего играть", "Nothing to play here yet")); }
         // by chance, but not the same one again
         let other: Vec<&Track> = good.iter().copied().filter(|t| self.state.now.track.as_ref().is_none_or(|now| now.uri != t.uri)).collect();
         let good = if self.state.now.shuffle && !other.is_empty() { other } else { good };
@@ -1369,7 +1369,7 @@ impl App {
     /// The right button on the bar of the song begins a cut, and pulls it.
     pub fn right_press(&mut self) {
         if self.under() != Some(Action::Slide(Bar::Progress)) || self.state.now.track.is_none() { return; }
-        if self.state.mini { return self.say("Вырезать кусок можно в большом окне"); }
+        if self.state.mini { return self.say(tr!("Вырезать кусок можно в большом окне", "You can cut out a part in the full-size window")); }
         let ms = self.under_mouse(3.0);
         self.grab = Some(Grab::New(ms));
         self.state.cutter = Some(Cutter { from: ms, to: ms, end: true, ..Default::default() });
@@ -1459,7 +1459,7 @@ impl App {
         if self.state.now.track.is_none() || self.state.mini { return; }
         let at = self.state.position();
         match self.marked.take().filter(|from| at > from + cuts::SHORTEST) {
-            None => { self.marked = Some(at); self.say(&format!("Начало: {}. Alt+S ещё раз отметит конец", cuts::time(at))); }
+            None => { self.marked = Some(at); self.say(&trf!("Начало: {}. Alt+S ещё раз отметит конец", "Start: {}. Press Alt+S again to mark the end", cuts::time(at))); }
             Some(from) => { self.state.cutter = Some(Cutter::open(from, at, None, self.state.length())); self.dirty = true; }
         }
     }
@@ -1577,15 +1577,15 @@ impl App {
 
     fn track_menu(&mut self, track: &Track) {
         let saved = self.state.now.saved && self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri);
-        let mut items = vec![("В очередь", "addqueue16", false, Action::Enqueue(vec![track.uri.clone()])), ("Добавить в плейлист", "addto16", false, Action::PickPlaylist(vec![track.uri.clone()]))];
-        items.push(if saved { ("Убрать из любимых", "saved16", false, Action::Save) } else { ("В любимые", "save16", false, Action::SaveTrack(vec![track.uri.clone()])) });
-        if let Some(list) = self.state.list() && list.mine && list.uri.contains(":playlist:") { items.push(("Убрать из этого плейлиста", "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
-        if let Some(artist) = track.artists.first() && !artist.uri.is_empty() { items.push(("Исполнитель", "artist16", false, Action::Open(artist.uri.clone()))); }
-        if !track.album.uri.is_empty() { items.push(("Альбом", "album16", false, Action::Open(track.album.uri.clone()))); }
-        items.push(("Копировать ссылку", "link16", false, Action::Copy(track.uri.clone())));
+        let mut items = vec![(tr!("В очередь", "Add to queue"), "addqueue16", false, Action::Enqueue(vec![track.uri.clone()])), (tr!("Добавить в плейлист", "Add to playlist"), "addto16", false, Action::PickPlaylist(vec![track.uri.clone()]))];
+        items.push(if saved { (tr!("Убрать из любимых", "Remove from Liked Songs"), "saved16", false, Action::Save) } else { (tr!("В любимые", "Add to Liked Songs"), "save16", false, Action::SaveTrack(vec![track.uri.clone()])) });
+        if let Some(list) = self.state.list() && list.mine && list.uri.contains(":playlist:") { items.push((tr!("Убрать из этого плейлиста", "Remove from this playlist"), "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
+        if let Some(artist) = track.artists.first() && !artist.uri.is_empty() { items.push((tr!("Исполнитель", "Artist"), "artist16", false, Action::Open(artist.uri.clone()))); }
+        if !track.album.uri.is_empty() { items.push((tr!("Альбом", "Album"), "album16", false, Action::Open(track.album.uri.clone()))); }
+        items.push((tr!("Копировать ссылку", "Copy link"), "link16", false, Action::Copy(track.uri.clone())));
         if track.local {
-            items = if self.state.can_play(track) { vec![("В очередь", "addqueue16", false, Action::Enqueue(vec![track.uri.clone()])), ("Название, артист и обложка", "pencil16", false, Action::EditSong(track.uri.clone()))] } else { vec![(NO_FILE, "folder16", false, Action::Nothing)] };
-            if own::is_own(&track.uri) && let Some(list) = self.state.list() { items.push((if list.uri == OWN { "Убрать из локальных треков" } else { "Убрать из этого плейлиста" }, "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
+            items = if self.state.can_play(track) { vec![(tr!("В очередь", "Add to queue"), "addqueue16", false, Action::Enqueue(vec![track.uri.clone()])), (tr!("Название, артист и обложка", "Title, artist and cover"), "pencil16", false, Action::EditSong(track.uri.clone()))] } else { vec![(no_file(), "folder16", false, Action::Nothing)] };
+            if own::is_own(&track.uri) && let Some(list) = self.state.list() { items.push((if list.uri == OWN { tr!("Убрать из локальных треков", "Remove from local tracks") } else { tr!("Убрать из этого плейлиста", "Remove from this playlist") }, "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
         }
         self.open_menu(items);
     }
@@ -1606,7 +1606,7 @@ impl App {
                 self.state.focus = Some(field);
             }
             Action::Add => if let Some(list) = self.state.list() {
-                let list = Named { name: list.name.clone(), uri: list.uri.clone() };
+                let list = Named { name: list.title().into(), uri: list.uri.clone() };
                 self.go(Page::Search);
                 self.state.add_to = Some(list);
                 self.act(Action::Focus(Field::Search));
@@ -1617,7 +1617,7 @@ impl App {
                 let rows = self.state.lists.get(&list).map_or(vec![], |l| l.tracks.iter().enumerate().filter(|t| t.1.uri == uri).map(|t| t.0).collect());
                 self.remove_rows(&list, rows);
             }
-            Action::RemoveChosen => if self.state.can_edit() && let Page::List(uri) = self.state.page.clone() { let rows = self.state.chosen.iter().copied().collect(); self.remove_rows(&uri, rows); } else { self.say("Убирать треки можно только из своего плейлиста"); },
+            Action::RemoveChosen => if self.state.can_edit() && let Page::List(uri) = self.state.page.clone() { let rows = self.state.chosen.iter().copied().collect(); self.remove_rows(&uri, rows); } else { self.say(tr!("Убирать треки можно только из своего плейлиста", "You can only remove tracks from your own playlist")); },
             Action::ChooseNone => { self.choose_none(); }
             Action::Doubles => self.find_doubles(),
             Action::Found(n) => self.quick_take(n),
@@ -1631,8 +1631,8 @@ impl App {
             Action::Settings => if self.state.page == Page::Setup { self.history(true) } else { self.go(Page::Setup) },
             Action::Tab(tab) => { self.state.setup.tab = tab; if self.state.setup.waits.is_some() { self.rebind(None); } (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
             Action::Remove => {
-                let Some((track, list)) = self.state.now.track.clone().zip(self.playing_list().map(|l| l.0.clone())) else { return self.say("Трек играет не из твоего плейлиста") };
-                if !list.mine || !list.uri.contains(":playlist:") { return self.say("Убрать трек можно только из своего плейлиста"); }
+                let Some((track, list)) = self.state.now.track.clone().zip(self.playing_list().map(|l| l.0.clone())) else { return self.say(tr!("Трек играет не из твоего плейлиста", "This track isn't playing from your playlist")) };
+                if !list.mine || !list.uri.contains(":playlist:") { return self.say(tr!("Убрать трек можно только из своего плейлиста", "You can only remove a track from your own playlist")); }
                 self.skip(false);
                 self.act(Action::RemoveTrack(list.uri, track.uri));
             }
@@ -1649,25 +1649,25 @@ impl App {
                 self.ask(move |api| api.save(&uris, true), |done| Event::Changed(LIKED.into(), done, Change::Added(tracks)));
             }
             Action::Enqueue(uris) => { let uris = if uris.is_empty() { self.chosen_songs() } else { uris }; self.enqueue(&uris) }
-            Action::Copy(uri) => { let mut parts = uri.rsplit(':'); let (id, kind) = (parts.next().unwrap_or(""), parts.next().unwrap_or("")); system::copy(&format!("https://open.spotify.com/{kind}/{id}")); self.say("Ссылка скопирована"); }
+            Action::Copy(uri) => { let mut parts = uri.rsplit(':'); let (id, kind) = (parts.next().unwrap_or(""), parts.next().unwrap_or("")); system::copy(&format!("https://open.spotify.com/{kind}/{id}")); self.say(tr!("Ссылка скопирована", "Link copied")); }
             Action::PickPlaylist(uris) => {
                 let uris = if uris.is_empty() { self.chosen_songs() } else { uris };
                 let mine: Vec<Card> = self.state.cards.iter().filter(|c| c.mine == self.state.me.uri).take(18).cloned().collect();
-                self.open_menu(if mine.is_empty() { vec![("Своих плейлистов нет", "", false, Action::Nothing)] } else { mine.iter().map(|c| (c.name.as_str(), "note16", false, Action::AddTo(c.uri.clone(), uris.clone()))).collect() });
+                self.open_menu(if mine.is_empty() { vec![(tr!("Своих плейлистов нет", "You have no playlists of your own"), "", false, Action::Nothing)] } else { mine.iter().map(|c| (c.name.as_str(), "note16", false, Action::AddTo(c.uri.clone(), uris.clone()))).collect() });
             }
             Action::RowMenu(n) if self.state.chosen.len() > 1 && self.state.rows.get(n).is_some_and(|r| self.state.chosen.contains(r)) => self.chosen_menu(),
             Action::RowMenu(n) => if let Some(track) = self.state.track_at(n).cloned() { self.track_menu(&track); },
             Action::TrackMenu => if let Some(track) = self.state.now.track.clone() { self.track_menu(&track); },
             Action::ListMenu => if let Some(list) = self.state.list() {
                 let (uri, own) = (list.uri.clone(), list.mine);
-                let mut items = vec![("Создать микс", "mix16", false, Action::Mix)];
-                if own { items.extend([("Добавить треки", "plus16", false, Action::Add), ("Найти дубли", "search16", false, Action::Doubles), ("Название и сведения", "pencil16", false, Action::Details)]); }
-                if uri != LIKED { items.push(("Копировать ссылку", "link16", false, Action::Copy(uri))); }
+                let mut items = vec![(tr!("Создать микс", "Create mix"), "mix16", false, Action::Mix)];
+                if own { items.extend([(tr!("Добавить треки", "Add tracks"), "plus16", false, Action::Add), (tr!("Найти дубли", "Find duplicates"), "search16", false, Action::Doubles), (tr!("Название и сведения", "Name and details"), "pencil16", false, Action::Details)]); }
+                if uri != LIKED { items.push((tr!("Копировать ссылку", "Copy link"), "link16", false, Action::Copy(uri))); }
                 self.open_menu(items);
             },
             Action::ListArrow => if let Some(list) = self.state.list() {
                 let kept = list.tracks.iter().filter(|t| self.state.cached.contains(&t.uri)).count();
-                let words = format!("Уже в кэше: {} из {}. Остальные лягут туда, когда сыграют", kept, list.tracks.len());
+                let words = trf!("Уже в кэше: {} из {}. Остальные лягут туда, когда сыграют", "Already in the cache: {} of {}. The rest get there once they are played", kept, list.tracks.len());
                 self.say(&words);
             },
             Action::OrderMenu => { let now = self.state.order; self.open_menu(Order::ALL.map(|o| (o.words(), "", o == now.by, Action::SetOrder(o))).to_vec()); }
@@ -1677,9 +1677,9 @@ impl App {
             Action::Columns | Action::Column(_) => {
                 if let Action::Column(what) = action { self.state.columns[what as usize] ^= true; self.settings.columns = self.state.columns; self.keep_settings();
                     let hidden = self.state.columns[what as usize] && what != Column::Length && self.state.list().is_some_and(|l| !ui::playlist::table(&self.state, l).cells.iter().any(|c| c.0 == what));
-                    if hidden { self.say(&format!("«{}» появится, когда окно станет шире", what.words())); } else { self.hush(); }
+                    if hidden { self.say(&trf!("«{}» появится, когда окно станет шире", "\"{}\" will appear when the window is wider", what.words())); } else { self.hush(); }
                 }
-                let items = std::iter::once(("Столбцы", "", false, Action::Columns)).chain(Column::ALL.map(|c| (c.words(), "", self.state.columns[c as usize], Action::Column(c)))).collect();
+                let items = std::iter::once((tr!("Столбцы", "Columns"), "", false, Action::Columns)).chain(Column::ALL.map(|c| (c.words(), "", self.state.columns[c as usize], Action::Column(c)))).collect();
                 self.open_menu(items);
                 if let (Some(old), Some(new)) = (menu, &mut self.state.menu) && matches!(action, Action::Column(_)) { new.at = old.at; }
             }
@@ -1691,7 +1691,7 @@ impl App {
             Action::SaveDetails => {
                 let (name, about) = (self.state.typed(Field::Name).trim().to_string(), self.state.typed(Field::About).trim().to_string());
                 let Page::List(uri) = self.state.page.clone() else { return };
-                if name.is_empty() { return self.say("Название не может быть пустым"); }
+                if name.is_empty() { return self.say(tr!("Название не может быть пустым", "The name can't be empty")); }
                 (self.state.dialog, self.state.focus) = (false, None);
                 let (list, change) = (uri.clone(), Change::Edited(name.clone(), about.clone()));
                 self.ask(move |api| api.edit(&uri, &name, &about), move |done| Event::Changed(list, done, change));
@@ -1704,10 +1704,10 @@ impl App {
                 (self.state.editing, self.state.focus) = (Some((uri, track.cover_large)), Some(Field::Song));
             },
             Action::PickCover => if let Some((uri, _)) = self.state.editing.clone() { let post = self.post.clone(); own::choose_picture(self.window.0 as isize, move |path| post.send(Event::Cover(uri, std::fs::read(path).ok().map(|b| (String::new(), b))))); },
-            Action::PasteCover => if !self.paste_cover() { self.say("Сначала скопируй картинку или ссылку на неё"); },
+            Action::PasteCover => if !self.paste_cover() { self.say(tr!("Сначала скопируй картинку или ссылку на неё", "First copy a picture or a link to it")); },
             Action::SaveSong => {
                 let (name, artist) = (self.state.typed(Field::Song).trim().to_string(), self.state.typed(Field::Singer).trim().to_string());
-                if name.is_empty() { return self.say("Название не может быть пустым"); }
+                if name.is_empty() { return self.say(tr!("Название не может быть пустым", "The name can't be empty")); }
                 let Some((uri, cover)) = self.state.editing.take() else { return };
                 self.state.focus = None;
                 let file = self.state.files.get(&uri).cloned().unwrap_or_default();
@@ -1716,7 +1716,7 @@ impl App {
                 self.own.looks.insert(uri.clone(), own::Look { name, artist, cover, file });
                 self.own_files();
                 if renamed && let Some(track) = self.known(&uri).cloned() { self.find_words(track, true); }
-                self.say("Сохранено");
+                self.say(tr!("Сохранено", "Saved"));
             }
             Action::Shift(by) => if let Some(track) = &self.state.now.track { self.state.shift = (self.state.shift + by).clamp(-9900, 9900); self.store.keep("shifts", &track.uri, &self.state.shift); },
 
@@ -1732,7 +1732,7 @@ impl App {
                 let mode = match self.state.now.repeat { Repeat::Off => Repeat::Context, Repeat::Context => Repeat::Track, Repeat::Track => Repeat::Off };
                 self.state.now.repeat = mode;
                 self.send(Command::Repeat(mode));
-                self.say(match mode { Repeat::Off => "Повтор выключен", Repeat::Context => "Повтор всего списка", Repeat::Track => "Повтор трека" });
+                self.say(match mode { Repeat::Off => tr!("Повтор выключен", "Repeat is off"), Repeat::Context => tr!("Повтор всего списка", "Repeating the whole list"), Repeat::Track => tr!("Повтор трека", "Repeating this track") });
             }
             Action::Mute => { let back = self.mute.take(); if self.state.now.volume > 0 { self.mute = Some(self.state.now.volume); self.volume(0); } else { self.volume(back.unwrap_or(50)); } }
             Action::Lyric(ms) => self.seek(ms.saturating_add_signed(self.state.shift)),
@@ -1747,9 +1747,9 @@ impl App {
                 if let Some(old) = cutter.old { self.state.cuts.remove(old); }
                 cuts::add(&mut self.state.cuts, (cutter.from, cutter.to));
                 self.keep_cuts();
-                self.say("Готово: этот кусок будет пропускаться");
+                self.say(tr!("Готово: этот кусок будет пропускаться", "Done: this part will be skipped"));
             },
-            Action::DeleteCut => if let Some(old) = self.state.cutter.take().and_then(|c| c.old) { self.note_cuts(); self.state.cuts.remove(old); self.keep_cuts(); self.say("Кусок снова будет играть. Ctrl+Z вернёт вырезку"); },
+            Action::DeleteCut => if let Some(old) = self.state.cutter.take().and_then(|c| c.old) { self.note_cuts(); self.state.cuts.remove(old); self.keep_cuts(); self.say(tr!("Кусок снова будет играть. Ctrl+Z вернёт вырезку", "This part will play again. Ctrl+Z brings the cut back")); },
             Action::TryCut => if let Some(cutter) = &self.state.cutter {
                 let (from, to) = (cutter.from, cutter.to);
                 self.seek(from.saturating_sub(3000));
@@ -1766,11 +1766,12 @@ impl App {
             Action::Device(id) => {
                 let name = self.state.devices.iter().find(|d| d.id == id).map_or(String::new(), |d| d.name.clone());
                 self.ask(move |api| { api.move_to(&id)?; std::thread::sleep(Duration::from_millis(800)); api.devices() }, Event::Devices);
-                self.say(&format!("Переключаю на «{name}»"));
+                self.say(&trf!("Переключаю на «{name}»", "Switching to \"{name}\""));
             }
 
             Action::SetTheme(name) => { self.settings.theme = name; self.read_theme(); self.fill_setup(); self.keep_settings(); }
-            Action::WindowMenu => self.open_menu(vec![("Настройки", "gear16", false, Action::Settings), ("Выйти из программы", "cross16", false, Action::Quit)]),
+            Action::Language => { self.settings.english ^= true; crate::words::choose(self.settings.english); self.hush(); self.keep_settings(); }
+            Action::WindowMenu => self.open_menu(vec![(tr!("Настройки", "Settings"), "gear16", false, Action::Settings), (tr!("Выйти из программы", "Quit"), "cross16", false, Action::Quit)]),
             Action::SetQuality(quality) => if quality != self.settings.quality {
                 self.settings.quality = quality;
                 self.fill_setup();
@@ -1781,29 +1782,29 @@ impl App {
                 }
                 self.active = false;
                 if let Some(sound) = &self.sound { sound.quality(quality); }
-                self.say("Перезапускаю звук с новым качеством");
+                self.say(tr!("Перезапускаю звук с новым качеством", "Restarting the sound with the new quality"));
             },
             Action::DiscordAll(all) => { (self.settings.discord_all, self.state.setup.discord_all) = (all, all); self.keep_settings(); }
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
             Action::CacheFolder => system::open(&self.folder.join("soloist/cache").to_string_lossy()),
-            Action::Account => { let name = if self.state.me.name.is_empty() { "Аккаунт" } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), ("Выйти из аккаунта", "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
+            Action::Account => { let name = if self.state.me.name.is_empty() { tr!("Аккаунт", "Account") } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), (tr!("Выйти из аккаунта", "Log out"), "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
             Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; }
             Action::SignIn => {
                 let client = self.state.typed(Field::Client).trim().to_string();
-                if client.len() != 32 { return self.say("Client ID это 32 буквы и цифры со страницы приложения"); }
-                self.say("Жду вход в браузере");
+                if client.len() != 32 { return self.say(tr!("Client ID это 32 буквы и цифры со страницы приложения", "A Client ID is 32 letters and digits from your app's page")); }
+                self.say(tr!("Жду вход в браузере", "Waiting for you to log in in the browser"));
                 self.ask(move |api| api.sign_in(&client, system::open), Event::SignedIn);
             }
             Action::SaveKey => {
                 let key = self.state.typed(Field::Key).trim().to_string();
-                if key.is_empty() || key.contains(char::is_whitespace) { return self.say("Вставь ключ целиком, без пробелов"); }
-                self.say("Записываю ключ и готовлю звук");
+                if key.is_empty() || key.contains(char::is_whitespace) { return self.say(tr!("Вставь ключ целиком, без пробелов", "Paste the whole key, without spaces")); }
+                self.say(tr!("Записываю ключ и готовлю звук", "Saving the key and getting the sound ready"));
                 if let Some(sound) = &self.sound { sound.key(key); }
             }
             Action::ForgetKey => { (self.state.no_key, self.state.first, self.state.unpaired) = (true, true, false); if let Some(sound) = &self.sound { sound.key(String::new()); } }
-            Action::CopyRedirect => { system::copy(crate::web_api::REDIRECT); self.say("Адрес скопирован"); }
+            Action::CopyRedirect => { system::copy(crate::web_api::REDIRECT); self.say(tr!("Адрес скопирован", "Address copied")); }
             Action::Update => self.state.ask_update = true,
-            Action::InstallUpdate => { self.state.ask_update = false; if crate::update::begin() { self.act(Action::Quit); } else { self.say("Обновление не запустилось, попробуй ещё раз"); } }
+            Action::InstallUpdate => { self.state.ask_update = false; if crate::update::begin() { self.act(Action::Quit); } else { self.say(tr!("Обновление не запустилось, попробуй ещё раз", "The update didn't start, try again")); } }
             Action::Dashboard => system::open("https://developer.spotify.com/dashboard"),
 
             Action::Minimize => unsafe { let _ = ShowWindow(self.window, SW_MINIMIZE); },

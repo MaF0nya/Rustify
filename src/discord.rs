@@ -95,7 +95,7 @@ fn is_same(song: &Song, found: &Track) -> bool {
 /// The same card as Spotify has: Discord takes covers only from the net, so the cover is one from there (at most 256 letters) or that of the song at Spotify, as are the links.
 fn message(song: Option<&Song>, twin: Option<&Track>) -> Value {
     json!({ "cmd": "SET_ACTIVITY", "nonce": "1", "args": { "pid": std::process::id(), "activity": song.map(|s| {
-        let mut activity = json!({ "type": 2, "details": fitting(&s.name), "timestamps": { "start": s.start, "end": s.end }, "buttons": [{ "label": "Rustify на GitHub", "url": PAGE }] }); // "listens to"
+        let mut activity = json!({ "type": 2, "details": fitting(&s.name), "timestamps": { "start": s.start, "end": s.end }, "buttons": [{ "label": tr!("Rustify на GitHub", "Rustify on GitHub"), "url": PAGE }] }); // "listens to"
         if !s.artist.is_empty() { activity["state"] = fitting(&s.artist).into(); }
         let cover = if s.cover.starts_with("https://") && s.cover.len() <= 256 { &s.cover } else { twin.map_or("", |t| t.cover_large.as_str()) };
         let album = if s.album.is_empty() { twin.map_or("", |t| t.album.name.as_str()) } else { &s.album };

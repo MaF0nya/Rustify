@@ -47,7 +47,7 @@ pub fn install() {
         link(&program, &home).map_err(std::io::Error::other)?;
         Command::new(&program).current_dir(&home).spawn().map(|_| ())
     };
-    if let Err(e) = put() { say(&format!("Rustify не установился: {e}"), MB_ICONERROR); }
+    if let Err(e) = put() { say(&trf!("Rustify не установился: {e}", "Rustify was not installed: {e}"), MB_ICONERROR); }
 }
 
 /// After the installation and after every change of the version: the themes and the line in the list of programs.
@@ -79,7 +79,7 @@ fn link(program: &Path, home: &Path) -> Result<()> {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(program))?;
         link.SetWorkingDirectory(&HSTRING::from(home))?;
-        link.SetDescription(w!("Музыка из Spotify"))?;
+        link.SetDescription(&HSTRING::from(tr!("Музыка из Spotify", "Music from Spotify")))?;
         let store: IPropertyStore = link.cast()?;
         store.SetValue(&PKEY_AppUserModel_ID, &name().as_str().into())?;
         store.Commit()?;
@@ -90,7 +90,7 @@ fn link(program: &Path, home: &Path) -> Result<()> {
 /// `--uninstall`: everything goes, with the songs in the cache and the sign-in.
 pub fn remove(home: &Path) {
     if own(home) || home != target() { return; }
-    if say("Удалить Rustify вместе с входом и музыкой в кэше?", MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
+    if say(tr!("Удалить Rustify вместе с входом и музыкой в кэше?", "Remove Rustify together with your login and the cached music?"), MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
     unsafe { if let Ok(window) = FindWindowW(&HSTRING::from(name()), None) { let _ = PostMessageW(Some(window), WM_CLOSE, Default::default(), Default::default()); } }
     let _ = system::alone(300);
     system::autostart(Some(false));

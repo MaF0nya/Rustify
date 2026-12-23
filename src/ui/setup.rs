@@ -45,7 +45,7 @@ pub fn draw(ui: &Ui) {
     let (c, seen) = (columns(ui.s), page_area(ui.s));
     let mut page = Page { ui, seen, left: c.left, wide: c.right - c.left, y: TOP + 24.0 - ui.s.scroll };
     ui.d.faded(seen, 16.0, 0.0, false, || {
-        ui.d.text("Настройки", HEAD, rect(page.left, page.y, page.wide, 34.0), ui.text());
+        ui.d.text(tr!("Настройки", "Settings"), HEAD, rect(page.left, page.y, page.wide, 34.0), ui.text());
         page.y += 48.0;
         tabs(&mut page);
         match ui.s.setup.tab { Tab::Sound => sound(&mut page), Tab::Keys => keys(&mut page), Tab::Themes => themes(&mut page), Tab::Styles => styles(&mut page), Tab::Program => program(&mut page) }
@@ -70,45 +70,46 @@ fn tabs(page: &mut Page) {
 
 fn sound(page: &mut Page) {
     let (ui, setup) = (page.ui, &page.ui.s.setup);
-    page.head("Качество звука");
-    let tier = match ui.s.tier.as_str() { "low" => "низкое", "normal" => "обычное", "high" => "высокое", "very_high" => "очень высокое", "lossless" => "без потерь", _ => "" };
-    if !tier.is_empty() { page.note(&format!("Сейчас играет: {tier}")); }
-    for (n, words) in [(4, "Очень высокое, 320 кбит/с"), (3, "Высокое, 160 кбит/с"), (2, "Обычное, 96 кбит/с")] { page.choice(words, setup.quality == n, Action::SetQuality(n)); }
+    page.head(tr!("Качество звука", "Sound quality"));
+    let tier = match ui.s.tier.as_str() { "low" => tr!("низкое", "low"), "normal" => tr!("обычное", "normal"), "high" => tr!("высокое", "high"), "very_high" => tr!("очень высокое", "very high"), "lossless" => tr!("без потерь", "lossless"), _ => "" };
+    if !tier.is_empty() { page.note(&trf!("Сейчас играет: {tier}", "Playing now: {tier}")); }
+    for (n, words) in [(4, tr!("Очень высокое, 320 кбит/с", "Very high, 320 kbps")), (3, tr!("Высокое, 160 кбит/с", "High, 160 kbps")), (2, tr!("Обычное, 96 кбит/с", "Normal, 96 kbps"))] { page.choice(words, setup.quality == n, Action::SetQuality(n)); }
     page.y += 24.0;
-    page.head("Плавная пауза");
-    page.note("За сколько звук затихает на паузе и возвращается обратно");
+    page.head(tr!("Плавная пауза", "Smooth pause"));
+    page.note(tr!("За сколько звук затихает на паузе и возвращается обратно", "How long the sound takes to fade out on pause and come back"));
     let area = rect(page.left, page.y + 12.0, page.wide - 84.0, 4.0);
     let part = setup.fade as f32 / FADE as f32;
     ui.slider(area, part, Bar::Fade);
     ui.d.circle((area.x + area.w * part, area.center().1), 6.0, WHITE);
-    let words = if setup.fade == 0 { "выключена".to_string() } else { format!("{},{} с", setup.fade / 1000, setup.fade / 100 % 10) };
+    let words = if setup.fade == 0 { tr!("выключена", "off").to_string() } else { trf!("{},{} с", "{}.{} s", setup.fade / 1000, setup.fade / 100 % 10) };
     ui.d.text_at(&words, BODY.even(), rect(page.left, page.y, page.wide, 28.0), ui.text(), Align::Right);
     page.y += 32.0;
 }
 
 fn keys(page: &mut Page) {
     let (ui, d, setup) = (page.ui, page.ui.d, &page.ui.s.setup);
-    page.head("Поверх игр и других окон");
-    page.note("Нажми на сочетание и набери новое. Esc оставит старое, Delete уберёт совсем");
-    for (n, (_, words)) in KEYS.iter().enumerate() {
+    page.head(tr!("Поверх игр и других окон", "Over games and other windows"));
+    page.note(tr!("Нажми на сочетание и набери новое. Esc оставит старое, Delete уберёт совсем", "Press a shortcut and type a new one. Esc keeps the old one, Delete removes it"));
+    for n in 0..KEYS.len() {
+        let words = key_words(n);
         let (middle, waits, action) = (page.y + 20.0, setup.waits == Some(n), Action::Rebind(n));
         d.text(words, BODY, rect(page.left, page.y, page.wide, 40.0), ui.text());
-        let combo = if waits { "Жду клавиши…".to_string() } else { setup.keys[n].map_or("не задано".to_string(), combo_words) };
+        let combo = if waits { tr!("Жду клавиши…", "Press the keys…").to_string() } else { setup.keys[n].map_or(tr!("не задано", "not set").to_string(), combo_words) };
         let wide = d.width(&combo, BODY) + 28.0;
         let chip = rect(page.left + page.wide - wide, middle - 15.0, wide, 30.0);
         d.fill(chip, 6.0, ui.text().fade(0.09 + 0.08 * ui.on(&action)));
         if waits { d.border(chip, 6.0, 1.5, ui.accent()); }
         d.text_at(&combo, BODY, chip, if waits { ui.accent() } else if setup.keys[n].is_none() { ui.dim() } else if setup.taken[n] { RED } else { ui.text() }, Align::Center);
-        if setup.taken[n] && !waits { d.text_at("занято", SMALL, rect(chip.x - 80.0, page.y, 70.0, 40.0), RED, Align::Right); }
+        if setup.taken[n] && !waits { d.text_at(tr!("занято", "taken"), SMALL, rect(chip.x - 80.0, page.y, 70.0, 40.0), RED, Align::Right); }
         page.hit(chip, action);
         page.y += 40.0;
     }
     page.y += 8.0;
-    page.button("Вернуть как было", Action::KeysBack);
+    page.button(tr!("Вернуть как было", "Reset to default"), Action::KeysBack);
     page.y += 28.0;
-    page.head("В окне Rustify");
-    for (combo, words) in [("Пробел", "Пауза"), ("Ctrl+→  Ctrl+←", "Следующий и предыдущий трек"), ("Ctrl+↑  Ctrl+↓", "Громкость"), ("Ctrl+F", "Быстрый поиск"), ("Ctrl+Shift+F", "Поиск в открытом плейлисте"), ("Ctrl+K", "Поиск в Spotify"), ("Ctrl+Z", "Отменить"),
-        ("Ctrl+A", "Выделить все треки"), ("Delete", "Убрать выделенные треки"), ("Ctrl+S", "Перемешивание"), ("Ctrl+R", "Повтор"), ("Alt+S", "Начало и конец куска для пропуска"), ("F11", "Во весь экран")] {
+    page.head(tr!("В окне Rustify", "In the Rustify window"));
+    for (combo, words) in [(tr!("Пробел", "Space"), tr!("Пауза", "Pause")), ("Ctrl+→  Ctrl+←", tr!("Следующий и предыдущий трек", "Next and previous track")), ("Ctrl+↑  Ctrl+↓", tr!("Громкость", "Volume")), ("Ctrl+F", tr!("Быстрый поиск", "Quick search")), ("Ctrl+Shift+F", tr!("Поиск в открытом плейлисте", "Search in the open playlist")), ("Ctrl+K", tr!("Поиск в Spotify", "Search Spotify")), ("Ctrl+Z", tr!("Отменить", "Undo")),
+        ("Ctrl+A", tr!("Выделить все треки", "Select all tracks")), ("Delete", tr!("Убрать выделенные треки", "Remove the selected tracks")), ("Ctrl+S", tr!("Перемешивание", "Shuffle")), ("Ctrl+R", tr!("Повтор", "Repeat")), ("Alt+S", tr!("Начало и конец куска для пропуска", "Start and end of a part to skip")), ("F11", tr!("Во весь экран", "Full screen"))] {
         d.text(words, BODY, rect(page.left, page.y, page.wide, 30.0), ui.text());
         d.text_at(combo, BODY, rect(page.left, page.y, page.wide, 30.0), ui.dim(), Align::Right);
         page.y += 30.0;
@@ -117,7 +118,7 @@ fn keys(page: &mut Page) {
 
 fn themes(page: &mut Page) {
     let (d, setup) = (page.ui.d, &page.ui.s.setup);
-    page.head("Цвета окна");
+    page.head(tr!("Цвета окна", "Window colors"));
     for (name, theme) in &setup.themes {
         let area = page.row("", 56.0, Action::SetTheme(name.clone()));
         let swatch = rect(area.x, area.y + 8.0, 64.0, 40.0);
@@ -126,19 +127,19 @@ fn themes(page: &mut Page) {
         d.circle((swatch.x + 48.0, swatch.y + 26.0), 7.0, theme.button.into());
         d.bar(rect(swatch.x + 9.0, swatch.y + 21.0, 24.0, 3.0), theme.text.into());
         d.bar(rect(swatch.x + 9.0, swatch.y + 28.0, 16.0, 3.0), theme.subtext.into());
-        d.text(name, BODY, rect(swatch.right() + 14.0, area.y, area.w - 110.0, 56.0), page.ui.text());
+        d.text(if name == "Звёздная ночь" { tr!("Звёздная ночь", "Starry Night") } else { name }, BODY, rect(swatch.right() + 14.0, area.y, area.w - 110.0, 56.0), page.ui.text());
         if *name == setup.theme { d.icon("check16", (area.right() - 8.0, area.center().1), 16.0, page.ui.accent()); }
     }
     page.y += 12.0;
-    page.button("Открыть папку с темами", Action::ThemesFolder);
+    page.button(tr!("Открыть папку с темами", "Open the themes folder"), Action::ThemesFolder);
 }
 
 fn styles(page: &mut Page) {
     let (ui, d) = (page.ui, page.ui.d);
-    page.head("Обложка в такт музыке");
+    page.head(tr!("Обложка в такт музыке", "Cover that moves with the music"));
     page.y += 4.0;
     let wide = (page.wide - 24.0) / 3.0;
-    for (n, (around, words)) in [(Around::Glow, "Сияние"), (Around::Ring, "Кольцо NCS"), (Around::None, "Без анимации")].into_iter().enumerate() {
+    for (n, (around, words)) in [(Around::Glow, tr!("Сияние", "Glow")), (Around::Ring, tr!("Кольцо NCS", "NCS ring")), (Around::None, tr!("Без анимации", "No animation"))].into_iter().enumerate() {
         let (area, action) = (rect(page.left + n as f32 * (wide + 12.0), page.y, wide, 148.0), Action::Around(around));
         let chosen = ui.s.around == around;
         d.fill(area, 8.0, ui.text().fade(0.06 + 0.05 * ui.on(&action)));
@@ -148,23 +149,23 @@ fn styles(page: &mut Page) {
         page.hit(area, action);
     }
     page.y += 172.0;
-    page.head("Небо");
-    page.switch("Звёзды вспыхивают вместе с басом", ui.s.stars_beat, Action::StarsBeat);
+    page.head(tr!("Небо", "Sky"));
+    page.switch(tr!("Звёзды вспыхивают вместе с басом", "Stars flash with the bass"), ui.s.stars_beat, Action::StarsBeat);
 }
 
 fn program(page: &mut Page) {
-    page.switch("Запускать вместе с Windows", page.ui.s.setup.autostart, Action::Autostart);
-    for (words, icon, action) in [("Папка с кэшем музыки", "folder16", Action::CacheFolder), ("Выйти из программы", "cross16", Action::Quit)] {
+    page.switch(tr!("Запускать вместе с Windows", "Start with Windows"), page.ui.s.setup.autostart, Action::Autostart);
+    for (words, icon, action) in [(tr!("Папка с кэшем музыки", "Music cache folder"), "folder16", Action::CacheFolder), (tr!("Выйти из программы", "Quit"), "cross16", Action::Quit)] {
         let area = page.row(words, 42.0, action);
         page.ui.d.icon(icon, (area.right() - 8.0, area.center().1), 16.0, page.ui.dim());
     }
     page.y += 24.0;
-    page.head("Показывать в Discord");
+    page.head(tr!("Показывать в Discord", "Show in Discord"));
     let all = page.ui.s.setup.discord_all;
-    page.choice("Только локальные треки", !all, Action::DiscordAll(false));
-    page.choice("Всю музыку", all, Action::DiscordAll(true));
+    page.choice(tr!("Только локальные треки", "Local tracks only"), !all, Action::DiscordAll(false));
+    page.choice(tr!("Всю музыку", "All music"), all, Action::DiscordAll(true));
     page.y += 6.0;
-    page.note(if all { "Чтобы статус был один, открой в настройках Discord подключённый Spotify и выключи его показ в статусе" } else { "Остальную музыку показывает сам Spotify, если он подключён к Discord" });
+    page.note(if all { tr!("Чтобы статус был один, открой в настройках Discord подключённый Spotify и выключи его показ в статусе", "To have just one status, open the connected Spotify in Discord's settings and turn off showing it as your status") } else { tr!("Остальную музыку показывает сам Spotify, если он подключён к Discord", "Spotify itself shows the other music if it is connected to Discord") });
     page.y += 12.0;
     page.note(&format!("Rustify {}", crate::update::MINE));
 }

@@ -97,7 +97,7 @@ fn page(report: &str) -> String {
     let mut lines = report.lines();
     let head: Vec<&str> = lines.by_ref().take_while(|l| !l.is_empty()).collect();
     let version = head.first().and_then(|l| l.split(',').next()).unwrap_or_default();
-    let start = format!("{NEW}?title={}&body=", encode(&format!("Вылет: {version}")));
+    let start = format!("{NEW}?title={}&body=", encode(&trf!("Вылет: {version}", "Crash: {version}")));
     let (head, mut log): (String, Vec<&str>) = (head.join("\n").chars().take(400).collect(), lines.collect());
     loop {
         let address = format!("{start}{}", encode(&format!("{head}\n```\n{}\n```", log.join("\n"))));
@@ -113,7 +113,7 @@ pub fn tell(home: &Path) {
     const SHOW: i32 = 103;
     let report = std::fs::read_to_string(file(home)).unwrap_or_default();
     loop {
-        match ask(&[(AGAIN, "Запустить снова"), (SEND, "Отправить отчёт разработчику\nОткроется страница GitHub, там останется подтвердить отправку"), (SHOW, "Показать файл отчёта\nЕго можно просто переслать, если нет аккаунта GitHub")], &report) {
+        match ask(&[(AGAIN, tr!("Запустить снова", "Start again")), (SEND, tr!("Отправить отчёт разработчику\nОткроется страница GitHub, там останется подтвердить отправку", "Send a report to the developer\nA GitHub page opens, where you only confirm sending")), (SHOW, tr!("Показать файл отчёта\nЕго можно просто переслать, если нет аккаунта GitHub", "Show the report file\nYou can simply forward it if you have no GitHub account"))], &report) {
             AGAIN => { if let Ok(exe) = std::env::current_exe() { let _ = Command::new(exe).current_dir(home).spawn(); } return; }
             SEND => system::open(&page(&report)),
             SHOW => { let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file(home).display())).spawn(); }
@@ -126,20 +126,21 @@ type Dialog = unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut 
 
 /// The number of the button that was pressed.
 fn ask(buttons: &[(i32, &str)], report: &str) -> i32 {
-    let (title, words) = (HSTRING::from(system::name()), w!("Rustify неожиданно закрылся"));
-    let content = w!("Отчёт поможет это исправить. В нём ошибка и последние строки журнала, без ключей и названий треков.");
+    let (title, words) = (HSTRING::from(system::name()), HSTRING::from(tr!("Rustify неожиданно закрылся", "Rustify closed unexpectedly")));
+    let content = HSTRING::from(tr!("Отчёт поможет это исправить. В нём ошибка и последние строки журнала, без ключей и названий треков.", "The report will help to fix this. It contains the error and the last lines of the log, without keys or track names."));
+    let (closed, opened) = (HSTRING::from(tr!("Что в отчёте", "What is in the report")), HSTRING::from(tr!("Скрыть отчёт", "Hide the report")));
     let (names, report) = (buttons.iter().map(|b| HSTRING::from(b.1)).collect::<Vec<_>>(), HSTRING::from(report));
     let buttons: Vec<TASKDIALOG_BUTTON> = buttons.iter().zip(&names).map(|(b, name)| TASKDIALOG_BUTTON { nButtonID: b.0, pszButtonText: PCWSTR(name.as_ptr()) }).collect();
     let config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32, dwFlags: TDF_USE_COMMAND_LINKS, dwCommonButtons: TDCBF_CLOSE_BUTTON, pszWindowTitle: PCWSTR(title.as_ptr()),
-        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: TD_ERROR_ICON }, pszMainInstruction: words, pszContent: content, cButtons: buttons.len() as u32, pButtons: buttons.as_ptr(),
-        pszExpandedInformation: PCWSTR(report.as_ptr()), pszCollapsedControlText: w!("Что в отчёте"), pszExpandedControlText: w!("Скрыть отчёт"), ..Default::default()
+        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: TD_ERROR_ICON }, pszMainInstruction: PCWSTR(words.as_ptr()), pszContent: PCWSTR(content.as_ptr()), cButtons: buttons.len() as u32, pButtons: buttons.as_ptr(),
+        pszExpandedInformation: PCWSTR(report.as_ptr()), pszCollapsedControlText: PCWSTR(closed.as_ptr()), pszExpandedControlText: PCWSTR(opened.as_ptr()), ..Default::default()
     };
     unsafe {
         let mut pressed = 0;
         // only the newer one of the two libraries with this name has it (build.rs asks for that one)
         let dialog = LoadLibraryW(w!("comctl32.dll")).ok().and_then(|l| GetProcAddress(l, s!("TaskDialogIndirect"))).map(|f| std::mem::transmute::<_, Dialog>(f));
-        if dialog.is_none_or(|d| d(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()).is_err()) { MessageBoxW(None, content, words, MB_ICONERROR | MB_SETFOREGROUND); }
+        if dialog.is_none_or(|d| d(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()).is_err()) { MessageBoxW(None, &content, &words, MB_ICONERROR | MB_SETFOREGROUND); }
         pressed
     }
 }

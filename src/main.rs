@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[macro_use]
+mod words;
 mod app;
 mod assets;
 mod backdrop;
@@ -197,8 +199,10 @@ fn run() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        words::choose(words::of_windows());
         // the file that was given away: it puts itself on this computer and starts from there
         let Some(folder) = setup::home() else { setup::install(); return Ok(()) };
+        words::choose(store::Store { folder: folder.join("data") }.settings().english);
         for (word, work) in [("--look", update::look as fn(&std::path::Path)), ("--replace", update::replace), ("--uninstall", setup::remove), ("--fell", fall::tell)] { if has(word) { work(&folder); return Ok(()); } }
         let store = store::Store { folder: folder.join("data") };
         #[cfg(not(feature = "demo"))]
@@ -212,6 +216,7 @@ fn run() -> Result<()> {
         if live { system::open_log(&folder.join("data/rustify.log")); fall::watch(&folder); }
         if !setup::own(&folder) { let _ = setup::refresh(&folder); setup::looks(&folder); }
         let settings = if live { store.settings() } else { Default::default() };
+        words::choose(settings.english);
         // the first time the window stands in the middle of the main screen: a place on no screen is moved there
         let grown = |n: i32| n * GetDpiForSystem() as i32 / 96;
         let [left, top, right, bottom] = settings.place.unwrap_or([100_000, 0, 100_000 + grown(960), grown(1032)]);

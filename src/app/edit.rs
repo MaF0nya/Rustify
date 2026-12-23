@@ -51,11 +51,11 @@ impl App {
 
     pub(super) fn chosen_menu(&mut self) {
         let songs = self.chosen_songs();
-        let words = format!("Выбрано {}", many(songs.len() as u32, "трек", "трека", "треков"));
+        let words = trf!("Выбрано {}", "{} selected", tracks(songs.len() as u32));
         let foreign: Vec<String> = songs.iter().filter(|u| !own::is_own(u) && !u.contains(":local:")).cloned().collect();
-        let mut items = vec![(words.as_str(), "", false, Action::Nothing), ("В очередь", "addqueue16", false, Action::Enqueue(songs.clone())), ("Добавить в плейлист", "addto16", false, Action::PickPlaylist(songs))];
-        if !foreign.is_empty() { items.push(("В любимые", "save16", false, Action::SaveTrack(foreign))); }
-        if self.state.can_edit() { items.push(("Убрать из списка", "trash16", false, Action::RemoveChosen)); }
+        let mut items = vec![(words.as_str(), "", false, Action::Nothing), (tr!("В очередь", "Add to queue"), "addqueue16", false, Action::Enqueue(songs.clone())), (tr!("Добавить в плейлист", "Add to playlist"), "addto16", false, Action::PickPlaylist(songs))];
+        if !foreign.is_empty() { items.push((tr!("В любимые", "Add to Liked Songs"), "save16", false, Action::SaveTrack(foreign))); }
+        if self.state.can_edit() { items.push((tr!("Убрать из списка", "Remove from the list"), "trash16", false, Action::RemoveChosen)); }
         self.open_menu(items);
     }
 
@@ -63,12 +63,12 @@ impl App {
     pub(super) fn find_doubles(&mut self) {
         let Some(list) = self.state.list() else { return };
         let groups = order::doubles(&list.tracks);
-        if groups.is_empty() { return self.say("Дублей в этом плейлисте нет"); }
+        if groups.is_empty() { return self.say(tr!("Дублей в этом плейлисте нет", "No duplicates in this playlist")); }
         self.state.chosen = groups.iter().flat_map(|g| g[1..].iter().copied()).collect();
         self.state.doubles = true;
         self.order_rows();
         (self.scroll_to, self.frame) = (0.0, Instant::now());
-        self.say(&format!("Лишних копий: {}. Delete уберёт их, Esc вернёт весь список", self.state.chosen.len()));
+        self.say(&trf!("Лишних копий: {}. Delete уберёт их, Esc вернёт весь список", "Duplicates: {}. Delete removes them, Esc brings back the whole list", self.state.chosen.len()));
     }
 
     // ---------- taking out ----------
@@ -80,7 +80,7 @@ impl App {
         let Some(list) = self.state.lists.get(uri) else { return };
         rows.retain(|n| *n < list.tracks.len());
         let kept = keep_files(&list.tracks, &mut rows);
-        if rows.is_empty() { return if kept { self.say("Копии файлов умеет убирать только сам Spotify") }; }
+        if rows.is_empty() { return if kept { self.say(tr!("Копии файлов умеет убирать только сам Spotify", "Only Spotify itself can remove copies of files")) }; }
         // the list goes on after the song before the ones that are taken out
         let goes = |uri: &str| rows.iter().any(|n| list.tracks[*n].uri == uri);
         if goes(&self.state.left_at) && self.playing_list().is_some_and(|l| l.0.uri == uri) && let Some(before) = self.in_order(true, usize::MAX).into_iter().find(|t| !goes(&t.uri)) { self.state.left_at = before.uri; }
@@ -103,7 +103,7 @@ impl App {
         self.done.push(Done::Taken(removal));
         self.choose_none();
         if files.is_empty() { self.order_rows(); self.find_next(); } else { self.own_files(); }
-        self.say(&format!("Убрано: {}. Ctrl+Z вернёт", many(count, "трек", "трека", "треков")));
+        self.say(&trf!("Убрано: {}. Ctrl+Z вернёт", "Removed {}. Ctrl+Z brings them back", tracks(count)));
     }
 
     /// Tells Spotify which songs were taken out.
@@ -118,14 +118,14 @@ impl App {
 
     pub(super) fn undo(&mut self) {
         match self.done.pop() {
-            None => self.say("Отменять нечего"),
+            None => self.say(tr!("Отменять нечего", "Nothing to undo")),
             Some(Done::Cuts(song, cuts)) => {
                 self.trial = None;
                 self.store.keep("cuts", &song, &cuts);
                 if self.state.now.track.as_ref().is_some_and(|t| t.uri == song) { (self.state.cuts, self.state.cutter) = (cuts, None); }
-                self.say("Куски этого трека снова как были");
+                self.say(tr!("Куски этого трека снова как были", "The cuts of this track are back as they were"));
             }
-            Some(Done::Moved(uri, steps)) => { let back: Vec<Move> = steps.iter().rev().map(|m| m.back()).collect(); self.move_songs(&uri, back); self.say("Порядок снова как был"); }
+            Some(Done::Moved(uri, steps)) => { let back: Vec<Move> = steps.iter().rev().map(|m| m.back()).collect(); self.move_songs(&uri, back); self.say(tr!("Порядок снова как был", "The order is back as it was")); }
             Some(Done::Taken(removal)) => {
                 let waits = self.pending.take().is_some();
                 unsafe { let _ = KillTimer(Some(self.window), TAKEN); }
@@ -150,7 +150,7 @@ impl App {
                 } else { self.touched_list(&removal.list); }
                 self.own_files();
                 self.choose_none();
-                self.say(if lost { "Вернул, кроме файлов: их в плейлист может добавить только сам Spotify" } else if waits { "Вернул на место" } else { "Вернул на место, но дата добавления теперь сегодняшняя" });
+                self.say(if lost { tr!("Вернул, кроме файлов: их в плейлист может добавить только сам Spotify", "Restored, except files: only Spotify itself can add them to a playlist") } else if waits { tr!("Вернул на место", "Restored") } else { tr!("Вернул на место, но дата добавления теперь сегодняшняя", "Restored, but the date added is now today") });
             }
         }
     }
@@ -158,16 +158,16 @@ impl App {
     // ---------- another order ----------
 
     pub(super) fn move_rows(&mut self, rows: &[usize], to: usize) {
-        let Some(list) = self.state.list().filter(|l| l.uri != OWN) else { return self.say("Здесь порядок не меняется") };
-        if !self.state.can_edit() { return self.say("Порядок можно менять только в своём плейлисте"); }
-        if self.state.order != Sort::default() || self.state.doubles || !self.state.typed(Field::Find).is_empty() { return self.say("Двигать можно в «Своём порядке»: нажми на # над списком"); }
-        if rows.iter().any(|n| own::is_own(&list.tracks[*n].uri)) { return self.say("Свои файлы всегда стоят в конце плейлиста"); }
+        let Some(list) = self.state.list().filter(|l| l.uri != OWN) else { return self.say(tr!("Здесь порядок не меняется", "The order can't be changed here")) };
+        if !self.state.can_edit() { return self.say(tr!("Порядок можно менять только в своём плейлисте", "You can only reorder your own playlist")); }
+        if self.state.order != Sort::default() || self.state.doubles || !self.state.typed(Field::Find).is_empty() { return self.say(tr!("Двигать можно в «Своём порядке»: нажми на # над списком", "Tracks can be moved in \"Custom order\": press # above the list")); }
+        if rows.iter().any(|n| own::is_own(&list.tracks[*n].uri)) { return self.say(tr!("Свои файлы всегда стоят в конце плейлиста", "Your own files always stay at the end of the playlist")); }
         let (uri, steps) = (list.uri.clone(), order::moves(rows, abroad(&list.tracks, to)));
         if steps.is_empty() { return; }
         self.choose_none();
         self.move_songs(&uri, steps.clone());
         self.done.push(Done::Moved(uri, steps));
-        self.say("Переставлено. Ctrl+Z вернёт");
+        self.say(tr!("Переставлено. Ctrl+Z вернёт", "Moved. Ctrl+Z undoes it"));
     }
 
     fn move_songs(&mut self, uri: &str, steps: Vec<Move>) {
@@ -186,15 +186,15 @@ impl App {
         self.tell_removal();
         let here = |u: &String| self.state.lists.get(uri).is_some_and(|l| l.tracks.iter().any(|t| t.uri == *u));
         let new: Vec<Track> = songs.iter().filter(|u| !here(u)).filter_map(|u| self.known(u).cloned()).collect();
-        if new.is_empty() { return self.say(if songs.len() == 1 { "Этот трек уже есть в плейлисте" } else { "Все эти треки уже есть в плейлисте" }); }
+        if new.is_empty() { return self.say(if songs.len() == 1 { tr!("Этот трек уже есть в плейлисте", "This track is already in the playlist") } else { tr!("Все эти треки уже есть в плейлисте", "All these tracks are already in the playlist") }); }
         let (files, new): (Vec<Track>, Vec<Track>) = new.into_iter().partition(|t| own::is_own(&t.uri));
-        if !files.is_empty() { self.own.lists.entry(uri.into()).or_default().extend(files.iter().map(|t| t.uri.clone())); self.own_files(); self.say("Добавлено"); }
+        if !files.is_empty() { self.own.lists.entry(uri.into()).or_default().extend(files.iter().map(|t| t.uri.clone())); self.own_files(); self.say(tr!("Добавлено", "Added")); }
         let (new, foreign): (Vec<Track>, Vec<Track>) = new.into_iter().partition(|t| !t.uri.starts_with("spotify:local:"));
-        if !foreign.is_empty() { self.say("Файлы самого Spotify в другой плейлист может добавить только он сам"); }
+        if !foreign.is_empty() { self.say(tr!("Файлы самого Spotify в другой плейлист может добавить только он сам", "Only Spotify itself can add its files to another playlist")); }
         if new.is_empty() { return; }
         let (name, uris) = (uri.to_string(), new.iter().map(|t| t.uri.clone()).collect::<Vec<_>>());
         if let Some(list) = self.state.lists.get_mut(uri) { Change::Added(new).make(list, sky::now_ms() as u64, &self.state.me.uri); self.order_rows(); self.find_next(); }
-        self.say("Добавлено");
+        self.say(tr!("Добавлено", "Added"));
         self.tell(uri, Some(uris.len().div_ceil(100) as u32), move |api| uris.chunks(100).try_fold(String::new(), |_, part| api.add(&name, part, None)));
     }
 
@@ -223,7 +223,7 @@ impl App {
                 _ => return false,
             };
             if tracks.is_empty() { return false; }
-            self.state.carry = Some(Carry { words: if tracks.len() == 1 { tracks[0].name.clone() } else { many(tracks.len() as u32, "трек", "трека", "треков") }, rows, tracks, from, over: None });
+            self.state.carry = Some(Carry { words: if tracks.len() == 1 { tracks[0].name.clone() } else { crate::model::tracks(tracks.len() as u32) }, rows, tracks, from, over: None });
             self.dirty = true;
             let _ = self.ghost(true);
         }
@@ -319,7 +319,7 @@ impl App {
         match finder.found.into_iter().nth(n) {
             Some(Quick::List(card)) => self.go(Page::List(card.uri)),
             Some(Quick::Song(list, track)) => {
-                if !self.state.can_play(&track) { return self.say(if track.local { NO_FILE } else { "Этот трек сейчас недоступен в Spotify" }); }
+                if !self.state.can_play(&track) { return self.say(if track.local { no_file() } else { tr!("Этот трек сейчас недоступен в Spotify", "This track isn't available on Spotify right now") }); }
                 self.start(context_of(&list, &self.state.me.uri), Some(track.uri), 0);
             }
             None if words.is_empty() => {}

@@ -92,10 +92,10 @@ pub fn part(marks: &[u32], length: u32, ms: u32) -> Cut {
 }
 
 /// "1:02,4"
-pub fn time(ms: u32) -> String { let tenths = (ms + 50) / 100; format!("{}:{:02},{}", tenths / 600, tenths / 10 % 60, tenths % 10) }
+pub fn time(ms: u32) -> String { let tenths = (ms + 50) / 100; trf!("{}:{:02},{}", "{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10) }
 
 /// "1:02,437"
-pub fn exact(ms: u32) -> String { format!("{}:{:02},{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000) }
+pub fn exact(ms: u32) -> String { trf!("{}:{:02},{:03}", "{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000) }
 
 /// Guesses the parts by the lyrics until the song was heard once: pauses, and lines that come again (the chorus).
 pub fn by_lyrics(lines: &[Line]) -> Vec<u32> {

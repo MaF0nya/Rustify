@@ -161,13 +161,14 @@ pub fn choose_picture(owner: isize, done: impl FnOnce(PathBuf) + Send + 'static)
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-    use windows::core::w;
+    use windows::core::{HSTRING, PCWSTR, w};
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let chosen = (|| -> Result<PathBuf> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetTitle(w!("Обложка трека"))?;
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Картинки"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif") }])?;
+            let pictures = HSTRING::from(tr!("Картинки", "Pictures"));
+            dialog.SetTitle(&HSTRING::from(tr!("Обложка трека", "Track cover")))?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(pictures.as_ptr()), pszSpec: w!("*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif") }])?;
             dialog.Show(Some(HWND(owner as _)))?;
             let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
             let path = PathBuf::from(name.to_string()?);

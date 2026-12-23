@@ -7,7 +7,7 @@ pub fn draw(ui: &Ui) {
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
     ui.button("dots16", (32.7, middle), 20.0, 40.0, ui.text(), Action::WindowMenu);
     if ui.s.update {
-        let (area, words) = (rect(51.0, middle - 16.0, 132.0, 32.0), "Доступно обновление");
+        let (area, words) = (rect(51.0, middle - 16.0, 132.0, 32.0), tr!("Доступно обновление", "Update available"));
         let [style, small] = [12, 11].map(|size| crate::assets::style(Face::Bold, size)); // Segoe UI is wider than the font of Spotify
         d.text(words, if d.width(words, style) <= area.w { style } else { small }, area, Color([0xff, 0x4d, 0x4d], 1.0).mix(Color([0xff, 0x8a, 0x8a], 1.0), ui.on(&Action::Update)));
         ui.hit(area, Action::Update);
@@ -34,7 +34,7 @@ pub fn draw(ui: &Ui) {
     if focused { d.border(field, 24.0, 1.8, ui.text()); }
     d.icon("search24", (field.x + 23.6, middle), 24.0, if focused { ui.text() } else { ui.lit(&Action::Focus(Field::Search)) });
     ui.hit(field, Action::Focus(Field::Search));
-    ui.field(Field::Search, rect(field.x + 47.3, field.y, field.w - 71.0, 48.0), NAME, "Что хочешь включить?");
+    ui.field(Field::Search, rect(field.x + 47.3, field.y, field.w - 71.0, 48.0), NAME, tr!("Что хочешь включить?", "What do you want to play?"));
 
     let account = (ui.s.width - 162.87, middle);
     d.circle(account, 24.0 + ui.on(&Action::Account), ui.t.card.into());
@@ -43,6 +43,10 @@ pub fn draw(ui: &Ui) {
     d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
     ui.hit(Rect::around(account, 48.0, 48.0), Action::Account);
 
+    let language = (account.0 - 55.85, middle);
+    d.circle(language, 24.0 + ui.on(&Action::Language), ui.t.card.into());
+    d.text_at(tr!("RU", "EN"), BODY_BOLD, Rect::around(language, 48.0, 32.0), ui.lit(&Action::Language), Align::Center);
+    ui.hit(Rect::around(language, 48.0, 48.0), Action::Language);
 }
 
 fn window_buttons(ui: &Ui) {

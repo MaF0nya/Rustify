@@ -17,16 +17,16 @@ impl Theme {
         for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             let line = line.split(';').next().unwrap().trim();
             if line.is_empty() { continue; }
-            let wrong = |what: &str| format!("строка {}: {what}", number + 1);
-            let (key, value) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())).ok_or_else(|| wrong("нужно «ключ = значение»"))?;
+            let wrong = |what: &str| trf!("строка {}: {what}", "line {}: {what}", number + 1);
+            let (key, value) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())).ok_or_else(|| wrong(tr!("нужно «ключ = значение»", "\"key = value\" expected")))?;
             let place = match key {
                 "sky_top" => &mut theme.sky_top, "sky_bottom" => &mut theme.sky_bottom, "text" => &mut theme.text, "subtext" => &mut theme.subtext,
                 "button" => &mut theme.button, "card" => &mut theme.card, "row" => &mut theme.row,
-                "stars" => { theme.stars = match value { "on" => true, "off" => false, _ => return Err(wrong("у stars бывает on или off")) }; continue; }
-                _ => return Err(wrong(&format!("не знаю «{key}»"))),
+                "stars" => { theme.stars = match value { "on" => true, "off" => false, _ => return Err(wrong(tr!("у stars бывает on или off", "stars can be on or off"))) }; continue; }
+                _ => return Err(wrong(&trf!("не знаю «{key}»", "unknown \"{key}\""))),
             };
             let hex = value.trim_start_matches('#');
-            let number = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).ok_or_else(|| wrong(&format!("«{value}» не похоже на цвет")))?;
+            let number = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).ok_or_else(|| wrong(&trf!("«{value}» не похоже на цвет", "\"{value}\" doesn't look like a color")))?;
             *place = [(number >> 16) as u8, (number >> 8) as u8, number as u8];
         }
         Ok(theme)

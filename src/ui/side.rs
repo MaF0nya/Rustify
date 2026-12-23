@@ -15,7 +15,7 @@ pub fn draw(ui: &Ui) {
     match ui.s.side { crate::model::Side::Lyrics => {} side => return list(ui, side) }
     if ui.s.now.track.is_none() { return; } // nothing plays yet
     let (d, c) = (ui.d, columns(ui.s));
-    d.text("Текст трека", HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
+    d.text(tr!("Текст трека", "Lyrics"), HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
     ui.button(if ui.s.lyrics_folded { "unfold" } else { "fold" }, (c.side + 315.41, 466.53), 16.0, 32.0, ui.text(), Action::FoldLyrics);
     if !ui.s.lyrics_folded {
         if let Lyrics::Timed(_) = ui.s.lyrics {
@@ -26,7 +26,7 @@ pub fn draw(ui: &Ui) {
                 d.text_at(words, BODY_BOLD, Rect::around((x, line), 24.0, 24.0), ui.dim().fade(0.6).mix(ui.text(), ui.on(&Action::Shift(by))), Align::Center);
                 ui.hit(Rect::around((x, line), 28.0, 28.0), Action::Shift(by));
             }
-            let words = format!("{}{},{} с", if shift < 0 { "−" } else if shift > 0 { "+" } else { "" }, shift.abs() / 1000, shift.abs() / 100 % 10);
+            let words = trf!("{}{},{} с", "{}{}.{} s", if shift < 0 { "−" } else if shift > 0 { "+" } else { "" }, shift.abs() / 1000, shift.abs() / 100 % 10);
             d.text_at(&words, SMALL.even(), rect(left, line - 10.0, right - left, 20.0), if shift == 0 { ui.dim().fade(0.6) } else { ui.text() }, Align::Center);
         }
         lyrics(ui);
@@ -36,7 +36,7 @@ pub fn draw(ui: &Ui) {
         let cover = rect(c.side, y, 47.5, 47.5);
         ui.cover(&track.cover, cover, 4.0);
         let x = c.side + 59.5;
-        d.text("Следующий трек", SMALL, rect(x, y - 4.0, 260.0, 18.0), ui.dim());
+        d.text(tr!("Следующий трек", "Next track"), SMALL, rect(x, y - 4.0, 260.0, 18.0), ui.dim());
         d.text(&track.name, HEAD, rect(x, y + 13.7, 270.0, 20.0), ui.text());
         d.text(&track.artist_names(), SMALL, rect(x, y + 33.6, 270.0, 18.0), ui.dim());
         ui.hit(rect(c.side, y, 330.0, 47.5), Action::Next);
@@ -51,8 +51,8 @@ pub fn lyrics(ui: &Ui) {
     let note = |words: &str| { d.text(words, BODY, rect(area.x, area.y, area.w, 24.0), ui.dim()); };
     match &ui.s.lyrics {
         Lyrics::None => {}
-        Lyrics::Loading => note("Ищу текст…"),
-        Lyrics::Missing => note("Текста этого трека нет"),
+        Lyrics::Loading => note(tr!("Ищу текст…", "Looking for lyrics…")),
+        Lyrics::Missing => note(tr!("Текста этого трека нет", "No lyrics for this track")),
         // the words themselves lie in layers of their own
         Lyrics::Timed(_) | Lyrics::Plain(_) => { ui.hit(area, Action::Words); ui.side_height.set(ui.s.words_high); bar(ui, area, false); }
     }
@@ -80,12 +80,12 @@ fn bar(ui: &Ui, area: Rect, thumb: bool) {
 /// While songs are carried: where they can be put.
 fn targets(ui: &Ui) {
     let (d, c) = (ui.d, columns(ui.s));
-    d.text("Куда положить", HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
+    d.text(tr!("Куда положить", "Where to put it"), HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
     let area = rect(c.side - 8.0, 484.0, 340.0, (ui.s.height - 16.0 - 484.0).max(0.0));
     let open = ui.s.list().map_or("", |l| l.uri.as_str());
     let own = ui.s.cards.iter().filter(|p| p.mine == ui.s.me.uri && p.uri != open && p.uri != LIKED).map(|p| (p.name.as_str(), p.cover.as_str(), Spot::List(p.uri.clone())));
-    let mut places = vec![("В очередь", "addqueue16", Spot::Line)];
-    if open != LIKED { places.push(("Любимые треки", "heart16", Spot::List(LIKED.into()))); }
+    let mut places = vec![(tr!("В очередь", "Add to queue"), "addqueue16", Spot::Line)];
+    if open != LIKED { places.push((tr!("Любимые треки", "Liked Songs"), "heart16", Spot::List(LIKED.into()))); }
     places.extend(own);
     const HIGH: f32 = 48.0;
     let rows = (area.h / HIGH).floor().max(1.0) as usize;
@@ -111,11 +111,11 @@ pub fn queue_area(state: &State) -> Rect { rect(columns(state).side - 8.0, 486.0
 fn list(ui: &Ui, side: crate::model::Side) {
     let (d, c) = (ui.d, columns(ui.s));
     let devices = side == crate::model::Side::Devices;
-    d.text(if devices { "Где играет" } else { "Очередь" }, HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
+    d.text(if devices { tr!("Где играет", "Devices") } else { tr!("Очередь", "Queue") }, HEAD, rect(c.side, 455.49, 280.0, 22.0), ui.text());
     ui.button("cross16", (c.side + 315.41, 466.53), 16.0, 32.0, ui.dim(), Action::ShowLyrics);
     let area = queue_area(ui.s);
     let count = if devices { ui.s.devices.len() } else { ui.s.upcoming.len() };
-    if count == 0 { d.text(if devices { "Ищу устройства…" } else { "Дальше пусто" }, BODY, rect(c.side, area.y, 300.0, 24.0), ui.dim()); }
+    if count == 0 { d.text(if devices { tr!("Ищу устройства…", "Looking for devices…") } else { tr!("Дальше пусто", "Nothing is next") }, BODY, rect(c.side, area.y, 300.0, 24.0), ui.dim()); }
     d.clipped(area, || {
         for n in 0..count {
             let line = rect(area.x, area.y + 4.0 - ui.s.side_scroll + n as f32 * 56.0, area.w - 8.0, 56.0);
@@ -128,11 +128,11 @@ fn list(ui: &Ui, side: crate::model::Side) {
                 let device = &ui.s.devices[n];
                 let icon = match device.kind.as_str() { "Smartphone" => "phone24", "Speaker" => "speaker24", _ => "computer24" };
                 d.icon(icon, picture.center(), 24.0, if device.active { ui.accent() } else { ui.dim() });
-                (device.name.clone(), if device.active { "Играет здесь" } else { "" }.to_string(), if device.active { ui.accent() } else { ui.text() })
+                (device.name.clone(), if device.active { tr!("Играет здесь", "Playing here") } else { "" }.to_string(), if device.active { ui.accent() } else { ui.text() })
             } else {
                 let (track, own) = &ui.s.upcoming[n];
                 ui.cover(&track.cover, picture, 4.0);
-                (track.name.clone(), if *own { format!("В очереди • {}", track.artist_names()) } else { track.artist_names() }, ui.text())
+                (track.name.clone(), if *own { trf!("В очереди • {}", "Queued • {}", track.artist_names()) } else { track.artist_names() }, ui.text())
             };
             let single = below.is_empty();
             d.text(&name, BODY, rect(line.x + 60.0, line.y + if single { 18.0 } else { 8.0 }, line.w - 68.0, 20.0), color);

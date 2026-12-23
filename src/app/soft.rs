@@ -65,7 +65,7 @@ impl App {
             RegisterHotKey(Some(self.window), n as i32, HOT_KEY_MODIFIERS(with) | once, key).is_err()
         }));
         let taken: Vec<String> = (0..KEYS.len()).filter(|n| self.state.setup.taken[*n]).filter_map(|n| self.settings.keys[n].map(combo_words)).collect();
-        if first && !taken.is_empty() { self.say(&format!("Другая программа уже заняла {}", taken.join(", "))); }
+        if first && !taken.is_empty() { self.say(&trf!("Другая программа уже заняла {}", "Another program already uses {}", taken.join(", "))); }
     }
     fn free_keys(&self) { for n in 0..KEYS.len() { unsafe { let _ = UnregisterHotKey(Some(self.window), n as i32); } } }
 
@@ -80,16 +80,16 @@ impl App {
             0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5 => return true, // Ctrl, Alt, Shift and the key of Windows alone: the last one is still to come
             0x1b if with == 0 => {}
             0x2e if with == 0 => self.settings.keys[n] = None,
-            _ if with & 3 == 0 && !(0x70..=0x87).contains(&key) => { self.say("Добавь к клавише Ctrl или Alt, иначе она перестанет работать в других программах"); return true; }
+            _ if with & 3 == 0 && !(0x70..=0x87).contains(&key) => { self.say(tr!("Добавь к клавише Ctrl или Alt, иначе она перестанет работать в других программах", "Add Ctrl or Alt to the key, otherwise it will stop working in other programs")); return true; }
             _ => {
-                if let Some(other) = (0..KEYS.len()).find(|o| *o != n && self.settings.keys[*o] == Some((with, key))) { self.settings.keys[other] = None; self.say(&format!("Раньше это сочетание делало другое: {}", KEYS[other].1.to_lowercase())); }
+                if let Some(other) = (0..KEYS.len()).find(|o| *o != n && self.settings.keys[*o] == Some((with, key))) { self.settings.keys[other] = None; self.say(&trf!("Раньше это сочетание делало другое: {}", "This shortcut used to do something else: {}", key_words(other).to_lowercase())); }
                 self.settings.keys[n] = Some((with, key));
             }
         }
         self.rebind(None);
         self.fill_setup();
         self.keep_settings();
-        if self.state.setup.taken[n] { self.say("Это сочетание занято другой программой, выбери другое"); }
+        if self.state.setup.taken[n] { self.say(tr!("Это сочетание занято другой программой, выбери другое", "Another program uses this shortcut, choose a different one")); }
         true
     }
 

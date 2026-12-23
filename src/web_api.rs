@@ -12,11 +12,11 @@ pub enum ApiError { SignIn, Offline, Quota(Duration), Http(u16, String) }
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            ApiError::SignIn => write!(f, "Нужно снова войти в Spotify: нажми на круг с буквой сверху"),
-            ApiError::Offline => write!(f, "Нет связи со Spotify"),
-            ApiError::Quota(wait) => write!(f, "Лимит запросов Spotify кончился, снова можно через {} мин.", wait.as_secs().div_ceil(60)),
-            ApiError::Http(404, _) => write!(f, "Spotify этого не отдаёт"),
-            ApiError::Http(code, words) => write!(f, "Spotify ответил {code}: {words}"),
+            ApiError::SignIn => f.write_str(tr!("Нужно снова войти в Spotify: нажми на круг с буквой сверху", "You need to log in to Spotify again: press the circle with a letter at the top")),
+            ApiError::Offline => f.write_str(tr!("Нет связи со Spotify", "No connection to Spotify")),
+            ApiError::Quota(wait) => f.write_str(&trf!("Лимит запросов Spotify кончился, снова можно через {} мин.", "Spotify's request limit is used up, try again in {} min", wait.as_secs().div_ceil(60))),
+            ApiError::Http(404, _) => f.write_str(tr!("Spotify этого не отдаёт", "Spotify doesn't share this")),
+            ApiError::Http(code, words) => f.write_str(&trf!("Spotify ответил {code}: {words}", "Spotify answered {code}: {words}")),
         }
     }
 }
@@ -64,7 +64,7 @@ impl WebApi {
         match answer.status().as_u16() {
             200 => serde_json::from_str(&answer.body_mut().read_to_string().map_err(|_| ApiError::Offline)?).map_err(|_| ApiError::Offline),
             400 | 401 => Err(ApiError::SignIn),
-            code => Err(ApiError::Http(code, "вход".into())),
+            code => Err(ApiError::Http(code, tr!("вход", "login").into())),
         }
     }
 
@@ -78,7 +78,7 @@ impl WebApi {
     /// Opens Spotify's page with `open` and waits until the user has agreed there.
     pub fn sign_in(&self, client: &str, open: impl Fn(&str)) -> Answer<()> {
         use std::io::{Read, Write};
-        let door = std::net::TcpListener::bind("127.0.0.1:8989").map_err(|_| ApiError::Http(0, "порт 8989 занят другой программой".into()))?;
+        let door = std::net::TcpListener::bind("127.0.0.1:8989").map_err(|_| ApiError::Http(0, tr!("порт 8989 занят другой программой", "port 8989 is used by another program").into()))?;
         let (secret, state) = (crate::system::random_text(), crate::system::random_text());
         let challenge = crate::system::base64url(&crate::system::sha256(secret.as_bytes()));
         open(&format!("{}/authorize?response_type=code&client_id={client}&redirect_uri={}&code_challenge_method=S256&code_challenge={challenge}&state={state}&scope={}", self.accounts, encode(REDIRECT), encode(SCOPES)));
@@ -94,7 +94,7 @@ impl WebApi {
             let query = head.split(' ').nth(1).and_then(|p| p.strip_prefix("/login?")).unwrap_or("").to_string();
             let part = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')).map(str::to_string);
             let good = part("state").as_deref() == Some(&state);
-            let words = if good && part("code").is_some() { "Готово, вернись в Rustify" } else { "Вход не удался" };
+            let words = if good && part("code").is_some() { tr!("Готово, вернись в Rustify", "Done, go back to Rustify") } else { tr!("Вход не удался", "Login failed") };
             let page = format!("<!doctype html><meta charset=utf-8><title>Rustify</title><body style='font:24px sans-serif;background:#0b1626;color:#fff;display:grid;place-items:center;height:90vh'>{words}");
             let _ = write!(guest, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
             if !good { continue; }
@@ -275,7 +275,7 @@ fn track(t: &Value) -> Track {
 fn row(r: &Value) -> Track {
     let item = if r["item"].is_object() { &r["item"] } else { &r["track"] };
     let mut track = track(item);
-    if track.name.is_empty() && item.is_null() { track.name = "Недоступный трек".into(); }
+    if track.name.is_empty() && item.is_null() { track.name = tr!("Недоступный трек", "Unavailable track").into(); }
     (track.added_by, track.added_at) = (words(&r["added_by"]["id"]), words(&r["added_at"]));
     track.local |= r["is_local"] == true;
     track

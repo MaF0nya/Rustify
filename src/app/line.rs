@@ -42,8 +42,8 @@ impl App {
 
     pub(super) fn enqueue(&mut self, uris: &[String]) {
         let songs: Vec<Track> = uris.iter().filter_map(|uri| self.known(uri).cloned()).filter(|t| self.state.can_play(t)).collect();
-        if songs.is_empty() { return self.say("Этот трек сейчас не играет"); }
-        self.say(&if songs.len() == 1 { "Добавлено в очередь".to_string() } else { format!("В очереди ещё {}", many(songs.len() as u32, "трек", "трека", "треков")) });
+        if songs.is_empty() { return self.say(tr!("Этот трек сейчас не играет", "This track isn't playing right now")); }
+        self.say(&if songs.len() == 1 { tr!("Добавлено в очередь", "Added to queue").to_string() } else { trf!("В очереди ещё {}", "Added {} to the queue", tracks(songs.len() as u32)) });
         self.state.line.extend(songs);
         self.find_next();
     }
@@ -75,13 +75,13 @@ impl App {
     /// Moves a row of the panel before another one.
     pub(super) fn move_next(&mut self, from: usize, to: usize) {
         let foreign = self.foreign();
-        if from < foreign { return self.say("Этот трек поставлен в очередь с другого устройства, подвинуть его нельзя"); }
+        if from < foreign { return self.say(tr!("Этот трек поставлен в очередь с другого устройства, подвинуть его нельзя", "This track was queued from another device and can't be moved")); }
         let Some((track, _)) = self.state.upcoming.get(from).cloned() else { return };
         let (from, to, count) = (from - foreign, to.saturating_sub(foreign), self.state.line.len());
         let step = Move { from, len: 1, to };
         if from < count && to <= count { if to != from { step.make(&mut self.state.line); } return self.find_next(); }
         // the rest is the order of the list: it is written down before something in it changes its place
-        let Some((uri, uris)) = self.playing_list().map(|(list, sort)| (list.uri.clone(), view(list, sort, "").into_iter().map(|n| list.tracks[n].uri.clone()).collect::<Vec<_>>())) else { return self.say("Порядок этого списка задаёт сам Spotify") };
+        let Some((uri, uris)) = self.playing_list().map(|(list, sort)| (list.uri.clone(), view(list, sort, "").into_iter().map(|n| list.tracks[n].uri.clone()).collect::<Vec<_>>())) else { return self.say(tr!("Порядок этого списка задаёт сам Spotify", "Spotify sets the order of this list")) };
         if self.state.mix.is_empty() { (self.state.mix_of, self.state.mix) = ((uri, self.state.now.shuffle), uris.clone()); }
         if from >= count && to < count { self.state.mix.retain(|u| *u != track.uri); self.state.line.insert(to, track); return self.find_next(); }
         if from < count { self.state.line.remove(from); if !uris.contains(&track.uri) { self.state.line.push(track); return self.find_next(); } }

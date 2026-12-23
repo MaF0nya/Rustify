@@ -11,6 +11,10 @@ mod sky_layer;
 #[path = "../src/surface.rs"]
 #[allow(dead_code)]
 mod surface;
+#[macro_use]
+#[path = "../src/words.rs"]
+#[allow(dead_code)]
+mod words;
 #[path = "../src/theme.rs"]
 #[allow(dead_code)]
 mod theme;

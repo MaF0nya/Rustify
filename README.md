@@ -4,9 +4,7 @@
 
 A lightweight Spotify client for Windows. Written in Rust with no browser inside: it opens instantly, uses about 100 MB of memory while playing and barely touches the CPU.
 
-> The app itself is in Russian for now.
-
-![A playlist, a cover that moves with the music, and lyrics](assets/screens/playlist.png)
+![A playlist, a cover that moves with the music, and lyrics](assets/screens/en/playlist.png)
 
 **[Download the latest version](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe)** · [All versions and what's new](https://github.com/Midasikkk/Rustify/releases)
 
@@ -20,11 +18,12 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 - Your own files: drop music into the window, change its title and cover
 - "Listening to Rustify" status in Discord, for your own files only or for all music
 - Hotkeys that work over games, pause with a fade, a narrow always-on-top player
+- English and Russian, switched with one button at the top
 - Seven themes. Make your own in a plain text file, colors change as soon as you save it
 
 ![Full screen](assets/screens/cinema.png)
 
-![Settings](assets/screens/settings.png)
+![Settings](assets/screens/en/settings.png)
 
 ## Requirements
 
@@ -40,7 +39,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 3. Create an app on the Spotify site: any name without the word Spotify, redirect URI `http://127.0.0.1:8989/login`, Web API checked. Paste its Client ID and sign in
 4. Open Spotify on your phone or on a computer in the same network, play any song, tap the devices icon and choose Rustify
 
-When a new version is out, a red line "Доступно обновление" (update available) appears at the top. Click it and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".
+When a new version is out, a red line "Update available" appears at the top. Click it and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".
 
 If Rustify ever closes because of an error, a window offers to send a report. It contains the error and the end of the log, without keys or song titles.
 

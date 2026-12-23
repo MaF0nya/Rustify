@@ -42,8 +42,8 @@ pub fn lyrics(ui: &Ui) {
     let note = |words: &str| { ui.d.text_at(words, style(Face::Title, 24), area, WHITE.fade(0.6), Align::Center); };
     match &ui.s.lyrics {
         Lyrics::None => {}
-        Lyrics::Loading => note("Ищу текст…"),
-        Lyrics::Missing => note("Текста этого трека нет"),
+        Lyrics::Loading => note(tr!("Ищу текст…", "Looking for lyrics…")),
+        Lyrics::Missing => note(tr!("Текста этого трека нет", "No lyrics for this track")),
         Lyrics::Timed(_) | Lyrics::Plain(_) => ui.hit(area, Action::Words),
     }
 }

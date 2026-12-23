@@ -67,25 +67,25 @@ fn flow(ui: &Ui, fill: impl FnOnce(&mut Flow)) {
 
 pub fn home(ui: &Ui) {
     flow(ui, |f| {
-        f.head("Плейлисты", HEAD);
-        let mut cards = vec![Card { uri: LIKED.into(), name: "Любимые треки".into(), below: ui.s.me.name.clone(), ..Default::default() }];
-        if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.name.clone(), below: many(own.total, "трек", "трека", "треков"), cover: own.cover.clone(), ..Default::default() }); }
+        f.head(tr!("Плейлисты", "Playlists"), HEAD);
+        let mut cards = vec![Card { uri: LIKED.into(), name: tr!("Любимые треки", "Liked Songs").into(), below: ui.s.me.name.clone(), ..Default::default() }];
+        if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.title().into(), below: tracks(own.total), cover: own.cover.clone(), ..Default::default() }); }
         cards.extend(ui.s.cards.iter().cloned());
         f.cards(&cards);
-        if !ui.s.recent.is_empty() { f.head("Недавно играло", HEAD); f.tracks(&ui.s.recent); }
+        if !ui.s.recent.is_empty() { f.head(tr!("Недавно играло", "Recently played"), HEAD); f.tracks(&ui.s.recent); }
     });
 }
 
 pub fn search(ui: &Ui) {
     let found = &ui.s.found;
     flow(ui, |f| {
-        if let Some(list) = &ui.s.add_to { f.head(&format!("Добавить в «{}»", list.name), HEAD); }
-        if found.words.is_empty() { return f.note("Введи название, исполнителя или альбом в поле сверху"); }
-        if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() { return f.note(&format!("По запросу «{}» ничего нет", found.words)); }
-        if ui.s.add_to.is_none() { f.head("Треки", HEAD); }
+        if let Some(list) = &ui.s.add_to { f.head(&trf!("Добавить в «{}»", "Add to \"{}\"", list.name), HEAD); }
+        if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
+        if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
+        if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
         f.tracks(&found.tracks);
         if ui.s.add_to.is_some() { return; }
-        for (words, cards) in [("Исполнители", &found.artists), ("Альбомы", &found.albums), ("Плейлисты", &found.playlists)] { if !cards.is_empty() { f.head(words, HEAD); f.cards(cards); } }
+        for (words, cards) in [(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists)] { if !cards.is_empty() { f.head(words, HEAD); f.cards(cards); } }
     });
 }
 
@@ -93,7 +93,7 @@ pub fn artist(ui: &Ui, uri: &str) {
     let Some((card, albums)) = ui.s.artists.get(uri) else { return };
     flow(ui, |f| {
         f.head(&card.name, style(Face::Heavy, 32));
-        f.head("Альбомы и синглы", HEAD);
+        f.head(tr!("Альбомы и синглы", "Albums and singles"), HEAD);
         f.cards(albums);
     });
 }

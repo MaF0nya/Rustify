@@ -63,7 +63,7 @@ pub fn bar(ui: &Ui) {
     d.border(area, 24.0, 1.0, ui.text().fade(0.12));
     ui.hit(area, Action::Nothing);
     let count = ui.s.chosen.len();
-    let words = if ui.s.doubles { format!("Лишних копий: {count}") } else { format!("Выбрано: {count}") };
+    let words = if ui.s.doubles { trf!("Лишних копий: {count}", "Duplicates: {count}") } else { trf!("Выбрано: {count}", "Selected: {count}") };
     let y = area.center().1;
     let mut x = area.right() - 28.0;
     let mut put = |icon: &str, action: Action| { ui.button(icon, (x, y), 16.0, 40.0, ui.dim(), action); x -= 44.0; };
@@ -75,9 +75,9 @@ pub fn bar(ui: &Ui) {
 
 /// Whether the way to the song that plays is offered, and on which side it is.
 pub fn away(state: &State) -> Option<bool> { state.away().filter(|_| !covered(state) && state.carry.is_none() && !state.doubles) }
-const AWAY: &str = "К текущему треку";
+fn to_song() -> &'static str { tr!("К текущему треку", "To the current track") }
 pub fn away_area(state: &State, assets: &Assets) -> Rect {
-    let (room, wide) = (columns(state).side - 16.0, assets.width(AWAY, BODY_BOLD) + 58.0);
+    let (room, wide) = (columns(state).side - 16.0, assets.width(to_song(), BODY_BOLD) + 58.0);
     rect((room - wide) / 2.0 + 8.0, state.height - 60.0 - if has_bar(state) { 56.0 } else { 0.0 }, wide, 36.0)
 }
 pub fn away_pill(ui: &Ui, up: bool) {
@@ -86,7 +86,7 @@ pub fn away_pill(ui: &Ui, up: bool) {
     d.fill(area, 18.0, Color(ui.t.card, 1.0).mix(ui.text(), 0.12 * on));
     d.border(area, 18.0, 1.0, ui.text().fade(0.12));
     d.triangle((area.x + 24.0, area.center().1), 5.0, !up, ui.accent());
-    d.text(AWAY, BODY_BOLD, rect(area.x + 38.0, area.y, area.w - 44.0, area.h), ui.text());
+    d.text(to_song(), BODY_BOLD, rect(area.x + 38.0, area.y, area.w - 44.0, area.h), ui.text());
     ui.hit(area, Action::ShowPlaying);
 }
 
@@ -104,23 +104,23 @@ pub fn finder(ui: &Ui, finder: &Finder) {
     d.fill(area, 10.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     d.icon("search24", (area.x + 30.0, area.y + FIELD / 2.0), 24.0, ui.dim());
-    ui.field(Field::Quick, rect(area.x + 56.0, area.y, area.w - 80.0, FIELD), NAME, "Трек, исполнитель или плейлист");
+    ui.field(Field::Quick, rect(area.x + 56.0, area.y, area.w - 80.0, FIELD), NAME, tr!("Трек, исполнитель или плейлист", "Track, artist or playlist"));
     d.fill(rect(area.x, area.y + FIELD, area.w, 1.0), 0.0, ui.text().fade(0.1));
     let words = ui.s.typed(Field::Quick).trim();
-    if words.is_empty() { d.text("Ищет по твоим плейлистам, даже без интернета. Enter включает", SMALL, rect(area.x + 24.0, area.y + FIELD + 6.0, area.w - 48.0, 36.0), ui.dim()); return; }
+    if words.is_empty() { d.text(tr!("Ищет по твоим плейлистам, даже без интернета. Enter включает", "Searches your playlists, even offline. Enter plays"), SMALL, rect(area.x + 24.0, area.y + FIELD + 6.0, area.w - 48.0, 36.0), ui.dim()); return; }
     for n in 0..=finder.found.len() {
         let line = rect(area.x + 6.0, area.y + FIELD + 5.0 + n as f32 * FOUND_ROW, area.w - 12.0, FOUND_ROW);
         let lit = if finder.at == n { 1.0 } else { 0.5 * ui.on(&Action::Found(n)) };
         if lit > 0.0 { d.fill(line, 6.0, Color(ui.t.row, 0.2 * lit)); }
         let picture = rect(line.x + 10.0, line.y + 7.0, 38.0, 38.0);
         let (name, below) = match finder.found.get(n) {
-            Some(Quick::List(card)) => { if card.uri == LIKED { d.fill(picture, 4.0, Color([0x50, 0x38, 0xa0], 1.0)); d.icon("heart16", picture.center(), 16.0, WHITE); } else { ui.cover(&card.cover, picture, 4.0); } (card.name.clone(), "Плейлист".to_string()) }
+            Some(Quick::List(card)) => { if card.uri == LIKED { d.fill(picture, 4.0, Color([0x50, 0x38, 0xa0], 1.0)); d.icon("heart16", picture.center(), 16.0, WHITE); } else { ui.cover(&card.cover, picture, 4.0); } (card.name.clone(), tr!("Плейлист", "Playlist").to_string()) }
             Some(Quick::Song(list, track)) => {
                 ui.cover(&track.cover, picture, 4.0);
-                let place = ui.s.lists.get(list).map_or("", |l| l.name.as_str());
+                let place = ui.s.lists.get(list).map_or("", |l| l.title());
                 (track.name.clone(), if place.is_empty() { track.artist_names() } else { format!("{} • {place}", track.artist_names()) })
             }
-            None => { d.icon("search16", picture.center(), 16.0, ui.dim()); (format!("Искать «{words}» во всём Spotify"), String::new()) }
+            None => { d.icon("search16", picture.center(), 16.0, ui.dim()); (trf!("Искать «{words}» во всём Spotify", "Search all of Spotify for \"{words}\""), String::new()) }
         };
         let left = line.x + 62.0;
         d.text(&name, NAME, rect(left, line.y + if below.is_empty() { 15.0 } else { 5.0 }, line.w - 74.0, 22.0), ui.text());
@@ -155,11 +155,11 @@ pub fn details(ui: &Ui) {
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let (x, wide) = (area.x + 24.0, area.w - 48.0);
-    d.text("Название и сведения", crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, wide, 32.0), ui.text());
-    field(ui, Field::Name, rect(x, area.y + 68.0, wide, 44.0), "Название");
-    field(ui, Field::About, rect(x, area.y + 124.0, wide, 44.0), "Описание");
-    let next = pill(ui, "Сохранить", area.right() - 24.0, area.y + 196.0, true, Action::SaveDetails);
-    pill(ui, "Отмена", next, area.y + 196.0, false, Action::CloseDialog);
+    d.text(tr!("Название и сведения", "Name and details"), crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, wide, 32.0), ui.text());
+    field(ui, Field::Name, rect(x, area.y + 68.0, wide, 44.0), tr!("Название", "Name"));
+    field(ui, Field::About, rect(x, area.y + 124.0, wide, 44.0), tr!("Описание", "Description"));
+    let next = pill(ui, tr!("Сохранить", "Save"), area.right() - 24.0, area.y + 196.0, true, Action::SaveDetails);
+    pill(ui, tr!("Отмена", "Cancel"), next, area.y + 196.0, false, Action::CloseDialog);
 }
 
 pub const SONG: f32 = 312.0; // how high the window of a file is
@@ -172,21 +172,21 @@ pub fn song(ui: &Ui, cover: &str) {
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let x = area.x + 24.0;
-    d.text("Локальный трек", crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, 380.0, 32.0), ui.text());
+    d.text(tr!("Локальный трек", "Local track"), crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, 380.0, 32.0), ui.text());
     let picture = rect(x, area.y + 68.0, 100.0, 100.0);
     ui.cover(cover, picture, 6.0);
     let on = ui.on(&Action::PickCover);
     if on > 0.0 { d.fill(picture, 6.0, BLACK.fade(0.55 * on)); d.icon("pencil16", picture.center(), 24.0, WHITE.fade(on)); }
     ui.hit(picture, Action::PickCover);
     let (left, wide) = (x + 116.0, area.right() - 24.0 - x - 116.0);
-    field(ui, Field::Song, rect(left, area.y + 68.0, wide, 44.0), "Название");
-    field(ui, Field::Singer, rect(left, area.y + 124.0, wide, 44.0), "Исполнитель");
-    let words = "Скопируй картинку, её адрес или ссылку на страницу трека (SoundCloud, YouTube) и нажми Ctrl+V: обложка появится сама";
+    field(ui, Field::Song, rect(left, area.y + 68.0, wide, 44.0), tr!("Название", "Title"));
+    field(ui, Field::Singer, rect(left, area.y + 124.0, wide, 44.0), tr!("Исполнитель", "Artist"));
+    let words = tr!("Скопируй картинку, её адрес или ссылку на страницу трека (SoundCloud, YouTube) и нажми Ctrl+V: обложка появится сама", "Copy a picture, its address or a link to the track's page (SoundCloud, YouTube) and press Ctrl+V: the cover appears by itself");
     d.paragraph(words, SMALL, 17.0, x, area.y + 182.0, area.w - 48.0, ui.dim());
     let y = area.bottom() - 64.0;
-    let next = pill(ui, "Сохранить", area.right() - 24.0, y, true, Action::SaveSong);
-    pill(ui, "Отмена", next, y, false, Action::CloseDialog);
-    pill(ui, "Вставить обложку", x - 20.0 + d.width("Вставить обложку", BODY_BOLD) + 40.0, y, false, Action::PasteCover);
+    let next = pill(ui, tr!("Сохранить", "Save"), area.right() - 24.0, y, true, Action::SaveSong);
+    pill(ui, tr!("Отмена", "Cancel"), next, y, false, Action::CloseDialog);
+    pill(ui, tr!("Вставить обложку", "Paste cover"), x - 20.0 + d.width(tr!("Вставить обложку", "Paste cover"), BODY_BOLD) + 40.0, y, false, Action::PasteCover);
 }
 
 /// The question before a new version is put in place.
@@ -197,16 +197,16 @@ pub fn update(ui: &Ui) {
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let (x, wide) = (area.x + 24.0, area.w - 48.0);
-    d.text("Установить новое обновление?", crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, wide, 32.0), ui.text());
-    d.text("Rustify закроется и сразу откроется снова", BODY, rect(x, area.y + 58.0, wide, 24.0), ui.dim());
-    let next = pill(ui, "Установить", area.right() - 24.0, area.y + 104.0, true, Action::InstallUpdate);
-    pill(ui, "Отмена", next, area.y + 104.0, false, Action::CloseDialog);
+    d.text(tr!("Установить новое обновление?", "Install the new update?"), crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, wide, 32.0), ui.text());
+    d.text(tr!("Rustify закроется и сразу откроется снова", "Rustify will close and open again right away"), BODY, rect(x, area.y + 58.0, wide, 24.0), ui.dim());
+    let next = pill(ui, tr!("Установить", "Install"), area.right() - 24.0, area.y + 104.0, true, Action::InstallUpdate);
+    pill(ui, tr!("Отмена", "Cancel"), next, area.y + 104.0, false, Action::CloseDialog);
 }
 
 /// A step of the first start: what it is about and what to do. Returns the height at which it ends.
 fn step(ui: &Ui, number: u8, title: &str, words: &str) -> f32 {
     let (d, c) = (ui.d, columns(ui.s));
-    let words = if ui.s.first { format!("Шаг {number} из 3. {words}") } else { words.to_string() };
+    let words = if ui.s.first { trf!("Шаг {number} из 3. {words}", "Step {number} of 3. {words}") } else { words.to_string() };
     d.text(title, crate::assets::style(Face::Heavy, 32), rect(c.left, 110.0, c.right - c.left, 42.0), ui.text());
     168.0 + d.paragraph(&words, BODY, 21.0, c.left, 168.0, c.right - c.left, ui.dim())
 }
@@ -214,25 +214,25 @@ fn step(ui: &Ui, number: u8, title: &str, words: &str) -> f32 {
 /// Soloist has no key yet.
 pub fn key(ui: &Ui) {
     let c = columns(ui.s);
-    let y = step(ui, 1, "Ключ для звука", "Музыку играет движок самого Spotify. Ему нужен твой личный ключ, а аккаунту Premium. Открой сайт Spotify для разработчиков, войди, выбери Spotify Soloist API Key, создай ключ и вставь его сюда. Никому его не показывай.");
-    field(ui, Field::Key, rect(c.left, y + 20.0, c.right - c.left, 44.0), "Ключ Soloist");
-    let next = pill(ui, "Дальше", c.right, y + 80.0, true, Action::SaveKey);
-    pill(ui, "Открыть сайт", next, y + 80.0, false, Action::Dashboard);
+    let y = step(ui, 1, tr!("Ключ для звука", "A key for the sound"), tr!("Музыку играет движок самого Spotify. Ему нужен твой личный ключ, а аккаунту Premium. Открой сайт Spotify для разработчиков, войди, выбери Spotify Soloist API Key, создай ключ и вставь его сюда. Никому его не показывай.", "The music is played by Spotify's own engine. It needs your personal key and a Premium account. Open the Spotify developer site, log in, choose Spotify Soloist API Key, create a key and paste it here. Don't show it to anyone."));
+    field(ui, Field::Key, rect(c.left, y + 20.0, c.right - c.left, 44.0), tr!("Ключ Soloist", "Soloist key"));
+    let next = pill(ui, tr!("Дальше", "Next"), c.right, y + 80.0, true, Action::SaveKey);
+    pill(ui, tr!("Открыть сайт", "Open the site"), next, y + 80.0, false, Action::Dashboard);
 }
 
 /// Soloist waits until it is chosen in Spotify.
 pub fn pair(ui: &Ui) {
-    let y = step(ui, 3, "Выбери Rustify в Spotify", "Открой Spotify на телефоне или компьютере в той же сети, включи любой трек, нажми на значок устройств и выбери Rustify. Если Windows спросит о доступе к сети, разреши. Rustify нет в списке или он не включается: проверь ключ.");
-    pill(ui, "Ввести ключ заново", columns(ui.s).right, y + 20.0, false, Action::ForgetKey);
+    let y = step(ui, 3, tr!("Выбери Rustify в Spotify", "Choose Rustify in Spotify"), tr!("Открой Spotify на телефоне или компьютере в той же сети, включи любой трек, нажми на значок устройств и выбери Rustify. Если Windows спросит о доступе к сети, разреши. Rustify нет в списке или он не включается: проверь ключ.", "Open Spotify on a phone or computer in the same network, play any track, press the devices icon and choose Rustify. If Windows asks about network access, allow it. If Rustify is not in the list or doesn't start, check the key."));
+    pill(ui, tr!("Ввести ключ заново", "Enter the key again"), columns(ui.s).right, y + 20.0, false, Action::ForgetKey);
 }
 
 /// The first start, and after the user has signed out.
 pub fn welcome(ui: &Ui) {
     let c = columns(ui.s);
     let wide = c.right - c.left;
-    let y = step(ui, 2, "Вход в Spotify", "Плейлисты и поиск Rustify берёт через твоё личное приложение Spotify. Создай его на сайте Spotify для разработчиков: имя любое без слова Spotify, адрес возврата (Redirect URI) http://127.0.0.1:8989/login, галочка Web API. Потом вставь сюда его Client ID и нажми «Войти», откроется браузер.");
+    let y = step(ui, 2, tr!("Вход в Spotify", "Log in to Spotify"), tr!("Плейлисты и поиск Rustify берёт через твоё личное приложение Spotify. Создай его на сайте Spotify для разработчиков: имя любое без слова Spotify, адрес возврата (Redirect URI) http://127.0.0.1:8989/login, галочка Web API. Потом вставь сюда его Client ID и нажми «Войти», откроется браузер.", "Rustify gets playlists and search through your own Spotify app. Create it on the Spotify developer site: any name without the word Spotify, Redirect URI http://127.0.0.1:8989/login, Web API checked. Then paste its Client ID here and press \"Log in\", the browser will open."));
     field(ui, Field::Client, rect(c.left, y + 20.0, wide, 44.0), "Client ID");
-    let next = pill(ui, "Войти", c.right, y + 80.0, true, Action::SignIn);
-    let next = pill(ui, "Открыть сайт", next, y + 80.0, false, Action::Dashboard);
-    pill(ui, "Скопировать адрес", next, y + 80.0, false, Action::CopyRedirect);
+    let next = pill(ui, tr!("Войти", "Log in"), c.right, y + 80.0, true, Action::SignIn);
+    let next = pill(ui, tr!("Открыть сайт", "Open the site"), next, y + 80.0, false, Action::Dashboard);
+    pill(ui, tr!("Скопировать адрес", "Copy address"), next, y + 80.0, false, Action::CopyRedirect);
 }

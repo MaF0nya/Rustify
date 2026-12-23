@@ -100,8 +100,8 @@ pub fn window(ui: &Ui, cutter: &cuts::Cutter) {
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let (left, wide) = (area.x + 24.0, area.w - 48.0);
-    d.text("Пропускать этот кусок", style(Face::Title, 24), rect(left, area.y + 16.0, wide, 32.0), ui.text());
-    d.text("Тяни за края. Колесо приближает, щелчок включает с этого места, двойной берёт целую часть песни", SMALL, rect(left, area.y + 50.0, wide, 20.0), ui.dim());
+    d.text(tr!("Пропускать этот кусок", "Skip this part"), style(Face::Title, 24), rect(left, area.y + 16.0, wide, 32.0), ui.text());
+    d.text(tr!("Тяни за края. Колесо приближает, щелчок включает с этого места, двойной берёт целую часть песни", "Drag the edges. The wheel zooms, a click plays from there, a double click takes a whole section"), SMALL, rect(left, area.y + 50.0, wide, 20.0), ui.dim());
 
     let (wave, length) = (wave(s), s.length());
     let x = |ms: f32| wave.x + wave.w * cutter.part(ms).clamp(0.0, 1.0);
@@ -125,7 +125,7 @@ pub fn window(ui: &Ui, cutter: &cuts::Cutter) {
     // the two ends: a press goes near to one of them
     let below = whole.bottom() + 12.0;
     let mut at = left;
-    for (end, words, ms) in [(false, "Начало", cutter.from), (true, "Конец", cutter.to)] {
+    for (end, words, ms) in [(false, tr!("Начало", "Start"), cutter.from), (true, tr!("Конец", "End"), cutter.to)] {
         let words = format!("{words}  {}", cuts::exact(ms));
         let action = Action::CutEnd(end);
         let chip = rect(at, below, d.width(&words, BODY.even()) + 28.0, 30.0);
@@ -137,14 +137,14 @@ pub fn window(ui: &Ui, cutter: &cuts::Cutter) {
     }
     let step = cutter.step();
     let skipped = cutter.to - cutter.from;
-    d.text(&format!("пропустится {},{:03} с", skipped / 1000, skipped % 1000), SMALL.even(), rect(at + 4.0, below + 5.0, 180.0, 20.0), ui.dim());
-    d.text_at(&format!("← → по {step} мс"), SMALL, rect(left, below + 5.0, wide, 20.0), ui.dim(), Align::Right);
+    d.text(&trf!("пропустится {},{:03} с", "{}.{:03} s skipped", skipped / 1000, skipped % 1000), SMALL.even(), rect(at + 4.0, below + 5.0, 180.0, 20.0), ui.dim());
+    d.text_at(&trf!("← → по {step} мс", "← → by {step} ms"), SMALL, rect(left, below + 5.0, wide, 20.0), ui.dim(), Align::Right);
     // from far the coarse picture is as good
-    if silent && cutter.wide() < 60_000.0 { d.text("Точный график появится, когда это место хоть раз прозвучит", SMALL, rect(left, below + 38.0, wide, 20.0), ui.dim()); }
+    if silent && cutter.wide() < 60_000.0 { d.text(tr!("Точный график появится, когда это место хоть раз прозвучит", "The exact graph appears once this place has been played"), SMALL, rect(left, below + 38.0, wide, 20.0), ui.dim()); }
     let y = area.bottom() - 60.0;
-    let next = front::pill(ui, "Сохранить", area.right() - 24.0, y, true, Action::SaveCut);
-    front::pill(ui, "Отмена", next, y, false, Action::CloseCut);
-    let try_wide = d.width("Послушать стык", BODY_BOLD) + 40.0;
-    front::pill(ui, "Послушать стык", left - 16.0 + try_wide, y, false, Action::TryCut);
-    if cutter.old.is_some() { front::pill(ui, "Удалить", left - 16.0 + try_wide + 8.0 + d.width("Удалить", BODY_BOLD) + 40.0, y, false, Action::DeleteCut); }
+    let next = front::pill(ui, tr!("Сохранить", "Save"), area.right() - 24.0, y, true, Action::SaveCut);
+    front::pill(ui, tr!("Отмена", "Cancel"), next, y, false, Action::CloseCut);
+    let try_wide = d.width(tr!("Послушать стык", "Preview"), BODY_BOLD) + 40.0;
+    front::pill(ui, tr!("Послушать стык", "Preview"), left - 16.0 + try_wide, y, false, Action::TryCut);
+    if cutter.old.is_some() { front::pill(ui, tr!("Удалить", "Delete"), left - 16.0 + try_wide + 8.0 + d.width(tr!("Удалить", "Delete"), BODY_BOLD) + 40.0, y, false, Action::DeleteCut); }
 }

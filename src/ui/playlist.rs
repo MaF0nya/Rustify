@@ -65,7 +65,7 @@ fn titles(ui: &Ui, table: &Table, y: f32) {
     };
     d.text_at("#", NAME, rect(c.left, y, 32.9, HEAD), ui.lit(&Action::SortBy(Order::Own)), Align::Right);
     ui.hit(rect(c.left, y, 40.0, HEAD), Action::SortBy(Order::Own));
-    title("Название", LEFT, table.name - LEFT, Order::Name);
+    title(tr!("Название", "Title"), LEFT, table.name - LEFT, Order::Name);
     for (what, x, wide) in &table.cells { title(if table.short { what.short() } else { what.words() }, *x, *wide, what.order()); }
     if table.length {
         let (chosen, action) = (sort.by == Order::Length, Action::SortBy(Order::Length));
@@ -181,8 +181,8 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let cover = rect(c.left, 105.89 + y, 128.13, 128.13);
     if list.uri == LIKED { d.fill(cover, 4.0, Color([0x50, 0x38, 0xa0], 1.0)); d.icon("heart24", cover.center(), 52.0, WHITE); } else { ui.cover(&list.cover, cover, 4.0); }
     let (x, wide) = (176.33, c.right - 176.33);
-    d.text(&list.kind, BODY, rect(x, 129.13 + y, wide, 20.0), ui.text());
-    d.text(&list.name, style(Face::Heavy, 32), rect(x, 146.61 + y, wide, 42.0), ui.text());
+    d.text(list.kind_words(), BODY, rect(x, 129.13 + y, wide, 20.0), ui.text());
+    d.text(list.title(), style(Face::Heavy, 32), rect(x, 146.61 + y, wide, 42.0), ui.text());
     let line = 204.45 + y;
     let mut at = x;
     if list.uri.contains(":playlist:") || list.uri == "demo" {
@@ -199,15 +199,15 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let known = |p: &Named| Named { name: ui.s.people.get(&p.uri).filter(|n| !n.is_empty()).unwrap_or(&p.name).clone(), uri: p.uri.clone() };
     let people: Vec<Named> = list.people.iter().map(known).filter(|p| !p.name.is_empty()).collect();
     for (i, person) in people.iter().enumerate() {
-        if i > 0 { d.text("и", BODY, rect(at + 3.6, line - 9.2, 20.0, 20.0), ui.dim()); at += 7.2 + d.width("и", BODY); }
+        if i > 0 { d.text(tr!("и", "and"), BODY, rect(at + 3.6, line - 9.2, 40.0, 20.0), ui.dim()); at += 7.2 + d.width(tr!("и", "and"), BODY); }
         let w = d.text(&person.name, BODY, rect(at, line - 9.2, wide, 20.0), ui.lit(&Action::Open(person.uri.clone())));
         if person.uri.contains(":artist:") { ui.hit(rect(at, line - 9.2, w, 20.0), Action::Open(person.uri.clone())); }
         at += w;
     }
-    if list.followers > 0 { d.text(&format!("• {}", many(list.followers, "сохранение", "сохранения", "сохранений")), BODY, rect(at + 4.0, line - 9.2, wide, 20.0), PALE); }
+    if list.followers > 0 { d.text(&format!("• {}", many(list.followers, ["сохранение", "сохранения", "сохранений"], ["save", "saves"])), BODY, rect(at + 4.0, line - 9.2, wide, 20.0), PALE); }
     let minutes = list.tracks.iter().map(|t| t.ms as u64).sum::<u64>() / 60_000;
-    let long = if minutes >= 60 { format!("{} ч. {} мин.", minutes / 60, minutes % 60) } else { format!("{minutes} мин.") };
-    d.text(&format!("{}, {long}", many(list.total, "трек", "трека", "треков")), BODY, rect(x, 214.49 + y, wide, 20.0), PALE);
+    let long = if minutes >= 60 { trf!("{} ч. {} мин.", "{} hr {} min", minutes / 60, minutes % 60) } else { trf!("{minutes} мин.", "{minutes} min") };
+    d.text(&format!("{}, {long}", tracks(list.total)), BODY, rect(x, 214.49 + y, wide, 20.0), PALE);
 
     let line = 290.7 + y;
     let here = ui.s.now.playing && ui.s.now.context == context_of(&list.uri, &ui.s.me.uri);
@@ -235,7 +235,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
         let field = rect(icon - 197.0, line - 16.9, 180.0, 32.0);
         d.fill(field, 4.0, ui.text().fade(0.1));
         ui.button("search16", (icon - 181.15, line - 0.9), 16.0, 32.0, ui.text(), Action::Focus(Field::Find));
-        ui.field(Field::Find, rect(field.x + 32.0, field.y, field.w - 40.0, field.h), BODY, "Найти в плейлисте");
+        ui.field(Field::Find, rect(field.x + 32.0, field.y, field.w - 40.0, field.h), BODY, tr!("Найти в плейлисте", "Find in playlist"));
     } else {
         let words = ui.s.order.by.words();
         let order = d.width(words, BODY);
@@ -246,7 +246,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
 
     let mut x = c.left;
     let row = rect(c.left, 330.47 + y, c.right + 13.6 - c.left, 31.9);
-    d.faded(row, 0.0, 20.0, true, || for (icon, words, action) in [("plus16", "Добавить", Action::Add), ("mix16", "Создать микс", Action::Mix), ("pencil16", "Название и сведения", Action::Details)] {
+    d.faded(row, 0.0, 20.0, true, || for (icon, words, action) in [("plus16", tr!("Добавить", "Add"), Action::Add), ("mix16", tr!("Создать микс", "Create mix"), Action::Mix), ("pencil16", tr!("Название и сведения", "Name and details"), Action::Details)] {
         if own || !list.mine && action != Action::Mix { continue; }
         let wide = 36.0 + d.width(words, BODY_BOLD) + 16.0;
         let chip = rect(x, row.y, wide, row.h);
