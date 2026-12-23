@@ -1,0 +1,370 @@
+diff --git a/asi/src/beat.rs b/asi/src/beat.rs
+index 16dea33..bbdfb6a 100644
+--- a/asi/src/beat.rs
++++ b/asi/src/beat.rs
+@@ -188,8 +188,9 @@ fn run() {
+     unsafe { CoUninitialize(); }
+ }
+ 
+-/// The Spotify.exe whose parent is not a Spotify.exe (its tree holds the audio).
++/// The Spotify.exe (player.rs: or Rustify.exe) whose parent is not one too (its tree holds the audio).
+ fn spotify_root() -> Option<u32> {
++    let main = crate::player::main_exe(crate::player::rustify());
+     let mut procs: Vec<(u32, u32)> = Vec::new();
+     unsafe {
+         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+@@ -199,7 +200,7 @@ fn spotify_root() -> Option<u32> {
+         let mut ok = Process32FirstW(snap, &mut e) != 0;
+         while ok {
+             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Spotify.exe") {
++            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(main) {
+                 procs.push((e.th32ProcessID, e.th32ParentProcessID));
+             }
+             ok = Process32NextW(snap, &mut e) != 0;
+@@ -557,8 +558,10 @@ unsafe fn capture_with(pid: u32, proc_h: usize, ev: usize, dsp: &mut Dsp) -> Res
+     let mut around = Around::new(crate::inject::capture_gain(), crate::inject::volume_gen());
+     let mut levels = ChannelLevels::new(ch);
+     let mut center_said = false;
++    let rustify = crate::player::rustify();
+     while !STOP.load(Ordering::SeqCst) {
+         if WaitForSingleObject(proc_h as _, 0) == WAIT_OBJECT_0 { log("beat: Spotify exited"); break; }
++        if crate::player::rustify() != rustify { break; } // another player now (link.rs follow_player)
+         WaitForSingleObject(ev as _, 100);
+         loop {
+             let n = match cap.GetNextPacketSize() { Ok(n) => n, Err(e) => { res = Err(format!("GetNextPacketSize: {e}")); break; } };
+diff --git a/asi/src/diag.rs b/asi/src/diag.rs
+index c49e97c..09ed5a6 100644
+--- a/asi/src/diag.rs
++++ b/asi/src/diag.rs
+@@ -46,6 +46,7 @@ impl Diag {
+ 
+     /// `always`: log it even if it has not moved (and say so when it can't be read).
+     fn read_slider(&mut self, artists: &mut crate::artists::Artists, always: bool) {
++        if crate::player::rustify() { return; } // nothing to read in its window
+         self.last_slider = Some(Instant::now());
+         match artists.volume() {
+             Some(v) => {
+diff --git a/asi/src/inject.rs b/asi/src/inject.rs
+index f19dc32..a8560af 100644
+--- a/asi/src/inject.rs
++++ b/asi/src/inject.rs
+@@ -529,10 +529,16 @@ fn vol_file() -> std::path::PathBuf { crate::our_dir().join("vi_radio_spotify_vo
+ static STAND_IN: AtomicU32 = AtomicU32::new(0);
+ 
+ pub(crate) fn spotify_pids() -> Vec<u32> {
+-    use windows_sys::Win32::Foundation::CloseHandle;
+-    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+     #[cfg(test)]
+     if STAND_IN.load(Ordering::SeqCst) != 0 { return vec![STAND_IN.load(Ordering::SeqCst)]; }
++    let rustify = crate::player::rustify();
++    pids_of(|exe| crate::player::owns(rustify, exe))
++}
++
++/// The processes whose program's name `wanted` takes.
++pub(crate) fn pids_of(wanted: impl Fn(&str) -> bool) -> Vec<u32> {
++    use windows_sys::Win32::Foundation::CloseHandle;
++    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+     let mut out = Vec::new();
+     unsafe {
+         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+@@ -542,7 +548,7 @@ pub(crate) fn spotify_pids() -> Vec<u32> {
+         let mut ok = Process32FirstW(snap, &mut e) != 0;
+         while ok {
+             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Spotify.exe") { out.push(e.th32ProcessID); }
++            if wanted(&String::from_utf16_lossy(&e.szExeFile[..n])) { out.push(e.th32ProcessID); }
+             ok = Process32NextW(snap, &mut e) != 0;
+         }
+         CloseHandle(snap);
+@@ -631,8 +637,10 @@ impl SpotifyVolume {
+         }
+         if on {
+             self.restore_due = None;
+-            // (re)lower every 2 s at most: Spotify makes its session when it starts playing, and a user may raise it
+-            if self.last_check.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false) && FEED.load(Ordering::Relaxed) { return; }
++            // (re)lower every 2 s at most: Spotify makes its session when it starts playing, and a user may raise it.
++            // Rustify at every tick: its songs and its files sound from two programs, so any song can bring a new session
++            let every = if crate::player::rustify() { Duration::ZERO } else { Duration::from_secs(2) };
++            if self.last_check.map(|t| t.elapsed() < every).unwrap_or(false) && FEED.load(Ordering::Relaxed) { return; }
+             self.last_check = Some(Instant::now());
+             unsafe { self.lower(playing); }
+         } else if grace && self.saved.is_some() {
+@@ -1568,7 +1576,7 @@ pub(crate) fn pause_playing_spotify(limit: Duration) -> Option<bool> {
+         let sessions = op.GetResults()?.GetSessions()?;
+         for i in 0..sessions.Size()? {
+             let s = sessions.GetAt(i)?;
+-            if !s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) { continue; }
++            if !s.SourceAppUserModelId().map(|id| crate::player::is_session(crate::player::rustify(), &id.to_string())).unwrap_or(false) { continue; }
+             if s.GetPlaybackInfo()?.PlaybackStatus()? != Status::Playing { return Ok(Some(false)); }
+             let op = s.TryPauseAsync()?;
+             if !done(&|| op.Status().map(|s| s.0)) { return Ok(None); }
+diff --git a/asi/src/lib.rs b/asi/src/lib.rs
+index d63bca8..7af4947 100644
+--- a/asi/src/lib.rs
++++ b/asi/src/lib.rs
+@@ -27,6 +27,7 @@ pub mod icon;
+ pub mod songs;
+ pub mod silence;
+ pub mod link;
++mod player;
+ pub mod artists;
+ pub mod dance;
+ pub mod beat;
+diff --git a/asi/src/link.rs b/asi/src/link.rs
+index 0f0c817..5e1b140 100644
+--- a/asi/src/link.rs
++++ b/asi/src/link.rs
+@@ -101,6 +101,7 @@ fn status_name(s: Status) -> &'static str {
+ }
+ 
+ struct Link {
++    player_look: Instant, // Rustify was last looked for (follow_player)
+     vol: crate::inject::SpotifyVolume,
+     last_stats: Instant,
+     left_at: Option<Instant>, // the player left our station while Spotify played for it
+@@ -167,7 +168,8 @@ fn run() {
+         log(&format!("link: volume_db = {db:+.1}: the station plays {:.1} dB {} than the game's own stations", db.abs(),
+             if db > 0.0 { "louder" } else { "quieter" }));
+     }
+-    let mut l = Link { vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
++    if crate::player::rustify_runs() { crate::player::take_rustify(); } // before SpotifyVolume::new, which may have a volume to put back
++    let mut l = Link { player_look: Instant::now(), vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
+                        last_playing: false, mgr: None, next_mgr_try: Instant::now(), ours_playing: false, last_state: String::new(),
+                        last_song: (String::new(), String::new()), last_err: String::new(),
+                        artists: crate::artists::Artists::new(), raw: (String::new(), String::new(), String::new(), -2), all: None, read_since: None,
+@@ -186,6 +188,7 @@ fn run() {
+     log(if world { "link: world_radios = true: radios in the world tuned to the station play Spotify too" }
+         else { "link: only the player's own radio plays Spotify, also while the game goes on playing it after they get out (world_radios = true adds radios in the world)" });
+     while !STOP.load(Ordering::SeqCst) {
++        l.follow_player();
+         if let Err(e) = l.tick() {
+             let s = format!("{e}");
+             if s != l.last_err { log(&format!("link: media session error: {s}")); l.last_err = s; }
+@@ -341,12 +344,27 @@ impl Link {
+         }
+     }
+ 
++    /// Rustify started after the game: from now on the station plays it (player.rs). Spotify, if it played for the station,
++    /// is paused and gets its volume back first.
++    fn follow_player(&mut self) {
++        if crate::player::rustify() || self.player_look.elapsed() < Duration::from_secs(2) { return; }
++        self.player_look = Instant::now();
++        if !crate::player::rustify_runs() { return; }
++        if self.ours_playing {
++            if let Err(e) = self.pause_spotify() { log(&format!("link: pausing Spotify for Rustify failed: {e}")); }
++            self.ours_playing = false;
++        }
++        self.vol.shutdown();
++        crate::player::take_rustify();
++        self.session = false; // as when it has just appeared (tick)
++    }
++
+     fn pause_spotify(&mut self) -> windows::core::Result<()> {
+         let mgr = match self.mgr.take() { Some(m) => m, None => Manager::RequestAsync()?.join()? };
+         let sessions = mgr.GetSessions()?;
+         for i in 0..sessions.Size()? {
+             let s = sessions.GetAt(i)?;
+-            if s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) {
++            if s.SourceAppUserModelId().map(|id| crate::player::is_session(crate::player::rustify(), &id.to_string())).unwrap_or(false) {
+                 s.TryPauseAsync()?.join()?;
+                 self.ours_playing = false;
+                 log("link: Spotify paused (unload)");
+@@ -367,6 +385,8 @@ impl Link {
+         // the player's car radio, driver or passenger (current_station alone is 0 for a passenger)
+         let (cur, on) = if r != 0 { (unsafe { player_station(image, r) }, radio_on(r)) } else { (0, false) };
+         let by_radio = clone != 0 && cur == clone && on;
++        #[cfg(test)]
++        let by_radio = by_radio || tests::STATION.load(Ordering::SeqCst); // the live test: the player's radio is on our station
+         let plays = clone != 0 && game_plays_us(); // game_plays_us always runs once set up: it follows the hit count
+         let other = on && cur != 0 && cur != clone; // the player's radio on another station
+         let (now, prev) = (uptime_ms(), TICK_AT_MS.load(Ordering::Relaxed));
+@@ -392,7 +412,7 @@ impl Link {
+         // if it plays for the station it is paused below, without the grace
+         let want = (by_radio || by_game) && !crate::close::closing();
+         // Lower Spotify only while a started capture can feed the game; errors/restarters restore desktop output.
+-        let inj = crate::inject::installed() && crate::beat::available();
++        let inj = (crate::inject::installed() || cfg!(test)) && crate::beat::available();
+         if want { self.left_at = None; } else if self.ours_playing && self.left_at.is_none() { self.left_at = Some(Instant::now()); }
+         // just left our station: Spotify plays on, lowered (only through the game; without the hook it would be heard)
+         let grace_len = if self.was_playing && !self.pause_on_start { HANDBACK_GRACE } else { GRACE };
+@@ -438,7 +458,7 @@ impl Link {
+         let mut spotify: Option<Session> = None;
+         for i in 0..sessions.Size()? {
+             let s = sessions.GetAt(i)?;
+-            if s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) {
++            if s.SourceAppUserModelId().map(|id| crate::player::is_session(crate::player::rustify(), &id.to_string())).unwrap_or(false) {
+                 spotify = Some(s); break;
+             }
+         }
+@@ -550,7 +570,8 @@ impl Link {
+             if raw != self.raw {
+                 self.raw = raw;
+                 self.all = None;
+-                self.read_since = Some(Instant::now());
++                // Rustify's session has all the artists already
++                self.read_since = if crate::player::rustify() { None } else { Some(Instant::now()) };
+                 self.next_read = Instant::now();
+                 self.local = None;
+                 self.local_until = Some(Instant::now() + LOCAL_LOOK);
+@@ -568,7 +589,9 @@ impl Link {
+                 // after quick skips, 2026-12-12); with one, a local file tagged with one or a streamed song of the same
+                 // title, artist and album: the bar or the artist links tell, else the list
+                 let listed = self.loud.has_file(&key);
+-                if listed && track_no == 0 {
++                if crate::player::rustify() {
++                    self.local = Some(track_no == 0); // only its local files have no number; its window has nothing to read
++                } else if listed && track_no == 0 {
+                     self.local = Some(true);
+                 } else if self.all.is_some() || (track_no != 0 && !listed) {
+                     self.local = Some(false);
+@@ -757,6 +780,88 @@ mod tests {
+     use super::*;
+     fn f(s: &str) -> (String, Vec<String>) { split_features(s) }
+     fn v(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
++    pub(super) static STATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++    /// The station with the real Rustify, without the game: on (Rustify plays, lowered, its sound captured), the next song
++    /// or two, off (paused, its volume back). Rustify has to be open and paused; its own volume low, as the first moment may
++    /// be heard. The log lines (vi_radio.log beside the test program) tell the rest.
++    /// `cargo test --release --lib the_station_plays_rustify -- --ignored --nocapture`, SKIPS = songs to skip (default 1).
++    /// CRASHED=1: as after a game that crashed with Rustify lowered. CLOSED=1: the game window is closed with the station on.
++    /// LATE=1: Rustify is not open yet (open it within 30 s).
++    #[test]
++    #[ignore]
++    fn the_station_plays_rustify() {
++        use super::*;
++        let skips: u32 = std::env::var("SKIPS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
++        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
++        let mgr = Manager::RequestAsync().unwrap().join().unwrap();
++        let session = || { let all = mgr.GetSessions().unwrap(); (0..all.Size().unwrap()).map(|i| all.GetAt(i).unwrap())
++            .find(|s| s.SourceAppUserModelId().unwrap().to_string() == "Rustify").expect("Rustify has no media session") };
++        let playing = || session().GetPlaybackInfo().unwrap().PlaybackStatus().unwrap() == Status::Playing;
++        let title = || session().TryGetMediaPropertiesAsync().unwrap().join().unwrap().Title().unwrap().to_string();
++        let volumes = || unsafe { crate::inject::spotify_sessions().iter().map(|v| v.GetMasterVolume().unwrap()).collect::<Vec<_>>() };
++        let t0 = Instant::now();
++        let until = |what: &str, secs: u64, done: &dyn Fn() -> bool| {
++            let t = Instant::now();
++            while !done() { assert!(t.elapsed().as_secs() < secs, "{what}: not within {secs} s"); std::thread::sleep(Duration::from_millis(10)); }
++            println!("{:6.2} s  {what}", t0.elapsed().as_secs_f32());
++        };
++        let (crashed, closed, late) = (std::env::var_os("CRASHED").is_some(), std::env::var_os("CLOSED").is_some(), std::env::var_os("LATE").is_some());
++        assert!(late || !playing(), "Rustify is playing: pause it first");
++        if crashed {
++            crate::player::take_rustify();
++            for v in unsafe { crate::inject::spotify_sessions() } { unsafe { v.SetMasterVolume(crate::inject::V_LOW, std::ptr::null()).unwrap(); } }
++            std::fs::write(crate::our_dir().join("vi_radio_spotify_volume.txt"), "1 pid=1").unwrap();
++            println!("left by a crash: {:?}", volumes());
++        }
++        // how long any of its sessions is up while the station plays: that long it is heard on the PC too
++        let watch = std::thread::spawn(move || {
++            unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
++            let (mut heard, mut since) = (Vec::new(), None::<(Instant, u32)>);
++            while !STOP.load(Ordering::SeqCst) {
++                let up = if !STATION.load(Ordering::SeqCst) { None } else { unsafe { crate::inject::spotify_sessions().iter()
++                    .find(|v| v.GetMasterVolume().unwrap_or(0.0) > crate::inject::V_LOW * 1.5)
++                    .map(|v| windows_core::Interface::cast::<windows::Win32::Media::Audio::IAudioSessionControl2>(v).unwrap().GetProcessId().unwrap()) } };
++                match (up, since) {
++                    (Some(pid), None) => since = Some((Instant::now(), pid)),
++                    (None, Some((at, pid))) => { heard.push(format!("{} ms from pid {pid} at {:.2} s", at.elapsed().as_millis(), (at - t0).as_secs_f32())); since = None; }
++                    _ => {}
++                }
++                std::thread::sleep(Duration::from_millis(5));
++            }
++            heard
++        });
++        crate::beat::start();
++        start();
++        until("Rustify is the player", 30, &|| crate::player::rustify());
++        if crashed { until("the volume is back after the crash", 5, &|| !volumes().is_empty() && volumes().iter().all(|v| *v == 1.0) && !crate::inject::lowered()); }
++        if late { until("it is in Windows' media controls", 20, &|| mgr.GetSessions().unwrap().into_iter().any(|s| s.SourceAppUserModelId().unwrap().to_string() == "Rustify")); }
++        until("its sound is captured", 10, &|| crate::beat::available());
++        STATION.store(true, Ordering::SeqCst);
++        until("station on: Rustify plays", 5, &playing);
++        until("it is lowered and feeds the game", 5, &|| crate::inject::feeding() && !volumes().is_empty() && volumes().iter().all(|v| *v == crate::inject::V_LOW));
++        std::thread::sleep(Duration::from_secs(12));
++        assert!(playing(), "still playing");
++        for _ in 0..skips {
++            let was = title();
++            session().TrySkipNextAsync().unwrap().join().unwrap();
++            until("next song", 5, &|| title() != was);
++            std::thread::sleep(Duration::from_secs(12));
++        }
++        println!("sessions while the station plays: {:?}", volumes());
++        STATION.store(false, Ordering::SeqCst);
++        if closed {
++            crate::inject::restore_on_close(true);
++            assert!(!playing() && volumes().iter().all(|v| *v == 1.0), "paused and its volume back before the game is gone");
++            println!("{:6.2} s  game closed", t0.elapsed().as_secs_f32());
++        }
++        until("station off: Rustify paused", 10, &|| !playing());
++        until("its volume is back", 5, &|| volumes().iter().all(|v| *v == 1.0) && !crate::inject::lowered());
++        // 1 is fine here: Windows may have let go of the capture's callback on a thread of its own (beat.rs UNLOAD_BLOCKED)
++        if unsafe { vi_link_stop(std::ptr::null()) } != 0 { STOP.store(true, Ordering::SeqCst); }
++        println!("heard on the PC while the station played: {:?}", watch.join().unwrap());
++    }
++
+     #[test]
+     fn artists_asked_fast_then_slowly_then_not() {
+         let s = Duration::from_secs;
+diff --git a/asi/src/player.rs b/asi/src/player.rs
+new file mode 100644
+index 0000000..ac5b7ba
+--- /dev/null
++++ b/asi/src/player.rs
+@@ -0,0 +1,55 @@
++//! Which player the station plays: Rustify (a light Spotify client that shows itself to Windows as "Rustify" and whose
++//! songs sound from its child soloist.exe) once it has been seen running, else Spotify. Rustify stays the player until
++//! the game ends, also while it is restarted: otherwise a Spotify in the tray would start playing meanwhile.
++use std::sync::atomic::{AtomicBool, Ordering};
++
++static RUSTIFY: AtomicBool = AtomicBool::new(false);
++
++/// The station plays Rustify. The live tests (`-- --ignored`) take it with VI_RUSTIFY=1.
++pub(crate) fn rustify() -> bool {
++    #[cfg(test)]
++    if std::env::var_os("VI_RUSTIFY").is_some() { return true; }
++    RUSTIFY.load(Ordering::SeqCst)
++}
++
++/// From now on the station plays Rustify.
++pub(crate) fn take_rustify() {
++    RUSTIFY.store(true, Ordering::SeqCst);
++    crate::log("player: Rustify is running: the station plays it, not Spotify");
++}
++
++pub(crate) fn rustify_runs() -> bool { !crate::inject::pids_of(|exe| main_exe(true).eq_ignore_ascii_case(exe)).is_empty() }
++
++/// The player's program; its process tree holds the audio.
++pub(crate) fn main_exe(rustify: bool) -> &'static str { if rustify { "Rustify.exe" } else { "Spotify.exe" } }
++
++/// A process of the player: its audio sessions are the ones to lower.
++pub(crate) fn owns(rustify: bool, exe: &str) -> bool {
++    exe.eq_ignore_ascii_case(main_exe(rustify)) || (rustify && exe.eq_ignore_ascii_case("soloist.exe"))
++}
++
++/// The player's session in Windows' media controls.
++pub(crate) fn is_session(rustify: bool, id: &str) -> bool { if rustify { id == "Rustify" } else { id.to_lowercase().contains("spotify") } }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn spotify_is_the_player_without_rustify() {
++        assert_eq!(main_exe(false), "Spotify.exe");
++        assert!(owns(false, "spotify.exe"));
++        assert!(!owns(false, "Rustify.exe") && !owns(false, "soloist.exe"));
++        assert!(is_session(false, "Spotify.exe") && is_session(false, "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
++        assert!(!is_session(false, "Rustify"));
++    }
++
++    #[test]
++    fn rustify_alone_is_the_player_once_it_runs() {
++        assert_eq!(main_exe(true), "Rustify.exe");
++        assert!(owns(true, "Rustify.exe") && owns(true, "soloist.exe"));
++        assert!(!owns(true, "Spotify.exe"));
++        assert!(is_session(true, "Rustify"));
++        assert!(!is_session(true, "Spotify.exe"));
++    }
++}

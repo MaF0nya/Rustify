@@ -1,0 +1,105 @@
+//! What the client keeps on the disk, in the folder `data`: settings, lists of tracks, covers, lyrics.
+use crate::model::*;
+use serde::{Serialize, de::DeserializeOwned};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Store { pub folder: PathBuf }
+
+impl Store {
+    fn file(&self, kind: &str, name: &str) -> PathBuf {
+        let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        self.folder.join(kind).join(&name[name.len().saturating_sub(120)..])
+    }
+    pub fn bytes(&self, kind: &str, name: &str) -> Option<Vec<u8>> { std::fs::read(self.file(kind, name)).ok() }
+    pub fn keep_bytes(&self, kind: &str, name: &str, bytes: &[u8]) { write(&self.file(kind, name), bytes); }
+    pub fn read<T: DeserializeOwned>(&self, kind: &str, name: &str) -> Option<T> { serde_json::from_slice(&self.bytes(kind, name)?).ok() }
+    pub fn keep<T: Serialize>(&self, kind: &str, name: &str, value: &T) { if let Ok(bytes) = serde_json::to_vec(value) { self.keep_bytes(kind, name, &bytes); } }
+
+    /// The tracks that were played here, one address in a line.
+    pub fn played(&self) -> HashSet<String> { std::fs::read_to_string(self.folder.join("played.txt")).unwrap_or_default().lines().map(str::to_string).collect() }
+    pub fn add_played(&self, uri: &str) {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(self.folder.join("played.txt")) { let _ = writeln!(file, "{uri}"); }
+    }
+
+    pub fn settings(&self) -> Settings { Settings::parse(&std::fs::read_to_string(self.folder.join("settings.ini")).unwrap_or_default()) }
+    pub fn keep_settings(&self, settings: &Settings) { write(&self.folder.join("settings.ini"), settings.text().as_bytes()); }
+}
+
+/// Writes beside the file and then puts it in its place, so that a crash never leaves half of it.
+fn write(file: &Path, bytes: &[u8]) {
+    let _ = std::fs::create_dir_all(file.parent().unwrap());
+    let part = file.with_extension(format!("part{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    if std::fs::write(&part, bytes).is_ok() { let _ = std::fs::rename(&part, file); }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub client: String, pub theme: String, pub quality: u8, pub volume: u8, pub place: Option<[i32; 4]>, pub maximized: bool, pub page: String, pub folded: bool,
+    pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Order>,
+}
+impl Default for Settings {
+    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new() } }
+}
+
+impl Settings {
+    fn parse(text: &str) -> Settings {
+        let (mut s, mut part) = (Settings::default(), "");
+        for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) { part = name; continue; }
+            let Some((key, value)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else { continue };
+            match (part, key) {
+                ("people", id) => { s.people.insert(id.into(), value.into()); }
+                ("orders", uri) => if let Some(order) = Order::ALL.into_iter().find(|o| o.key() == value) { s.orders.insert(uri.into(), order); },
+                (_, "client") => s.client = value.into(),
+                (_, "theme") => s.theme = value.into(),
+                (_, "quality") => s.quality = value.parse().unwrap_or(4),
+                (_, "volume") => s.volume = value.parse().unwrap_or(50).min(100),
+                (_, "place") => s.place = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
+                (_, "maximized") => s.maximized = value == "yes",
+                (_, "page") => s.page = value.into(),
+                (_, "lyrics") => s.folded = value == "folded",
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn text(&self) -> String {
+        let place = self.place.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" "));
+        let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" });
+        for (id, name) in &self.people { text += &format!("{id} = {name}\n"); }
+        text += "\n[orders]\n";
+        for (uri, order) in &self.orders { text += &format!("{uri} = {}\n", order.key()); }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive() {
+        let mut s = Settings { client: "abc".into(), place: Some([2880, 0, 3840, 1032]), folded: true, page: "spotify:playlist:p".into(), volume: 7, ..Default::default() };
+        s.people.insert("id1".into(), "*_*".into());
+        s.people.insert("id2".into(), String::new());
+        s.orders.insert("spotify:playlist:p".into(), Order::Added);
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("\u{feff}volume = 900\nplace = 1 2\nrubbish"), Settings { volume: 50, ..Default::default() });
+    }
+
+    #[test]
+    fn lists_survive() {
+        let store = Store { folder: std::env::temp_dir().join(format!("rustify-test-{}", std::process::id())) };
+        let list = List { uri: "spotify:playlist:p".into(), tracks: vec![Track { name: "ё".into(), local: true, ..Default::default() }], ..Default::default() };
+        store.keep("lists", &list.uri, &list);
+        assert_eq!(store.read::<List>("lists", &list.uri), Some(list));
+        assert_eq!(store.read::<List>("lists", "other"), None);
+        store.add_played("a"); store.add_played("b");
+        assert_eq!(store.played().len(), 2);
+        std::fs::remove_dir_all(&store.folder).unwrap();
+    }
+}

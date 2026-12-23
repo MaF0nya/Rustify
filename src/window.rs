@@ -1,0 +1,252 @@
+//! The window itself: a frame without a system title bar, and the three layers in it.
+//! From the bottom up: the sky, the turning cover, the interface. Windows puts them together, so only
+//! what changes is drawn.
+use crate::sky_layer::SkyLayer;
+use std::mem::size_of;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::{Common::*, *};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::{Common::*, IDXGIDevice3};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{MARGINS, SetWindowTheme};
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Interface, Result, w};
+
+pub const BAR: f32 = 64.0; // the top bar moves the window
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit { Client, Caption, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
+
+/// What the mouse is over, in pixels of the window. `button` says that something to press is there.
+pub fn hit_test(x: i32, y: i32, size: (i32, i32), dpi: u32, button: bool) -> Hit {
+    let edge = 6 * dpi as i32 / 96;
+    let (left, right, top, bottom) = (x < edge, x >= size.0 - edge, y < edge, y >= size.1 - edge);
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Hit::TopLeft,
+        (_, true, true, _) => Hit::TopRight,
+        (true, _, _, true) => Hit::BottomLeft,
+        (_, true, _, true) => Hit::BottomRight,
+        (true, ..) => Hit::Left,
+        (_, true, ..) => Hit::Right,
+        (_, _, true, _) => Hit::Top,
+        (.., true) => Hit::Bottom,
+        _ if (y as f32) < BAR * dpi as f32 / 96.0 && !button => Hit::Caption,
+        _ => Hit::Client,
+    }
+}
+
+/// Where the window opens: at its old place if the top bar can be reached there, else on the first screen.
+pub fn clamp_place(saved: RECT, screens: &[RECT]) -> RECT {
+    let seen = |s: &RECT| {
+        let width = saved.right.min(s.right) - saved.left.max(s.left);
+        width >= 200 && saved.top >= s.top - 8 && saved.top + 64 <= s.bottom
+    };
+    let Some(first) = screens.first() else { return saved };
+    if screens.iter().any(seen) { return saved; }
+    let (width, height) = ((saved.right - saved.left).min(first.right - first.left), (saved.bottom - saved.top).min(first.bottom - first.top));
+    let (left, top) = ((first.left + first.right - width) / 2, (first.top + first.bottom - height) / 2);
+    RECT { left, top, right: left + width, bottom: top + height }
+}
+
+/// The work areas of all monitors, the main one first.
+pub fn screens() -> Vec<RECT> {
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let list = &mut *(list.0 as *mut Vec<RECT>);
+                if info.dwFlags & MONITORINFOF_PRIMARY != 0 { list.insert(0, info.rcWork) } else { list.push(info.rcWork) }
+            }
+        }
+        true.into()
+    }
+    let mut list = Vec::new();
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut list as *mut _ as isize)); }
+    list
+}
+
+/// Everything that is lost when the graphics driver restarts.
+pub struct Layers {
+    pub device: ID2D1Device,
+    dxgi: IDXGIDevice3,
+    pub composition: IDCompositionDesktopDevice,
+    target: Option<IDCompositionTarget>,
+    pub sky: SkyLayer,
+    pub cover: IDCompositionVisual2,
+    interface: IDCompositionVisual2,
+    surface: Option<(IDCompositionSurface, (i32, i32))>,
+}
+
+impl Layers {
+    pub fn create(window: HWND, factory: &ID2D1Factory1) -> Result<Layers> {
+        unsafe {
+            let mut device = None;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+                None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+            let dxgi: IDXGIDevice3 = device.unwrap().cast()?;
+            let device = factory.CreateDevice(&dxgi)?;
+            let composition: IDCompositionDesktopDevice = DCompositionCreateDevice2(&device)?;
+            let target = composition.CreateTargetForHwnd(window, true)?;
+            let (root, cover, interface) = (composition.CreateVisual()?, composition.CreateVisual()?, composition.CreateVisual()?);
+            let sky = SkyLayer::create(&composition)?;
+            for layer in [&sky.root, &cover, &interface] { root.AddVisual(layer, false, None)?; }
+            target.SetRoot(&root)?;
+            Ok(Layers { device, dxgi, composition, target: Some(target), sky, cover, interface, surface: None })
+        }
+    }
+
+    /// After a restart of the graphics driver everything is made anew.
+    pub fn renew(&mut self, window: HWND, factory: &ID2D1Factory1) -> Result<()> {
+        self.target = None; // a window has only one
+        *self = Layers::create(window, factory)?;
+        Ok(())
+    }
+
+    /// The graphics driver was restarted or updated: everything has to be made anew.
+    pub fn lost(&self) -> bool { unsafe { self.dxgi.cast::<ID3D11Device>().and_then(|d| d.GetDeviceRemovedReason()).is_err() } }
+
+    pub fn commit(&self) -> Result<()> { unsafe { self.composition.Commit() } }
+
+    /// Gives back the memory of pictures that were only needed to fill a surface.
+    pub fn trim(&self) { unsafe { self.device.ClearResources(0); self.dxgi.Trim(); } }
+
+    /// Draws the interface. `paint` gets a cleared surface of the window's size, in pixels.
+    pub fn draw(&mut self, size: (i32, i32), paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+        if size.0 <= 0 || size.1 <= 0 { return Ok(()); }
+        if self.surface.as_ref().is_none_or(|s| s.1 != size) {
+            let surface = new_surface(&self.composition, size.0, size.1)?;
+            unsafe { self.interface.SetContent(&surface)?; }
+            self.surface = Some((surface, size));
+        }
+        draw_on(&self.surface.as_ref().unwrap().0, paint)
+    }
+
+    /// Waits until the picture that was given last is on the screen.
+    pub fn wait(&self) -> Result<()> { unsafe { self.composition.WaitForCommitCompletion() } }
+
+    /// Draws a small part of the interface anew; `part` in pixels.
+    pub fn draw_part(&self, part: RECT, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+        let Some((surface, size)) = &self.surface else { return Ok(()) };
+        let part = RECT { left: part.left.max(0), top: part.top.max(0), right: part.right.min(size.0), bottom: part.bottom.min(size.1) };
+        if part.left >= part.right || part.top >= part.bottom { return Ok(()); }
+        unsafe {
+            let mut at = POINT::default();
+            let context: ID2D1DeviceContext = surface.BeginDraw(Some(&part), &mut at)?;
+            context.SetDpi(96.0, 96.0);
+            context.SetTransform(&windows_numerics::Matrix3x2::translation((at.x - part.left) as f32, (at.y - part.top) as f32));
+            let here = D2D_RECT_F { left: part.left as f32, top: part.top as f32, right: part.right as f32, bottom: part.bottom as f32 };
+            context.PushAxisAlignedClip(&here, D2D1_ANTIALIAS_MODE_ALIASED);
+            context.Clear(Some(&D2D1_COLOR_F::default()));
+            paint(&context);
+            context.PopAxisAlignedClip();
+            surface.EndDraw()
+        }
+    }
+}
+
+pub fn new_surface(composition: &IDCompositionDesktopDevice, width: i32, height: i32) -> Result<IDCompositionSurface> {
+    unsafe { composition.CreateSurface(width as u32, height as u32, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED) }
+}
+
+pub fn draw_on(surface: &IDCompositionSurface, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+    unsafe {
+        let mut at = POINT::default();
+        let context: ID2D1DeviceContext = surface.BeginDraw(None, &mut at)?;
+        context.SetDpi(96.0, 96.0);
+        context.SetTransform(&windows_numerics::Matrix3x2::translation(at.x as f32, at.y as f32));
+        context.Clear(Some(&D2D1_COLOR_F::default()));
+        paint(&context);
+        surface.EndDraw()
+    }
+}
+
+/// The cover, cut out as a disc.
+pub fn disc(composition: &IDCompositionDesktopDevice, size: u32, pixels: &[u8]) -> Result<IDCompositionSurface> {
+    let surface = new_surface(composition, size as i32, size as i32)?;
+    let mut result = Ok(());
+    draw_on(&surface, |context| unsafe {
+        let made = (|| {
+            let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+            let bitmap = context.CreateBitmap(D2D_SIZE_U { width: size, height: size }, Some(pixels.as_ptr() as _), size * 4, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() })?;
+            let brush = context.CreateBitmapBrush(&bitmap, None, None)?;
+            let half = size as f32 / 2.0;
+            context.FillEllipse(&D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: half, Y: half }, radiusX: half, radiusY: half }, &brush);
+            Ok(())
+        })();
+        result = made;
+    })?;
+    result.map(|_| surface)
+}
+
+/// The monitor of the window: all of it, or without the taskbar.
+pub fn screen_of(window: HWND, free: bool) -> RECT {
+    unsafe {
+        let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut about);
+        if free { about.rcWork } else { about.rcMonitor }
+    }
+}
+
+pub fn create(place: RECT, procedure: WNDPROC, name: &HSTRING) -> Result<HWND> {
+    unsafe {
+        let module: HINSTANCE = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: procedure, hInstance: module, lpszClassName: windows::core::PCWSTR(name.as_ptr()), hCursor: LoadCursorW(None, IDC_ARROW)?, hIcon: LoadIconW(Some(module), windows::core::PCWSTR(1 as _)).unwrap_or_default(), style: CS_DBLCLKS, ..Default::default() });
+        let window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW, name, name, WS_OVERLAPPEDWINDOW,
+            place.left, place.top, place.right - place.left, place.bottom - place.top, None, None, Some(module), None)?;
+        // one pixel of the system frame keeps the shadow and the round corners
+        DwmExtendFrameIntoClientArea(window, &MARGINS { cyTopHeight: 1, ..Default::default() })?;
+        // beside Discord starry-seam turns that frame off, and then the old theme would cut the upper corners
+        SetWindowTheme(window, w!(""), w!(""))?;
+        DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32)?;
+        SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
+        Ok(window)
+    }
+}
+
+/// WM_NCCALCSIZE: the whole window is ours; a maximized one leaves out the part beyond the screen.
+pub unsafe fn whole_window(window: HWND, area: &mut RECT) {
+    unsafe {
+        if !IsZoomed(window).as_bool() { return; }
+        let dpi = GetDpiForWindow(window);
+        let (x, y) = (GetSystemMetricsForDpi(SM_CXFRAME, dpi), GetSystemMetricsForDpi(SM_CYFRAME, dpi));
+        let more = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        area.left += x + more; area.right -= x + more; area.top += y + more; area.bottom -= y + more;
+    }
+}
+
+pub fn client_size(window: HWND) -> (i32, i32) {
+    let mut r = RECT::default();
+    unsafe { let _ = GetClientRect(window, &mut r); }
+    (r.right, r.bottom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_test_edges() {
+        let at = |x, y| hit_test(x, y, (960, 1032), 96, false);
+        assert_eq!([at(0, 500), at(959, 500), at(400, 5), at(400, 1026)], [Hit::Left, Hit::Right, Hit::Top, Hit::Bottom]);
+        assert_eq!([at(2, 2), at(958, 2), at(2, 1030), at(958, 1030)], [Hit::TopLeft, Hit::TopRight, Hit::BottomLeft, Hit::BottomRight]);
+        assert_eq!([at(6, 6), at(400, 63), at(400, 64)], [Hit::Caption, Hit::Caption, Hit::Client]);
+        assert_eq!(hit_test(230, 35, (960, 1032), 96, true), Hit::Client);
+        let large = |x, y| hit_test(x, y, (1440, 1548), 144, false);
+        assert_eq!([large(8, 700), large(9, 700), large(600, 95), large(600, 96)], [Hit::Left, Hit::Client, Hit::Caption, Hit::Client]);
+    }
+
+    #[test]
+    fn place_is_on_screen() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let both = [r(0, 0, 1920, 1032), r(1920, 0, 3840, 1032)];
+        assert_eq!(clamp_place(r(2880, 0, 3840, 1032), &both), r(2880, 0, 3840, 1032));
+        assert_eq!(clamp_place(r(2880, 0, 3840, 1032), &both[..1]), r(480, 0, 1440, 1032)); // that monitor is gone
+        assert_eq!(clamp_place(r(100, 1000, 1060, 2032), &both), r(480, 0, 1440, 1032)); // the bar is below the screen
+        assert_eq!(clamp_place(r(-5000, 0, 0, 3000), &both), r(0, 0, 1920, 1032));
+    }
+}

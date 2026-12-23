@@ -1,0 +1,1178 @@
+//! What the client does: presses, keys, and what Spotify and the sound answer.
+use crate::assets::{Assets, Picture};
+use crate::disk::FileSound;
+use crate::draw::{Draw, Rect};
+use crate::lyrics;
+use crate::model::*;
+use crate::panel::{Panel, Press};
+use crate::soloist::{Command, Heard, Playback, Sound};
+use crate::store::{Settings, Store};
+use crate::system;
+use crate::theme::Theme;
+use crate::ui::{self, player, playlist::context_of};
+use crate::web_api::{ApiError, WebApi};
+use crate::window::{self, Layers};
+use crate::work::{Event, Pool, Post};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc::Receiver};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::Result;
+
+pub const SKY: usize = 1; // timers
+pub const TICK: usize = 2;
+pub const MESSAGE: usize = 3;
+pub const TYPED: usize = 4;
+pub const JOIN: usize = 5;
+pub const RETRY: usize = 6;
+pub const LATER: usize = 7;
+const TURN: f64 = 360.0 / 25.0; // degrees a second
+const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
+const NO_FILE: &str = "Файла этого трека нет в папках «Музыка» и «Загрузки»";
+const WHEEL: f32 = 91.0; // units for one step of the wheel, as in Chromium
+
+type Reply<T> = std::result::Result<T, ApiError>;
+
+pub struct App {
+    pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
+    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, wish: Arc<AtomicUsize>, agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
+    folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
+    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, line: Option<(usize, f32)>, bars: Option<(f32, f32)>,
+    scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, sung: Option<usize>, second: u32,
+    pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
+    full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, resume: Option<(String, u32)>,
+    panel: Option<Panel>, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
+    file: Option<FileSound>, file_number: usize, faded: bool,
+}
+
+/// The turning cover: which picture is on it, and the angle at a moment.
+#[derive(Default)]
+struct Disc { picture: String, size: u32, angle: f64, since: Option<Instant>, turning: bool }
+
+impl App {
+    pub fn new(window: HWND, folder: PathBuf, settings: Settings, store: Store, demo: Option<State>) -> Result<App> {
+        let assets = Assets::load(&folder.join("assets/spotify"))?;
+        let layers = Layers::create(window, &assets.factory)?;
+        let (post, inbox) = Post::new(window);
+        let secret = if demo.is_some() { String::new() } else { system::read_secret(&system::name()).unwrap_or_default() };
+        let api = Arc::new(WebApi::new(&settings.client, &secret, |s| system::keep_secret(&system::name(), s)));
+        let picture = demo.is_some().then(|| Arc::new(std::fs::read(folder.join("assets/demo.png")).unwrap_or_default()));
+        let live = demo.is_none();
+        let mut state = demo.unwrap_or_default();
+        state.mouse = (-1.0, -1.0);
+        let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
+        let now = Instant::now();
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
+            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, line: None, bars: None,
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, sung: None, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false };
+        app.side_to = app.state.side_scroll;
+        if live { app.begin(); }
+        Ok(app)
+    }
+
+    fn begin(&mut self) {
+        self.read_theme();
+        self.state.cached = self.store.played();
+        self.state.people = self.settings.people.clone();
+        self.state.lyrics_folded = self.settings.folded;
+        self.state.now.volume = self.settings.volume;
+        self.state.signed_in = self.api.signed_in();
+        self.state.inputs.insert(Field::Client, Input::with(&self.settings.client));
+        if let Some(me) = self.store.read("lists", "me") { self.state.me = me; }
+        if let Some(cards) = self.store.read("lists", "cards") { self.state.cards = cards; self.own_lists(); }
+        if let Some((track, context, ms)) = self.store.read::<(Track, String, u32)>("lists", "last") {
+            self.state.now.context = context;
+            self.state.now.position = Position { ms, at: 0, moving: false };
+            self.set_track(track);
+        }
+        let page = self.settings.page.clone();
+        self.show(if page.is_empty() { Page::Home } else { Page::List(page) });
+        if self.state.signed_in { self.account(); }
+        let post = self.post.clone();
+        self.sound = Some(Sound::start(self.folder.join("soloist"), self.settings.quality, move |heard| post.send(Event::Sound(heard))));
+        self.state.no_key = !crate::soloist::has_key(&self.folder.join("soloist"));
+        self.state.first = self.state.no_key;
+        self.panel = Panel::new(self.window, &self.post).ok();
+        if !crate::setup::own(&self.folder) { let post = self.post.clone(); crate::update::watch(self.folder.clone(), move || post.send(Event::Update)); }
+        let post = self.post.clone();
+        system::watch(&self.folder.join("themes"), move || post.send(Event::Themes));
+    }
+
+    pub fn scale(&self) -> f32 { self.zoom * unsafe { GetDpiForWindow(self.window) } as f32 / 96.0 }
+
+    // ---------- the picture ----------
+
+    /// Fits the sky, and after a change of the size the interface, to the window.
+    pub fn place(&mut self) -> Result<()> {
+        let t = &self.theme;
+        self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars)?;
+        let size = window::client_size(self.window);
+        let units = (size.0 as f32 / self.scale(), size.1 as f32 / self.scale());
+        if units != (self.state.width, self.state.height) && size.0 > 0 {
+            (self.state.width, self.state.height) = units;
+            self.draw()?;
+        }
+        self.layers.commit()
+    }
+
+    /// Tells the media keys and the card in Windows what plays.
+    pub fn tell_windows(&mut self) {
+        let Some(panel) = &mut self.panel else { return };
+        let (store, now) = (&self.store, &self.state.now);
+        let has = now.track.as_ref().is_some_and(|t| t.cover_large == self.disc.picture); // it is on the disc, so it is on the disk
+        let _ = panel.show(now, self.active || self.file.is_some() || self.start_uri.is_some() || !now.playing, |address| store.bytes("pictures", address), has);
+    }
+
+    pub fn draw(&mut self) -> Result<()> {
+        let result = self.draw_once();
+        if result.is_err() {
+            // the graphics driver has restarted: the pictures were in its memory
+            system::log(&format!("drawing: {result:?}"));
+            self.assets.pictures.borrow_mut().clear();
+            self.disc = Disc::default();
+            self.layers.renew(self.window, &self.assets.factory)?;
+            let t = &self.theme;
+            self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars)?;
+            return self.draw_once();
+        }
+        result
+    }
+
+    fn draw_once(&mut self) -> Result<()> {
+        self.dirty = false;
+        self.state.now_ms = sky::now_ms() as u64;
+        let under = self.under();
+        let (scale, mut drawn) = (self.scale(), None);
+        self.layers.draw(window::client_size(self.window), |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { drawn = Some(ui::draw(&self.state, &d, &self.theme)); d.finish(); })?;
+        if let Some(drawn) = drawn {
+            self.state.hits = drawn.hits;
+            (self.side_height, self.page_height, self.bars) = (drawn.side_height, drawn.page_height, drawn.bars);
+            self.follow(drawn.line);
+        }
+        if self.under() != under { self.dirty = true; } // something else came under the mouse
+        self.fetch();
+        self.turn()?;
+        self.layers.commit()
+    }
+
+    /// Scrolls to the line that is being sung, unless the user has just scrolled.
+    fn follow(&mut self, line: Option<(usize, f32)>) {
+        self.line = line;
+        let Some((n, y)) = line else { self.sung = None; return };
+        if self.sung == Some(n) { return; }
+        let first = self.sung.is_none();
+        self.sung = Some(n);
+        if self.touched.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) { return; }
+        self.side_to = (y - ui::side::lyrics_area(&self.state).h / 2.0).clamp(0.0, self.side_end());
+        if first { self.state.side_scroll = self.side_to; self.dirty = true; }
+        self.frame = Instant::now();
+    }
+
+    fn side_end(&self) -> f32 { let area = if self.state.side == Side::Lyrics { ui::side::lyrics_area(&self.state).h } else { self.state.height - 502.0 }; (self.side_height - area).max(0.0) }
+    fn page_end(&self) -> f32 { (self.page_height - ui::page_area(&self.state).h).max(0.0) }
+
+    pub fn moving(&self) -> bool { self.scroll_to != self.state.scroll || self.side_to != self.state.side_scroll }
+
+    /// One picture of the smooth scrolling.
+    pub fn step(&mut self) {
+        let part = 1.0 - (-self.frame.elapsed().as_secs_f32().min(0.1) / 0.05).exp();
+        self.frame = Instant::now();
+        let ends = (self.page_end(), self.side_end());
+        for (at, to, end) in [(&mut self.state.scroll, &mut self.scroll_to, ends.0), (&mut self.state.side_scroll, &mut self.side_to, ends.1)] {
+            *to = to.clamp(0.0, end);
+            *at = if (*to - *at).abs() < 0.4 { *to } else { *at + (*to - *at) * part };
+        }
+        let _ = self.draw();
+    }
+
+    /// Asks for the pictures that were missing.
+    fn fetch(&self) {
+        for key in self.assets.wanted.borrow_mut().drain(..) {
+            let (post, demo, agent, store) = (self.post.clone(), self.demo.clone(), self.agent.clone(), self.store.clone());
+            self.files.run(move || {
+                let pixels = if let (Some(piece), Some(file)) = (key.0.strip_prefix("demo:"), demo) {
+                    let n: Vec<i32> = piece.split(',').filter_map(|n| n.parse().ok()).collect();
+                    <[i32; 4]>::try_from(n).ok().and_then(|n| crate::pictures::cut(&file, n, key.1, key.2).ok())
+                } else {
+                    picture(&agent, &store, &key.0).and_then(|bytes| crate::pictures::decode(&bytes, key.1, key.2).ok())
+                };
+                post.send(Event::Picture(key, pixels));
+            });
+        }
+    }
+
+    /// Puts the cover on the disc and lets Windows turn it while the music plays.
+    fn turn(&mut self) -> Result<()> {
+        let ((x, y), radius) = player::cover(&self.state);
+        let scale = self.scale();
+        let size = (radius * 2.0 * scale).round() as u32;
+        let address = self.state.now.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default();
+        let (left, top) = ((x * scale - size as f32 / 2.0).round(), (y * scale - size as f32 / 2.0).round());
+        let cover = self.layers.cover.clone();
+        unsafe { cover.SetOffsetX2(left)?; cover.SetOffsetY2(top)?; }
+        if (&self.disc.picture, self.disc.size) != (&address, size) {
+            let key = (address.clone(), size, size);
+            let mut pictures = self.assets.pictures.borrow_mut();
+            if address.is_empty() { unsafe { cover.SetContent(None)?; } }
+            else {
+                match pictures.get(&key) {
+                    None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); self.assets.wanted.borrow_mut().push(key); drop(pictures); self.fetch(); return Ok(()); }
+                    Some((Picture::Pixels(pixels), _)) => { let surface = window::disc(&self.layers.composition, size, pixels)?; unsafe { cover.SetContent(&surface)?; } }
+                    Some((Picture::Missing, _)) => unsafe { cover.SetContent(None)?; },
+                    _ => return Ok(()),
+                }
+                pictures.remove(&key); // its pixels are on the disc now
+            }
+            (self.disc.picture, self.disc.size) = (address, size);
+            self.disc.since = None;
+        }
+        let playing = self.state.now.playing && self.demo.is_none();
+        if self.disc.since.is_some() && self.disc.turning == playing { return Ok(()); }
+        if self.disc.turning && let Some(since) = self.disc.since { self.disc.angle = (self.disc.angle + since.elapsed().as_secs_f64() * TURN) % 360.0; }
+        unsafe {
+            let turn = self.layers.composition.CreateRotateTransform()?;
+            turn.SetCenterX2(size as f32 / 2.0)?;
+            turn.SetCenterY2(size as f32 / 2.0)?;
+            if playing {
+                let animation = self.layers.composition.CreateAnimation()?;
+                animation.AddCubic(0.0, self.disc.angle as f32, TURN as f32, 0.0, 0.0)?;
+                turn.SetAngle(&animation)?;
+            } else { turn.SetAngle2(self.disc.angle as f32)?; }
+            cover.SetTransform(&turn)?;
+            cover.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+        }
+        (self.disc.since, self.disc.turning) = (Some(Instant::now()), playing);
+        Ok(())
+    }
+
+    fn read_theme(&mut self) {
+        let name = self.settings.theme.clone();
+        match std::fs::read_to_string(self.folder.join("themes").join(format!("{name}.ini"))).map_err(|_| "файла нет".to_string()).and_then(|t| Theme::parse(&t)) {
+            Ok(theme) if theme != self.theme => { self.theme = theme; self.dirty = true; let _ = self.place(); }
+            Ok(_) => {}
+            Err(error) => self.say(&format!("Тема «{name}»: {error}")),
+        }
+    }
+
+    /// The eighth of a second while music plays: the clock, the sung line, the jumping bars.
+    pub fn tick(&mut self) {
+        self.state.now_ms = sky::now_ms() as u64;
+        let at = self.state.position();
+        let line = if let Lyrics::Lines(lines) = &self.state.lyrics { lyrics::line_at(lines, at) } else { None };
+        if unsafe { IsIconic(self.window).as_bool() } {} // nobody sees it
+        else if at / 1000 != self.second || (line != self.sung && !self.state.lyrics_folded && self.state.side == Side::Lyrics) || self.state.busy { self.second = at / 1000; self.dirty = true; }
+        else if let Some((x, y)) = self.bars && !self.moving() && self.state.now.playing {
+            let scale = self.scale();
+            let area = crate::draw::rect(x - 8.0, y - 7.0, 17.0, 14.0);
+            let part = RECT { left: (area.x * scale).floor() as i32, top: (area.y * scale).floor() as i32, right: (area.right() * scale).ceil() as i32, bottom: (area.bottom() * scale).ceil() as i32 };
+            let _ = self.layers.draw_part(part, |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { ui::playlist::bars(&d, self.state.now_ms, (x, y)); d.finish(); });
+            let _ = self.layers.commit();
+        }
+        // Spotify plays another song than the one that was asked for: then that one is shown
+        if self.start_uri.is_some() && self.started.elapsed() > Duration::from_secs(10) && let Some(heard) = self.ignored.take() { self.start_uri = None; self.heard(Heard::Playback(heard)); }
+        let Some(track) = self.state.now.track.clone() else { return };
+        if let Some(file) = &self.file && self.state.now.playing {
+            if let Some(ms) = file.position() && ms.abs_diff(at) > 200 { self.state.now.position = Position { ms, at: self.state.now_ms, moving: true }; }
+            if self.last_kept.elapsed() > Duration::from_secs(10) { self.keep_last(); }
+            return;
+        }
+        if !self.state.now.playing || !self.active { return; }
+        if at > 15_000 && self.state.cached.insert(track.uri.clone()) { self.store.add_played(&track.uri); }
+        if self.last_kept.elapsed() > Duration::from_secs(10) { self.keep_last(); }
+        // the list is shown in another order than Spotify's: the next song goes to the queue shortly before the end
+        let left = track.ms.saturating_sub(at);
+        if !(FLOW..FLOW + 1800).contains(&left) { self.unfade(); }
+        if track.ms > 0 && left < 10_000 && self.state.now.repeat != Repeat::Track && self.ours.is_none() && self.queued_by_user().is_none() && let Some(next) = self.next_in_order(false) {
+            if !next.local { return self.queue_ours(&next.uri); }
+            // a file follows: the song fades out before Spotify can let its own next one flow in
+            if left < FLOW + 300 { return self.start(self.state.now.context.clone(), Some(next.uri), 0); }
+            if left < FLOW + 1800 {
+                (self.faded, self.loud) = (true, Instant::now());
+                self.send(Command::Volume((self.settings.volume as u32 * (left - FLOW - 300) / 1500) as u8));
+            }
+        }
+    }
+
+    /// After a song that has faded out: the volume as it was.
+    fn unfade(&mut self) { if std::mem::take(&mut self.faded) { self.loud = Instant::now(); self.send(Command::Volume(self.settings.volume)); } }
+
+    /// The timer runs only while there is something to move.
+    pub fn set_timer(&self) {
+        unsafe {
+            if (self.state.now.playing || self.state.busy) && self.demo.is_none() { SetTimer(Some(self.window), TICK, 125, None); } else { let _ = KillTimer(Some(self.window), TICK); }
+        }
+    }
+
+    fn keep_last(&mut self) {
+        self.last_kept = Instant::now();
+        if let Some(track) = &self.state.now.track { self.store.keep("lists", "last", &(track, &self.state.now.context, self.state.position())); }
+    }
+
+    /// One line at the bottom for six seconds.
+    pub fn say(&mut self, words: &str) {
+        system::log(words);
+        self.state.message = words.into();
+        self.dirty = true;
+        unsafe { SetTimer(Some(self.window), MESSAGE, 6000, None); }
+    }
+    pub fn hush(&mut self) { self.state.message.clear(); self.dirty = true; unsafe { let _ = KillTimer(Some(self.window), MESSAGE); } }
+
+    // ---------- Spotify's Web API ----------
+
+    fn ask<T: 'static>(&mut self, run: impl FnOnce(&WebApi) -> T + Send + 'static, then: impl FnOnce(T) -> Event + Send + 'static) {
+        self.asked += 1;
+        self.state.busy = true;
+        let (api, post) = (self.api.clone(), self.post.clone());
+        self.net.run(move || { let answer = run(&api); post.send(then(answer)); post.send(Event::Idle); });
+        self.set_timer();
+    }
+
+    fn account(&mut self) {
+        self.ask(|api| api.me(), Event::Me);
+        self.ask(|api| api.playlists(), Event::Playlists);
+        self.ask(|api| api.recent(), Event::Recent);
+    }
+
+    fn refresh(&mut self, uri: &str) {
+        self.fetched.insert(uri.into(), Instant::now());
+        let (uri, old, me) = (uri.to_string(), self.state.lists.get(uri).cloned(), self.state.me.uri.clone());
+        let name = uri.clone();
+        self.ask(move |api| api.list(&uri, old.as_ref(), &me), move |answer| Event::List(name, answer));
+    }
+
+    pub fn events(&mut self) {
+        while let Ok(event) = self.inbox.try_recv() {
+            self.dirty = true;
+            match event {
+                Event::Picture(key, pixels) => if let Some(entry) = self.assets.pictures.borrow_mut().get_mut(&key) { entry.0 = pixels.map_or(Picture::Missing, Picture::Pixels); },
+                Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
+                Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard) }
+                Event::Press(press) => self.media(press),
+                Event::Files(files) => { self.state.files.extend(files); self.find_next(); }
+                Event::FileDone(number, ended) => if number == self.file_number && self.file.is_some() {
+                    if !ended { self.file = None; self.stop_clock(); self.say("Этот файл не получилось проиграть"); }
+                    else if self.state.now.repeat == Repeat::Track { self.seek(0); self.file.iter().for_each(FileSound::play); }
+                    else { self.skip(false); }
+                },
+                Event::Me(Ok(me)) => {
+                    self.offline = false; self.store.keep("lists", "me", &me); self.state.me = me; self.faces(); self.own_lists(); }
+                Event::Playlists(Ok(cards)) => { self.store.keep("lists", "cards", &cards); self.state.cards = cards; self.own_lists(); }
+                Event::Recent(Ok(tracks)) => self.state.recent = tracks,
+                Event::List(uri, Ok(list)) => {
+                    if self.state.lists.get(&uri) != Some(&list) { self.store.keep("lists", &uri, &list); }
+                    for person in list.people.iter().filter(|p| p.name.is_empty()) { self.settings.people.entry(person.uri.clone()).or_default(); }
+                    self.state.lists.insert(uri, list);
+                    self.faces();
+                    self.find_files();
+                    self.order_rows();
+                    self.find_next();
+                }
+                Event::List(uri, Err(ApiError::Http(404 | 403, _))) if !self.state.lists.contains_key(&uri) => {
+                    let card = self.state.cards.iter().chain(&self.state.found.playlists).find(|c| c.uri == uri).cloned().unwrap_or_default();
+                    self.state.lists.insert(uri.clone(), List { uri, name: card.name, kind: "Плейлист".into(), cover: card.cover, people: vec![Named { name: card.below, uri: String::new() }], ..Default::default() });
+                    self.order_rows();
+                    self.say("Список треков этого плейлиста Spotify другим программам не отдаёт, но включить его можно");
+                }
+                Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
+                Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; },
+                Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.lyrics = words; self.sung = None; self.state.side_scroll = 0.0; self.side_to = 0.0; },
+                Event::Saved(uri, Ok(on)) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; },
+                Event::Devices(Ok(devices)) => self.state.devices = devices,
+                Event::Changed(uri, Ok(()), change) => {
+                    self.say(change.words());
+                    let Some(list) = self.state.lists.get_mut(&uri) else { continue };
+                    change.make(list);
+                    self.changed.push(uri);
+                    unsafe { SetTimer(Some(self.window), LATER, 3000, None); }
+                    self.order_rows();
+                    self.find_next();
+                }
+                Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); let page = self.state.page.clone(); self.show(page); }
+                Event::Themes => self.read_theme(),
+                Event::Update => self.state.update = true,
+                Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::List(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
+                    if e == ApiError::SignIn && self.state.signed_in { self.state.signed_in = false; }
+                    if e == ApiError::Offline {
+                        unsafe { SetTimer(Some(self.window), RETRY, 20_000, None); }
+                        if std::mem::replace(&mut self.offline, true) { continue; } // it was said already
+                    }
+                    self.say(&e.to_string());
+                }
+                Event::Started(Err(e)) => { self.start_uri = None; self.state.now.playing = false; self.say(&if matches!(e, ApiError::Http(404, _)) { "Звук ещё не подключился к Spotify, попробуй через пару секунд".to_string() } else { e.to_string() }); }
+                Event::Started(Ok(())) => {}
+            }
+        }
+    }
+
+    /// The user's own playlists are needed to know which songs are in them.
+    fn own_lists(&mut self) {
+        for uri in self.state.cards.iter().filter(|c| !c.mine.is_empty() && c.mine == self.state.me.uri).map(|c| c.uri.clone()).collect::<Vec<_>>() {
+            if self.state.lists.contains_key(&uri) || self.fetched.contains_key(&uri) { continue; }
+            if let Some(list) = self.store.read("lists", &uri) { self.state.lists.insert(uri, list); self.find_files(); } else if self.state.signed_in { self.refresh(&uri); }
+        }
+    }
+
+    /// Looks where the tracks from the disk lie.
+    fn find_files(&self) {
+        let tracks: Vec<Track> = self.state.lists.values().flat_map(|l| &l.tracks).filter(|t| t.local && !self.state.files.contains_key(&t.uri)).cloned().collect();
+        if tracks.is_empty() { return; }
+        let post = self.post.clone();
+        self.net.run(move || post.send(Event::Files(crate::disk::find(&tracks))));
+    }
+
+    /// The picture of the user beside their own playlists.
+    fn faces(&mut self) {
+        let me = self.state.me.clone();
+        for list in self.state.lists.values_mut() { list.faces = if !me.cover.is_empty() && list.people.first().is_some_and(|p| p.uri == me.uri) { vec![me.cover.clone()] } else { vec![] }; list.mine |= !me.uri.is_empty() && list.people.first().is_some_and(|p| p.uri == me.uri); }
+    }
+
+    /// After a lost connection or a sleep: everything that is shown is asked for again.
+    pub fn retry(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.window), RETRY); }
+        self.fetched.clear();
+        if !self.state.signed_in { return; }
+        self.account();
+        if let Page::List(uri) = self.state.page.clone() { self.refresh(&uri); }
+    }
+
+    /// Three seconds after the last change of a list.
+    pub fn later(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.window), LATER); }
+        self.changed.sort();
+        self.changed.dedup();
+        for uri in std::mem::take(&mut self.changed) { self.refresh(&uri); }
+    }
+
+    /// The window is used again: the playlist may have changed on the phone.
+    pub fn focus(&mut self) {
+        if let Page::List(uri) = self.state.page.clone() && self.state.signed_in && self.fetched.get(&uri).is_some_and(|t| t.elapsed() > Duration::from_secs(120)) { self.refresh(&uri); }
+    }
+
+    // ---------- the sound ----------
+
+    fn media(&mut self, press: Press) {
+        match press {
+            Press::Play => if !self.state.now.playing { self.play_pause() },
+            Press::Pause => if self.state.now.playing { self.play_pause() },
+            Press::Next => self.skip(false),
+            Press::Previous => self.skip(true),
+            Press::Seek(ms) => self.seek(ms),
+            Press::Shuffle(on) => if on != self.state.now.shuffle { self.act(Action::Shuffle) },
+            Press::Repeat(mode) => { self.state.now.repeat = mode; self.send(Command::Repeat(mode)); }
+        }
+    }
+
+    fn send(&self, command: Command) { if let Some(sound) = &self.sound { sound.send(command); } }
+
+    fn known(&self, uri: &str) -> Option<&Track> { self.state.lists.values().flat_map(|l| &l.tracks).chain(&self.state.found.tracks).chain(&self.state.recent).find(|t| t.uri == uri && (t.local || !t.cover.is_empty())) }
+
+    fn heard(&mut self, heard: Heard) {
+        // a file from the disk plays, Soloist should be silent
+        if self.file.is_some() {
+            match &heard {
+                Heard::Playback(p) if p.playing && p.active => {
+                    self.active = true;
+                    if self.started.elapsed() < Duration::from_secs(5) { return self.send(Command::Pause); } // a song that was asked for just before
+                    self.file = None; // it was switched on from the phone
+                }
+                Heard::Active(active) => return self.set_active(*active),
+                Heard::Stopped => { self.active = false; return; }
+                Heard::GaveUp => { self.active = false; self.gave_up = true; return; }
+                Heard::Playback(_) | Heard::Track(_) | Heard::Context(_) | Heard::Playing(_) | Heard::Position(_) => return,
+                _ => {}
+            }
+        }
+        // the song is over and a file follows, but Spotify goes on with its own next one
+        let current = self.state.now.track.as_ref().filter(|_| self.start_uri.is_none() && self.active && self.state.now.playing);
+        let other = match &heard { Heard::Track(t) => current.is_some_and(|c| c.uri != t.uri), Heard::Playback(p) => current.is_some_and(|c| p.track.as_ref().is_none_or(|t| t.uri != c.uri)), _ => false };
+        if other && self.state.position() + 10_000 > current.map_or(0, |c| c.ms) && self.queued_by_user().is_none() && self.state.now.repeat != Repeat::Track
+            && let Some(next) = self.next_in_order(false).filter(|t| t.local) { return self.start(self.state.now.context.clone(), Some(next.uri), 0); }
+        match heard {
+            Heard::Ready => if let Some((uri, ms)) = self.resume.take() { self.start(self.state.now.context.clone(), Some(uri), ms); },
+            Heard::Auth { signed_in, active } => {
+                self.set_active(active);
+                self.state.unpaired = !signed_in && self.state.first;
+                // right after the start Soloist is not signed in for a second
+                unsafe { if signed_in { let _ = KillTimer(Some(self.window), JOIN); } else if !self.state.first { SetTimer(Some(self.window), JOIN, 10_000, None); } }
+            }
+            Heard::Active(active) => { self.set_active(active); if !active { self.stop_clock(); } }
+            Heard::Playback(p) => {
+                self.set_active(p.active);
+                self.state.tier = p.tier.clone();
+                let Some(track) = p.track else { if self.start_uri.is_none() && !p.playing { self.stop_clock(); } return };
+                if !p.active { return; }
+                if self.start_uri.as_ref().is_some_and(|u| *u != track.uri) { self.ignored = Some(Box::new(Playback { track: Some(track), ..*p })); return; } // still the song before the one that was asked for
+                // Spotify has a name of its own for the liked songs
+                if self.start_uri.take().is_some() && self.state.now.context.ends_with(":collection") { self.liked_name = p.context.clone(); }
+                (self.state.now.shuffle, self.state.now.repeat, self.state.now.position) = (p.shuffle, p.repeat, p.position);
+                self.set_context(p.context);
+                self.set_track(track);
+                self.set_playing(p.playing);
+            }
+            Heard::Track(track) if self.start_uri.is_none() && self.stale.take_if(|s| *s == track.uri).is_some() => {
+                if let Some(ours) = self.ours.clone() { self.expect(ours); }
+                self.send(Command::Next);
+            }
+            Heard::Track(track) => if self.active && self.start_uri.as_ref().is_none_or(|u| *u == track.uri) { self.set_track(*track); },
+            Heard::Context(context) => if self.active && self.start_uri.is_none() { self.set_context(context); },
+            Heard::Playing(playing) => if self.active && self.start_uri.is_none() { self.set_playing(playing); },
+            Heard::Position(position) => if self.active && self.start_uri.is_none() && self.drag != Some(Bar::Progress) { self.state.now.position = position; },
+            Heard::Options(shuffle, repeat) => { (self.state.now.shuffle, self.state.now.repeat) = (shuffle, repeat); self.find_next(); }
+            Heard::Volume(volume) => if self.active && self.drag != Some(Bar::Volume) && self.loud.elapsed() > Duration::from_secs(2) { self.state.now.volume = volume; self.settings.volume = volume; },
+            Heard::Queue(queue) => {
+                self.state.queue = queue.into_iter().map(|(t, own)| (self.known(&t.uri).cloned().unwrap_or(t), own)).collect();
+                self.stale.take_if(|s| !self.state.queue.iter().any(|q| q.1 && q.0.uri == *s));
+                if self.next_waits && self.state.queue.iter().any(|q| q.1 && Some(&q.0.uri) == self.ours.as_ref()) { self.next_waits = false; self.send(Command::Next); }
+                self.find_next();
+            }
+            Heard::Error(_) => {}
+            Heard::Stopped => {
+                if self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
+                self.active = false;
+                self.stop_clock();
+                self.say("Звук прервался, запускаю заново");
+            }
+            Heard::Key(Ok(())) => { self.state.no_key = false; self.state.inputs.remove(&Field::Key); }
+            Heard::Key(Err(words)) => self.say(&words),
+            Heard::GaveUp => { self.gave_up = true; self.active = false; self.stop_clock(); self.say("Звук не запускается. Нажми «играть», чтобы попробовать ещё раз"); }
+        }
+    }
+
+    /// The volume is the one that was set here, whatever Spotify remembers.
+    fn set_active(&mut self, active: bool) {
+        if active && !self.active { self.send(Command::Volume(self.settings.volume)); self.loud = Instant::now(); }
+        self.active = active;
+    }
+
+    pub fn join(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.window), JOIN); }
+        if self.state.now.track.is_none() { self.state.unpaired = true; self.dirty = true; return; } // nothing has ever played here
+        self.say("Открой Spotify на телефоне и выбери устройство Rustify, чтобы включить звук");
+    }
+
+    fn stop_clock(&mut self) {
+        self.state.now_ms = sky::now_ms() as u64;
+        self.state.now.position = Position { ms: self.state.position(), at: 0, moving: false };
+        self.set_playing(false);
+    }
+
+    fn set_playing(&mut self, playing: bool) {
+        if !playing && self.state.now.position.moving { self.state.now_ms = sky::now_ms() as u64; self.state.now.position = Position { ms: self.state.position(), at: 0, moving: false }; }
+        if self.state.now.playing == playing { return; }
+        self.state.now.playing = playing;
+        self.keep_last();
+        self.set_timer();
+    }
+
+    fn set_context(&mut self, mut context: String) {
+        if !context.is_empty() && context == self.liked_name { context = context_of(LIKED, &self.state.me.uri); }
+        if context.is_empty() || self.state.now.context == context { return; }
+        if context.contains(":playlist:") && !self.state.lists.contains_key(&context) && let Some(list) = self.store.read("lists", &context) { self.state.lists.insert(context.clone(), list); self.find_files(); }
+        self.state.now.context = context;
+        self.send(Command::GetQueue);
+    }
+
+    fn set_track(&mut self, track: Track) {
+        if self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri) { return; }
+        let track = self.known(&track.uri).cloned().unwrap_or(track);
+        if self.start_uri.is_some() || self.queued_by_user().is_none_or(|t| t.uri != track.uri) { self.state.left_at = track.uri.clone(); } // else it is put in between
+        // the user has chosen another song than the one that waits in Spotify's queue: it cannot be taken out, only skipped later
+        if let Some(ours) = self.ours.take() && ours != track.uri { self.stale = Some(ours); }
+        self.next_waits = false;
+        let uri = track.uri.clone();
+        self.state.now.saved = false;
+        self.state.lyrics = Lyrics::Loading;
+        (self.sung, self.touched) = (None, None);
+        let (agent, store, post, song) = (self.agent.clone(), self.store.clone(), self.post.clone(), track.clone());
+        self.net.run(move || {
+            let words = store.read("lyrics", &song.uri).unwrap_or_else(|| match lyrics::find(&agent, &song) { Ok(words) => { store.keep("lyrics", &song.uri, &words); words } Err(()) => Lyrics::None });
+            post.send(Event::Lyrics(song.uri, words));
+        });
+        self.state.now.track = Some(track);
+        if self.state.signed_in && !uri.contains(":local:") { let name = uri.clone(); self.ask(move |api| api.is_saved(&uri), move |on| Event::Saved(name, on)); }
+        self.order_rows();
+        self.find_next();
+        self.send(Command::GetQueue);
+    }
+
+    /// The list that plays now, with the order in which it is shown.
+    fn playing_list(&self) -> Option<(&List, Order)> {
+        let context = &self.state.now.context;
+        let list = self.state.lists.values().find(|l| context_of(&l.uri, &self.state.me.uri) == *context)?;
+        Some((list, self.settings.orders.get(&list.uri).copied().unwrap_or_default()))
+    }
+    fn in_order(&self, back: bool, count: usize) -> Vec<Track> { self.playing_list().map_or(vec![], |(list, order)| self.state.in_order(list, order, back, count)) }
+    fn next_in_order(&self, back: bool) -> Option<Track> { self.in_order(back, 1).pop() }
+    /// The song at the head of the queue, if the user has put it there.
+    fn queued_by_user(&self) -> Option<&Track> { self.state.queue.iter().find(|q| q.1 && Some(&q.0.uri) != self.stale.as_ref()).map(|q| &q.0).filter(|t| Some(&t.uri) != self.ours.as_ref()) }
+    fn queue_ours(&mut self, uri: &str) {
+        self.ours = Some(uri.into());
+        let waits = self.stale.take_if(|s| s == uri).is_some(); // from an earlier time
+        self.send(if waits { Command::GetQueue } else { Command::Queue(uri.into()) });
+    }
+
+    fn find_next(&mut self) {
+        // while a file plays, Spotify's own order stands still
+        let queue: Vec<(Track, bool)> = self.state.queue.iter().filter(|q| q.1 || self.file.is_none()).cloned().collect();
+        self.state.upcoming = upcoming(&queue, [self.ours.as_deref(), self.stale.as_deref()], self.in_order(false, 50));
+        self.state.next = if self.state.now.repeat == Repeat::Track { self.state.now.track.clone() } else { self.queued_by_user().cloned().or_else(|| self.next_in_order(false)).or_else(|| queue.first().map(|q| q.0.clone())) };
+    }
+
+    /// Starts a song in its list on this computer.
+    fn start(&mut self, context: String, uri: Option<String>, ms: u32) {
+        let file = uri.as_ref().and_then(|uri| self.state.files.get(uri)).cloned();
+        if file.is_none() && uri.as_ref().is_some_and(|uri| uri.contains(":local:")) { return self.say(NO_FILE); }
+        self.file = None;
+        if let Some(uri) = &uri {
+            if let Some(track) = self.known(uri).cloned() { self.set_track(track); }
+            self.expect(uri.clone());
+            self.state.left_at = uri.clone();
+        }
+        self.state.now.context = context.clone();
+        self.state.now.position = Position { ms, at: 0, moving: false };
+        self.set_playing(true);
+        self.order_rows();
+        if let Some(file) = file { return self.play_file(&file, ms); }
+        if std::mem::take(&mut self.gave_up) {
+            self.resume = uri.map(|uri| (uri, ms));
+            return self.send(Command::GetQueue); // any command makes it try again
+        }
+        let device = self.device.clone();
+        self.play(move |api| match &uri { Some(uri) if context.is_empty() => api.play_tracks(std::slice::from_ref(uri), ms, &device), uri => api.play(&context, uri.as_deref(), ms, &device) });
+    }
+
+    fn play_file(&mut self, file: &std::path::Path, ms: u32) {
+        self.wish.fetch_add(1, Ordering::Relaxed); // a song of Spotify that has not started yet is not wanted any more
+        (self.start_uri, self.ignored) = (None, None);
+        if self.active { self.send(Command::Pause); }
+        self.unfade();
+        self.file_number += 1;
+        let (post, number) = (self.post.clone(), self.file_number);
+        match FileSound::start(file, ms, self.settings.volume, move |ended| post.send(Event::FileDone(number, ended))) {
+            Ok(sound) => { self.file = Some(sound); self.state.now.position = Position { ms, at: sky::now_ms() as u64, moving: true }; self.find_next(); }
+            Err(error) => {
+                system::log(&format!("file: {error:?}"));
+                if let Some(track) = &self.state.now.track { self.state.files.remove(&track.uri); } // it is looked for again with the next refresh
+                self.stop_clock();
+                self.say(NO_FILE);
+            }
+        }
+    }
+
+    /// Asks Spotify to play, one wish after the other. Only the last one counts. A device that has just
+    /// started needs a moment until Spotify knows it.
+    fn play(&mut self, run: impl Fn(&WebApi) -> Reply<()> + Send + 'static) {
+        let number = self.wish.fetch_add(1, Ordering::Relaxed) + 1;
+        let (api, post, wish) = (self.api.clone(), self.post.clone(), self.wish.clone());
+        self.player.run(move || {
+            for turn in 0.. {
+                if wish.load(Ordering::Relaxed) != number { return; }
+                match run(&api) { Err(ApiError::Http(404 | 500..=504, _)) if turn < 7 => std::thread::sleep(Duration::from_secs(1)), answer => return post.send(Event::Started(answer)) }
+            }
+        });
+    }
+
+    /// Until this song plays, everything that is heard still belongs to the one before.
+    fn expect(&mut self, uri: String) { (self.start_uri, self.started, self.ignored) = (Some(uri), Instant::now(), None); }
+
+    fn play_row(&mut self, n: usize) {
+        let Some(track) = self.state.track_at(n).cloned() else { return };
+        if track.local && !self.state.can_play(&track) { return self.say(NO_FILE); }
+        if !track.playable { return self.say("Этот трек сейчас недоступен в Spotify"); }
+        if let Page::List(uri) = &self.state.page { return self.start(context_of(uri, &self.state.me.uri), Some(track.uri), 0); }
+        // rows of the search and of the home page: this one and the ones below it
+        let all = if self.state.page == Page::Home { &self.state.recent } else { &self.state.found.tracks };
+        self.file = None;
+        let uris: Vec<String> = all[n..].iter().filter(|t| t.playable && !t.local).map(|t| t.uri.clone()).collect();
+        self.set_track(track.clone());
+        self.expect(track.uri);
+        self.state.now.context = String::new();
+        self.state.now.position = Position::default();
+        self.set_playing(true);
+        let device = self.device.clone();
+        self.play(move |api| api.play_tracks(&uris, 0, &device));
+    }
+
+    /// Starts a list: a random song with the shuffle, else the first one that is shown.
+    fn play_list(&mut self, uri: &str) {
+        let context = context_of(uri, &self.state.me.uri);
+        let Some(list) = self.state.lists.get(uri) else { return self.start(context, None, 0) };
+        let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
+        let good: Vec<&Track> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t)).collect();
+        // the lists that Spotify itself has made come without their songs: such a one is started as a whole
+        if good.is_empty() && (list.kind != "Плейлист" || uri == LIKED) { return self.say("Здесь пока нечего играть"); }
+        let pick = if good.is_empty() { None } else { Some(good[if self.state.now.shuffle { sky::now_ms() as usize % good.len() } else { 0 }].uri.clone()) };
+        self.start(context, pick, 0);
+    }
+
+    fn play_pause(&mut self) {
+        if let Some(file) = &self.file {
+            if self.state.now.playing { file.pause(); return self.stop_clock(); }
+            file.play();
+            self.state.now.position = Position { ms: self.state.position(), at: sky::now_ms() as u64, moving: true };
+            return self.set_playing(true);
+        }
+        if self.state.now.playing { self.send(Command::Pause); self.stop_clock(); }
+        else if self.active && self.start_uri.is_none() && self.state.now.track.as_ref().is_none_or(|t| !t.local) { self.send(Command::Play(None)); self.set_playing(true); }
+        else if let Some(track) = &self.state.now.track { self.start(self.state.now.context.clone(), Some(track.uri.clone()), self.state.position()); }
+        else if let Page::List(uri) = self.state.page.clone() { self.play_list(&uri); }
+    }
+
+    fn skip(&mut self, back: bool) {
+        if !self.active && self.file.is_none() { return; }
+        if back {
+            if self.state.position() > 3000 { return self.seek(0); }
+            return match self.next_in_order(true) { Some(track) => self.start(self.state.now.context.clone(), Some(track.uri), 0), None => { self.file = None; self.send(Command::Previous) } };
+        }
+        let next = if self.ours.is_none() && self.queued_by_user().is_none() { self.next_in_order(false) } else { None };
+        if let Some(next) = next.as_ref().filter(|t| t.local || self.file.is_some()) { return self.start(self.state.now.context.clone(), Some(next.uri.clone()), 0); }
+        if self.file.is_some() && self.queued_by_user().is_none() { // the shuffle: Spotify does not know where the file was
+            let list = self.playing_list().map(|l| l.0.uri.clone());
+            if let Some(uri) = list { return self.play_list(&uri); }
+        }
+        self.file = None;
+        if let Some(next) = next { self.next_waits = true; self.queue_ours(&next.uri); } else { self.send(Command::Next); }
+    }
+
+    fn seek(&mut self, ms: u32) {
+        self.state.now.position = Position { ms, at: sky::now_ms() as u64, moving: self.state.now.playing };
+        if let Some(file) = &self.file { file.seek(ms); } else if self.active { self.send(Command::Seek(ms)); }
+        self.sung = None;
+        self.dirty = true;
+    }
+
+    fn volume(&mut self, volume: u8) {
+        if self.state.now.volume == volume { return; }
+        self.state.now.volume = volume;
+        self.settings.volume = volume;
+        if let Some(file) = &self.file { file.volume(volume); }
+        self.send(Command::Volume(volume));
+        self.dirty = true;
+    }
+
+    // ---------- pages ----------
+
+    fn go(&mut self, page: Page) {
+        self.state.leave(page.clone());
+        self.show(page);
+    }
+
+    fn history(&mut self, back: bool) {
+        if self.state.travel(back) { let page = self.state.page.clone(); self.show(page); }
+    }
+
+    fn show(&mut self, page: Page) {
+        if page != Page::Search { self.state.add_to = None; }
+        self.state.inputs.remove(&Field::Find);
+        self.state.focus = None;
+        (self.state.scroll, self.scroll_to) = (0.0, 0.0);
+        let old = |app: &App, uri: &str| app.fetched.get(uri).is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+        match &page {
+            Page::List(uri) => {
+                self.settings.page = uri.clone();
+                self.state.order = self.settings.orders.get(uri).copied().unwrap_or_default();
+                if !self.state.lists.contains_key(uri) && let Some(list) = self.store.read("lists", uri) { self.state.lists.insert(uri.clone(), list); self.faces(); self.find_files(); }
+                if self.state.signed_in && old(self, uri) { self.refresh(uri); }
+            }
+            Page::Home => if self.state.signed_in && old(self, "home") { self.fetched.insert("home".into(), Instant::now()); if !self.state.cards.is_empty() { self.ask(|api| api.playlists(), Event::Playlists); self.ask(|api| api.recent(), Event::Recent); } },
+            Page::Artist(uri) if old(self, uri) => { let (uri, name) = (uri.clone(), uri.clone()); self.fetched.insert(uri.clone(), Instant::now()); self.ask(move |api| api.artist(&uri), move |a| Event::Artist(name, a)); }
+            _ => {}
+        }
+        self.state.page = page;
+        self.order_rows();
+        self.dirty = true;
+    }
+
+    fn order_rows(&mut self) {
+        let rows = self.state.list().map_or(vec![], |l| view(l, self.state.order, self.state.typed(Field::Find)));
+        self.state.playing_row = self.state.list().zip(self.state.now.track.as_ref()).and_then(|(l, now)| rows.iter().position(|n| l.tracks[*n].uri == now.uri));
+        self.state.rows = rows;
+    }
+
+    pub fn search(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.window), TYPED); }
+        let words = self.state.typed(Field::Search).trim().to_string();
+        if words.is_empty() { self.state.found = Found::default(); self.dirty = true; } else if words != self.state.found.words { self.ask(move |api| api.search(&words), Event::Found); }
+    }
+
+    // ---------- presses ----------
+
+    fn under(&self) -> Option<Action> { ui::hit(&self.state, self.state.mouse.0, self.state.mouse.1) }
+
+    pub fn mouse(&mut self, x: f32, y: f32) {
+        let before = self.under();
+        self.state.mouse = (x / self.scale(), y / self.scale());
+        if let Some(bar) = self.drag { return self.slide(bar); }
+        if self.under() != before { self.dirty = true; }
+    }
+
+    fn slide(&mut self, bar: Bar) {
+        let part = |area: Rect, across: bool| if across { ((self.state.mouse.0 - area.x) / area.w).clamp(0.0, 1.0) } else { ((self.state.mouse.1 - area.y) / area.h).clamp(0.0, 1.0) };
+        match bar {
+            Bar::Progress => { let ms = (part(player::progress(&self.state), true) * self.state.now.track.as_ref().map_or(0, |t| t.ms) as f32) as u32; self.state.now.position = Position { ms, at: 0, moving: false }; }
+            Bar::Volume => { let v = (part(player::volume(&self.state), true) * 100.0).round() as u8; self.volume(v); }
+            Bar::Side => { self.side_to = part(ui::side::lyrics_area(&self.state), false) * self.side_end(); self.state.side_scroll = self.side_to; self.touched = Some(Instant::now()); }
+        }
+        self.dirty = true;
+    }
+
+    pub fn press(&mut self) {
+        self.pressed = self.under();
+        if let Some(Action::Slide(bar)) = self.pressed { self.drag = Some(bar); return self.slide(bar); }
+        if !matches!(self.pressed, Some(Action::Focus(_) | Action::Nothing | Action::SaveDetails)) && self.state.focus.is_some() { self.state.focus = None; self.dirty = true; }
+    }
+
+    pub fn release(&mut self) {
+        if let Some(bar) = self.drag.take() { if bar == Bar::Progress { let ms = self.state.now.position.ms; self.seek(ms); } return; }
+        if let Some(action) = self.pressed.take() && self.under().as_ref() == Some(&action) { self.act(action); }
+    }
+
+    pub fn double(&mut self) { if let Some(Action::Row(n)) = self.under() { self.play_row(n); } else { self.press(); } }
+    pub fn right_click(&mut self) { match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::CloseMenu) => self.act(Action::CloseMenu),
+        _ if self.state.mouse.0 > ui::columns(&self.state).side && (ui::TOP..340.0).contains(&self.state.mouse.1) => self.act(Action::TrackMenu), _ => {} } }
+
+    pub fn wheel(&mut self, steps: f32) {
+        if self.state.menu.is_some() || self.state.dialog || self.state.ask_update { return; }
+        self.frame = if self.moving() { self.frame } else { Instant::now() };
+        if self.under() == Some(Action::Slide(Bar::Volume)) { let v = (self.state.now.volume as f32 + steps * 5.0).clamp(0.0, 100.0) as u8; return self.volume(v); }
+        if self.state.mini || self.state.mouse.0 > ui::columns(&self.state).side - 16.0 { self.side_to = (self.side_to - steps * WHEEL).clamp(0.0, self.side_end()); self.touched = Some(Instant::now()); }
+        else { self.scroll_to = (self.scroll_to - steps * WHEEL).clamp(0.0, self.page_end()); }
+    }
+
+    fn open_menu(&mut self, items: Vec<(&str, &'static str, bool, Action)>) {
+        self.state.menu = Some(Menu { at: self.state.mouse, items: items.into_iter().map(|(words, icon, on, action)| Item { words: words.into(), icon, on, action }).collect() });
+        self.state.focus = None;
+    }
+
+    fn track_menu(&mut self, track: &Track) {
+        let saved = self.state.now.saved && self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri);
+        let mut items = vec![("В очередь", "addqueue16", false, Action::Enqueue(track.uri.clone())), ("Добавить в плейлист", "addto16", false, Action::PickPlaylist(track.uri.clone()))];
+        items.push(if saved { ("Убрать из любимых", "saved16", false, Action::Save) } else { ("В любимые", "save16", false, Action::SaveTrack(track.uri.clone())) });
+        if let Some(list) = self.state.list() && list.mine && list.uri.contains(":playlist:") { items.push(("Убрать из этого плейлиста", "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
+        if let Some(artist) = track.artists.first() && !artist.uri.is_empty() { items.push(("Исполнитель", "artist16", false, Action::Open(artist.uri.clone()))); }
+        if !track.album.uri.is_empty() { items.push(("Альбом", "album16", false, Action::Open(track.album.uri.clone()))); }
+        items.push(("Копировать ссылку", "link16", false, Action::Copy(track.uri.clone())));
+        self.open_menu(if track.local { vec![(if self.state.can_play(track) { "Файл с твоего диска" } else { NO_FILE }, "folder16", false, Action::Nothing)] } else { items });
+    }
+
+    pub fn act(&mut self, action: Action) {
+        self.dirty = true;
+        if self.state.menu.take().is_some() && action == Action::CloseMenu { return; }
+        match action {
+            Action::Home => self.go(Page::Home),
+            Action::Browse => { self.state.menu = None; self.go(Page::Home); }
+            Action::Back => self.history(true),
+            Action::Forward => self.history(false),
+            Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),
+            Action::Open(uri) if !uri.is_empty() => self.go(Page::List(uri)),
+            Action::Focus(field) => {
+                if field == Field::Search { if self.state.page != Page::Search { self.go(Page::Search); } }
+                let input = self.state.inputs.entry(field).or_default();
+                input.go(usize::MAX);
+                input.all = self.state.focus != Some(field) && !input.text.is_empty();
+                self.state.focus = Some(field);
+            }
+            Action::Add => if let Some(list) = self.state.list() {
+                let list = Named { name: list.name.clone(), uri: list.uri.clone() };
+                self.go(Page::Search);
+                self.state.add_to = Some(list);
+                self.act(Action::Focus(Field::Search));
+            },
+            Action::RowAdd(n) => if let (Some(list), Some(track)) = (self.state.add_to.clone(), self.state.track_at(n).cloned()) { self.act(Action::AddTo(list.uri, track.uri)); },
+            Action::AddTo(list, uri) => {
+                if self.state.lists.get(&list).is_some_and(|l| l.tracks.iter().any(|t| t.uri == uri)) { return self.say("Этот трек уже есть в плейлисте"); }
+                let Some(track) = self.known(&uri).cloned() else { return };
+                let name = list.clone();
+                self.ask(move |api| api.add(&list, &uri), move |done| Event::Changed(name, done, Change::Added(Box::new(track))));
+            }
+            Action::RemoveTrack(list, uri) => {
+                let (name, gone, snapshot) = (list.clone(), uri.clone(), self.state.lists.get(&list).map_or(String::new(), |l| l.snapshot.clone()));
+                self.ask(move |api| api.remove(&list, &uri, &snapshot), move |done| Event::Changed(name, done, Change::Removed(gone)));
+            }
+            Action::Remove => {
+                let Some((track, list)) = self.state.now.track.clone().zip(self.playing_list().map(|l| l.0.clone())) else { return self.say("Трек играет не из твоего плейлиста") };
+                if !list.mine || !list.uri.contains(":playlist:") { return self.say("Убрать трек можно только из своего плейлиста"); }
+                self.act(Action::RemoveTrack(list.uri, track.uri));
+                self.skip(false);
+            }
+            Action::Save => if let Some(track) = self.state.now.track.clone() { 
+                let on = !self.state.now.saved;
+                self.state.now.saved = on;
+                let change = if on { Change::Added(Box::new(track.clone())) } else { Change::Removed(track.uri.clone()) };
+                self.ask(move |api| api.save(&track.uri, on), move |done| Event::Changed(LIKED.into(), done, change));
+            },
+            Action::SaveTrack(uri) => {
+                if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = true; }
+                let Some(track) = self.known(&uri).cloned() else { return };
+                self.ask(move |api| api.save(&uri, true), |done| Event::Changed(LIKED.into(), done, Change::Added(Box::new(track))));
+            }
+            Action::Enqueue(uri) => if self.active { self.send(Command::Queue(uri)); self.say("Добавлено в очередь"); } else { self.say("Сначала включи музыку"); },
+            Action::Copy(uri) => { let mut parts = uri.rsplit(':'); let (id, kind) = (parts.next().unwrap_or(""), parts.next().unwrap_or("")); system::copy(&format!("https://open.spotify.com/{kind}/{id}")); self.say("Ссылка скопирована"); }
+            Action::PickPlaylist(uri) => {
+                let mine: Vec<Card> = self.state.cards.iter().filter(|c| c.mine == self.state.me.uri).take(18).cloned().collect();
+                self.open_menu(if mine.is_empty() { vec![("Своих плейлистов нет", "", false, Action::Nothing)] } else { mine.iter().map(|c| (c.name.as_str(), "note16", false, Action::AddTo(c.uri.clone(), uri.clone()))).collect() });
+            }
+            Action::RowMenu(n) => if let Some(track) = self.state.track_at(n).cloned() { self.track_menu(&track); },
+            Action::TrackMenu => if let Some(track) = self.state.now.track.clone() { self.track_menu(&track); },
+            Action::ListMenu => if let Some(list) = self.state.list() {
+                let (uri, own) = (list.uri.clone(), list.mine);
+                let mut items = vec![("Создать микс", "mix16", false, Action::Mix)];
+                if own { items.extend([("Добавить треки", "plus16", false, Action::Add), ("Название и сведения", "pencil16", false, Action::Details)]); }
+                if uri != LIKED { items.push(("Копировать ссылку", "link16", false, Action::Copy(uri))); }
+                self.open_menu(items);
+            },
+            Action::ListArrow => if let Some(list) = self.state.list() {
+                let kept = list.tracks.iter().filter(|t| self.state.cached.contains(&t.uri)).count();
+                let words = format!("Уже в кэше: {} из {}. Остальные лягут туда, когда сыграют", kept, list.tracks.len());
+                self.say(&words);
+            },
+            Action::OrderMenu => { let now = self.state.order; self.open_menu(Order::ALL.map(|o| (o.words(), "", o == now, Action::SetOrder(o))).to_vec()); }
+            Action::SetOrder(order) => if let Page::List(uri) = &self.state.page {
+                self.settings.orders.insert(uri.clone(), order);
+                self.state.order = order;
+                self.order_rows();
+                self.find_next();
+                self.keep_settings();
+            },
+            Action::Details => if let Some((name, about)) = self.state.list().map(|l| (l.name.clone(), l.description.clone())) {
+                self.state.inputs.insert(Field::Name, Input::with(&name));
+                self.state.inputs.insert(Field::About, Input::with(&about));
+                (self.state.dialog, self.state.focus) = (true, Some(Field::Name));
+            },
+            Action::SaveDetails => {
+                let (name, about) = (self.state.typed(Field::Name).trim().to_string(), self.state.typed(Field::About).trim().to_string());
+                let Page::List(uri) = self.state.page.clone() else { return };
+                if name.is_empty() { return self.say("Название не может быть пустым"); }
+                (self.state.dialog, self.state.focus) = (false, None);
+                let (list, change) = (uri.clone(), Change::Edited(name.clone(), about.clone()));
+                self.ask(move |api| api.edit(&uri, &name, &about), move |done| Event::Changed(list, done, change));
+            }
+            Action::CloseDialog => { (self.state.dialog, self.state.ask_update) = (false, false); self.state.focus = None; }
+
+            Action::PlayPause => self.play_pause(),
+            Action::PlayRow(n) => if self.state.track_at(n).zip(self.state.now.track.as_ref()).is_some_and(|(a, b)| a.uri == b.uri) { self.play_pause() } else { self.play_row(n) },
+            Action::PlayList(uri) => if self.state.now.context == context_of(&uri, &self.state.me.uri) && self.state.now.track.is_some() { self.play_pause() } else { self.play_list(&uri) },
+            Action::Mix => if let Page::List(uri) = self.state.page.clone() { self.state.now.shuffle = true; self.send(Command::Shuffle(true)); self.play_list(&uri); },
+            Action::Previous => self.skip(true),
+            Action::Next => self.skip(false),
+            Action::Shuffle => { let on = !self.state.now.shuffle; self.state.now.shuffle = on; self.send(Command::Shuffle(on)); self.find_next(); }
+            Action::Repeat => {
+                let mode = match self.state.now.repeat { Repeat::Off => Repeat::Context, Repeat::Context => Repeat::Track, Repeat::Track => Repeat::Off };
+                self.state.now.repeat = mode;
+                self.send(Command::Repeat(mode));
+                self.say(match mode { Repeat::Off => "Повтор выключен", Repeat::Context => "Повтор всего списка", Repeat::Track => "Повтор трека" });
+            }
+            Action::Mute => { let back = self.mute.take(); if self.state.now.volume > 0 { self.mute = Some(self.state.now.volume); self.volume(0); } else { self.volume(back.unwrap_or(50)); } }
+            Action::Lyric(ms) => self.seek(ms),
+            Action::ShowPlaying => match self.state.playing_row {
+                Some(n) => { self.frame = Instant::now(); self.scroll_to = (ui::playlist::FIRST - ui::TOP + (n as f32 + 0.5) * ui::playlist::ROW - ui::page_area(&self.state).h / 2.0).clamp(0.0, self.page_end()); }
+                None => { let list = self.playing_list().map(|l| l.0.uri.clone()); if let Some(uri) = list { self.go(Page::List(uri)); if self.state.playing_row.is_some() { let _ = self.draw(); self.act(Action::ShowPlaying); } } }
+            },
+            Action::FoldLyrics => { self.state.lyrics_folded = !self.state.lyrics_folded; self.settings.folded = self.state.lyrics_folded; }
+            Action::ShowLyrics => { self.show_side(Side::Lyrics); self.state.lyrics_folded = false; self.settings.folded = false; }
+            Action::ShowQueue => { self.show_side(if self.state.side == Side::Queue { Side::Lyrics } else { Side::Queue }); self.send(Command::GetQueue); }
+            Action::ShowDevices => { self.show_side(if self.state.side == Side::Devices { Side::Lyrics } else { Side::Devices }); self.ask(|api| api.devices(), Event::Devices); }
+            Action::QueueRow(n) => if let Some((track, own)) = self.state.upcoming.get(n).cloned() {
+                self.file.take_if(|_| own);
+                // a song that is skipped anyway does not count
+                if own { for _ in 0..=self.state.queue.iter().filter(|q| Some(&q.0.uri) != self.stale.as_ref()).position(|q| q.1 && q.0.uri == track.uri).unwrap_or(n) { self.send(Command::Next); } } else { self.start(self.state.now.context.clone(), Some(track.uri), 0); }
+            },
+            Action::Device(id) => {
+                let name = self.state.devices.iter().find(|d| d.id == id).map_or(String::new(), |d| d.name.clone());
+                self.ask(move |api| { api.move_to(&id)?; std::thread::sleep(Duration::from_millis(800)); api.devices() }, Event::Devices);
+                self.say(&format!("Переключаю на «{name}»"));
+            }
+
+            Action::Themes => {
+                let mut names: Vec<String> = std::fs::read_dir(self.folder.join("themes")).into_iter().flatten().flatten().filter_map(|f| f.file_name().to_str()?.strip_suffix(".ini").map(str::to_string)).collect();
+                names.sort();
+                let now = self.settings.theme.clone();
+                self.open_menu(names.iter().map(|n| (n.as_str(), "", *n == now, Action::SetTheme(n.clone()))).collect());
+            }
+            Action::SetTheme(name) => { self.settings.theme = name; self.read_theme(); self.keep_settings(); }
+            Action::WindowMenu => {
+                let (q, tier) = (self.settings.quality, match self.state.tier.as_str() { "low" => "низкое", "normal" => "обычное", "high" => "высокое", "very_high" => "очень высокое", "lossless" => "без потерь", _ => "" });
+                let playing = if tier.is_empty() { "Качество звука".to_string() } else { format!("Качество сейчас: {tier}") };
+                self.open_menu(vec![(&playing, "lines16", false, Action::Nothing), ("Очень высокое, 320 кбит/с", "", q == 4, Action::SetQuality(4)), ("Высокое, 160 кбит/с", "", q == 3, Action::SetQuality(3)), ("Обычное, 96 кбит/с", "", q == 2, Action::SetQuality(2)),
+                    ("Запускать вместе с Windows", "computer16", system::autostart(None), Action::Autostart), ("Папка кэша", "folder16", false, Action::CacheFolder), ("Выйти из программы", "cross16", false, Action::Quit)]);
+            }
+            Action::SetQuality(quality) => if quality != self.settings.quality {
+                self.settings.quality = quality;
+                self.keep_settings();
+                if self.file.is_none() {
+                    if self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
+                    self.stop_clock();
+                }
+                self.active = false;
+                if let Some(sound) = &self.sound { sound.quality(quality); }
+                self.say("Перезапускаю звук с новым качеством");
+            },
+            Action::Autostart => { system::autostart(Some(!system::autostart(None))); }
+            Action::CacheFolder => system::open(&self.folder.join("soloist/cache").to_string_lossy()),
+            Action::Account => { let name = if self.state.me.name.is_empty() { "Аккаунт" } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), ("Выйти из аккаунта", "exitfull16", false, Action::SignOut)]); }
+            Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; }
+            Action::SignIn => {
+                let client = self.state.typed(Field::Client).trim().to_string();
+                if client.len() != 32 { return self.say("Client ID это 32 буквы и цифры со страницы приложения"); }
+                self.say("Жду вход в браузере");
+                self.ask(move |api| api.sign_in(&client, system::open), Event::SignedIn);
+            }
+            Action::SaveKey => {
+                let key = self.state.typed(Field::Key).trim().to_string();
+                if key.is_empty() || key.contains(char::is_whitespace) { return self.say("Вставь ключ целиком, без пробелов"); }
+                self.say("Записываю ключ и готовлю звук");
+                if let Some(sound) = &self.sound { sound.key(key); }
+            }
+            Action::ForgetKey => { (self.state.no_key, self.state.first, self.state.unpaired) = (true, true, false); if let Some(sound) = &self.sound { sound.key(String::new()); } }
+            Action::CopyRedirect => { system::copy(crate::web_api::REDIRECT); self.say("Адрес скопирован"); }
+            Action::Update => self.state.ask_update = true,
+            Action::InstallUpdate => { self.state.ask_update = false; if crate::update::begin() { self.act(Action::Quit); } else { self.say("Обновление не запустилось, попробуй ещё раз"); } }
+            Action::Dashboard => system::open("https://developer.spotify.com/dashboard"),
+
+            Action::Minimize => unsafe { let _ = ShowWindow(self.window, SW_MINIMIZE); },
+            Action::Maximize => unsafe { let _ = ShowWindow(self.window, if IsZoomed(self.window).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); },
+            Action::Close | Action::Quit => unsafe { let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)); },
+            Action::FullScreen => self.full_screen(),
+            Action::Mini => self.mini(),
+            Action::Row(_) | Action::Slide(_) | Action::CloseMenu | Action::Nothing | Action::Open(_) => {}
+        }
+    }
+
+    fn show_side(&mut self, side: Side) { self.state.side = side; (self.state.side_scroll, self.side_to, self.sung) = (0.0, 0.0, None); }
+
+    fn full_screen(&mut self) {
+        unsafe {
+            let mut now = RECT::default();
+            let _ = GetWindowRect(self.window, &mut now);
+            let place = match self.full.take() { Some(old) => old, None => { self.full = Some(now); window::screen_of(self.window, false) } };
+            let _ = SetWindowPos(self.window, None, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+    }
+
+    /// Only the right column, above all windows; and back.
+    fn mini(&mut self) {
+        unsafe {
+            let mut now = RECT::default();
+            let _ = GetWindowRect(self.window, &mut now);
+            let (place, order) = match self.before_mini.take() {
+                Some(old) => (old, HWND_NOTOPMOST),
+                None => {
+                    self.before_mini = Some(now);
+                    let (w, h) = ((364.0 * self.scale()) as i32, (600.0 * self.scale()) as i32);
+                    (RECT { left: now.right - w, top: now.top, right: now.right, bottom: now.top + h }, HWND_TOPMOST)
+                }
+            };
+            self.state.mini = self.before_mini.is_some();
+            self.state.width = 0.0; // draw anew
+            let _ = SetWindowPos(self.window, Some(order), place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE);
+        }
+    }
+
+    // ---------- keys ----------
+
+    pub fn key(&mut self, key: u32, control: bool, shift: bool) -> bool {
+        const BACK: u32 = 8; const TAB: u32 = 9; const ENTER: u32 = 13; const ESCAPE: u32 = 27; const SPACE: u32 = 32; const PAGE_UP: u32 = 33; const PAGE_DOWN: u32 = 34; const END: u32 = 35; const HOME: u32 = 36;
+        const LEFT: u32 = 37; const UP: u32 = 38; const RIGHT: u32 = 39; const DOWN: u32 = 40; const DELETE: u32 = 46; const F11: u32 = 122;
+        self.dirty = true;
+        let letter = char::from_u32(key).unwrap_or(' ');
+        if let Some(field) = self.state.focus {
+            let input = self.state.inputs.entry(field).or_default();
+            let before = input.text.clone();
+            match (key, control, letter) {
+                (BACK, ..) => input.erase(false),
+                (DELETE, ..) => input.erase(true),
+                (LEFT, ..) => { let to = if input.all { 0 } else { input.caret.saturating_sub(1) }; input.go(to) }
+                (RIGHT, ..) => { let to = if input.all { usize::MAX } else { input.caret + 1 }; input.go(to) }
+                (HOME, ..) => input.go(0),
+                (END, ..) => input.go(usize::MAX),
+                (_, true, 'A') => input.all = !input.text.is_empty(),
+                (_, true, 'C' | 'X') => { if input.all { system::copy(&input.text); if letter == 'X' { input.erase(true); } } }
+                (_, true, 'V') => input.insert(&system::paste()),
+                (TAB, ..) if self.state.dialog => self.state.focus = Some(if field == Field::Name { Field::About } else { Field::Name }),
+                (ENTER, ..) => match field { Field::Search => self.search(), Field::Client => self.act(Action::SignIn), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Find => self.state.focus = None },
+                (ESCAPE, ..) => { if field == Field::Find { self.state.inputs.remove(&field); self.order_rows(); } self.state.focus = None; self.state.dialog = false; return true; }
+                _ => return false,
+            }
+            if self.state.typed(field) != before { self.typed(field); }
+            return true;
+        }
+        match (key, control, letter) {
+            (ESCAPE, ..) => { if self.state.menu.take().is_none() && !std::mem::take(&mut self.state.ask_update) && !std::mem::take(&mut self.state.dialog) && self.full.is_some() { self.full_screen(); } }
+            (SPACE, ..) => self.play_pause(),
+            (F11, ..) => self.full_screen(),
+            (LEFT, true, _) => self.skip(true),
+            (RIGHT, true, _) => self.skip(false),
+            (UP, true, _) => { let v = (self.state.now.volume + 5).min(100); self.volume(v) }
+            (DOWN, true, _) => { let v = self.state.now.volume.saturating_sub(5); self.volume(v) }
+            (_, true, 'R') => self.act(Action::Repeat),
+            (_, true, 'S') => self.act(Action::Shuffle),
+            (_, true, 'F') if self.state.list().is_some() => { self.scroll_to = 0.0; self.act(Action::Focus(Field::Find)) }
+            (_, true, 'K' | 'L' | 'F') => self.act(Action::Focus(Field::Search)),
+            (_, true, 'Q') => self.act(Action::Quit),
+            (UP | DOWN | PAGE_UP | PAGE_DOWN | HOME | END, false, _) => {
+                let page = ui::page_area(&self.state).h * 0.85;
+                self.frame = Instant::now();
+                self.scroll_to = (self.scroll_to + match key { UP => -ui::playlist::ROW, DOWN => ui::playlist::ROW, PAGE_UP => -page, PAGE_DOWN => page, HOME => -1e6, _ => 1e6 }).clamp(0.0, self.page_end());
+            }
+            _ => { let _ = shift; return false; }
+        }
+        true
+    }
+
+    pub fn letter(&mut self, unit: u16) {
+        let Some(field) = self.state.focus else { return };
+        if unit < 32 || unit == 127 { return; }
+        // letters outside of the first 65536 come in two halves
+        thread_local! { static HALF: std::cell::Cell<u16> = const { std::cell::Cell::new(0) }; }
+        if (0xd800..0xdc00).contains(&unit) { HALF.set(unit); return; }
+        let half = HALF.take();
+        let units = if (0xdc00..0xe000).contains(&unit) && half != 0 { vec![half, unit] } else { vec![unit] };
+        self.state.inputs.entry(field).or_default().insert(&String::from_utf16_lossy(&units));
+        self.typed(field);
+    }
+
+    fn typed(&mut self, field: Field) {
+        self.dirty = true;
+        match field {
+            Field::Find => { self.order_rows(); (self.scroll_to, self.frame) = (self.scroll_to.min(self.page_end()), Instant::now()); }
+            Field::Search => unsafe { SetTimer(Some(self.window), TYPED, 400, None); },
+            _ => {}
+        }
+    }
+
+    // ---------- the end ----------
+
+    fn keep_settings(&mut self) { self.state.people = self.settings.people.clone(); self.store.keep_settings(&self.settings); }
+
+    /// Remembers everything and gives the sound back, to be ended outside of the window's work.
+    pub fn end(&mut self) -> Option<Sound> {
+        self.sound.as_ref()?;
+        self.keep_last();
+        self.file = None;
+        unsafe {
+            let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if self.full.is_none() && self.before_mini.is_none() && GetWindowPlacement(self.window, &mut place).is_ok() {
+                let mut r = place.rcNormalPosition;
+                self.settings.maximized = IsZoomed(self.window).as_bool();
+                if !self.settings.maximized && !IsIconic(self.window).as_bool() { let _ = GetWindowRect(self.window, &mut r); }
+                self.settings.place = Some([r.left, r.top, r.right, r.bottom]);
+            }
+        }
+        self.keep_settings();
+        self.sound.take()
+    }
+}
+
+/// A picture from the disk, else from the net.
+fn picture(agent: &ureq::Agent, store: &Store, address: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = store.bytes("pictures", address) { return Some(bytes); }
+    let mut answer = agent.get(address).call().ok()?;
+    if answer.status() != 200 { return None; }
+    let bytes = answer.body_mut().with_config().limit(10 << 20).read_to_vec().ok()?;
+    store.keep_bytes("pictures", address, &bytes);
+    Some(bytes)
+}

@@ -1,0 +1,406 @@
+//! Spotify's Web API: the playlists, the search, the liked songs and starting a track in its playlist.
+use crate::model::*;
+use serde_json::{Value, json};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApiError { SignIn, Offline, Quota(Duration), Http(u16, String) }
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ApiError::SignIn => write!(f, "Нужно снова войти в Spotify: нажми на круг с буквой сверху"),
+            ApiError::Offline => write!(f, "Нет связи со Spotify"),
+            ApiError::Quota(wait) => write!(f, "Лимит запросов Spotify кончился, снова можно через {} мин.", wait.as_secs().div_ceil(60)),
+            ApiError::Http(404, _) => write!(f, "Spotify этого не отдаёт"),
+            ApiError::Http(code, words) => write!(f, "Spotify ответил {code}: {words}"),
+        }
+    }
+}
+type Answer<T> = std::result::Result<T, ApiError>;
+
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-modify-public playlist-modify-private user-read-recently-played user-follow-read";
+pub const REDIRECT: &str = "http://127.0.0.1:8989/login";
+
+pub fn agent() -> Agent {
+    Agent::config_builder()
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+        .http_status_as_error(false).timeout_global(Some(Duration::from_secs(20))).input_buffer_size(16 << 10).output_buffer_size(16 << 10)
+        .user_agent("Mozilla/5.0").build().new_agent()
+}
+
+struct Access { client: String, refresh: String, token: String, until: Option<Instant> }
+
+pub struct WebApi { agent: Agent, base: String, accounts: String, access: Mutex<Access>, keep: Box<dyn Fn(&str) + Send + Sync> }
+
+impl WebApi {
+    /// `keep` stores the refresh token whenever Spotify gives a new one.
+    pub fn new(client: &str, refresh: &str, keep: impl Fn(&str) + Send + Sync + 'static) -> WebApi {
+        WebApi::at("https://api.spotify.com/v1", "https://accounts.spotify.com", client, refresh, keep)
+    }
+    fn at(base: &str, accounts: &str, client: &str, refresh: &str, keep: impl Fn(&str) + Send + Sync + 'static) -> WebApi {
+        let access = Access { client: client.into(), refresh: refresh.into(), token: String::new(), until: None };
+        WebApi { agent: agent(), base: base.into(), accounts: accounts.into(), access: Mutex::new(access), keep: Box::new(keep) }
+    }
+
+    pub fn signed_in(&self) -> bool { !self.access.lock().unwrap().refresh.is_empty() }
+    pub fn sign_out(&self) { let mut a = self.access.lock().unwrap(); (a.refresh, a.token, a.until) = (String::new(), String::new(), None); }
+
+    fn token(&self) -> Answer<String> {
+        let mut access = self.access.lock().unwrap();
+        if access.until.is_some_and(|t| t > Instant::now()) { return Ok(access.token.clone()); }
+        if access.refresh.is_empty() { return Err(ApiError::SignIn); }
+        let form = [("grant_type", "refresh_token"), ("refresh_token", &access.refresh), ("client_id", &access.client)];
+        let answer = self.exchange(&form)?;
+        self.accept(&mut access, &answer)?;
+        Ok(access.token.clone())
+    }
+
+    fn exchange(&self, form: &[(&str, &str)]) -> Answer<Value> {
+        let mut answer = self.agent.post(format!("{}/api/token", self.accounts)).send_form(form.iter().copied()).map_err(|_| ApiError::Offline)?;
+        match answer.status().as_u16() {
+            200 => serde_json::from_str(&answer.body_mut().read_to_string().map_err(|_| ApiError::Offline)?).map_err(|_| ApiError::Offline),
+            400 | 401 => Err(ApiError::SignIn),
+            code => Err(ApiError::Http(code, "вход".into())),
+        }
+    }
+
+    fn accept(&self, access: &mut Access, answer: &Value) -> Answer<()> {
+        access.token = answer["access_token"].as_str().ok_or(ApiError::SignIn)?.into();
+        access.until = Some(Instant::now() + Duration::from_secs(answer["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60)));
+        if let Some(new) = answer["refresh_token"].as_str() && new != access.refresh { access.refresh = new.into(); (self.keep)(new); }
+        Ok(())
+    }
+
+    /// Opens Spotify's page with `open` and waits until the user has agreed there.
+    pub fn sign_in(&self, client: &str, open: impl Fn(&str)) -> Answer<()> {
+        use std::io::{Read, Write};
+        let door = std::net::TcpListener::bind("127.0.0.1:8989").map_err(|_| ApiError::Http(0, "порт 8989 занят другой программой".into()))?;
+        let (secret, state) = (crate::system::random_text(), crate::system::random_text());
+        let challenge = crate::system::base64url(&crate::system::sha256(secret.as_bytes()));
+        open(&format!("{}/authorize?response_type=code&client_id={client}&redirect_uri={}&code_challenge_method=S256&code_challenge={challenge}&state={state}&scope={}", self.accounts, encode(REDIRECT), encode(SCOPES)));
+        let _ = door.set_nonblocking(true);
+        let end = Instant::now() + Duration::from_secs(300);
+        let code = loop {
+            if Instant::now() > end { return Err(ApiError::SignIn); }
+            let Ok((mut guest, _)) = door.accept() else { std::thread::sleep(Duration::from_millis(200)); continue };
+            let _ = (guest.set_nonblocking(false), guest.set_read_timeout(Some(Duration::from_secs(3))));
+            let mut bytes = [0; 4096];
+            let n = guest.read(&mut bytes).unwrap_or(0);
+            let head = String::from_utf8_lossy(&bytes[..n]).into_owned();
+            let query = head.split(' ').nth(1).and_then(|p| p.strip_prefix("/login?")).unwrap_or("").to_string();
+            let part = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')).map(str::to_string);
+            let good = part("state").as_deref() == Some(&state);
+            let words = if good && part("code").is_some() { "Готово, вернись в Rustify" } else { "Вход не удался" };
+            let page = format!("<!doctype html><meta charset=utf-8><title>Rustify</title><body style='font:24px sans-serif;background:#0b1626;color:#fff;display:grid;place-items:center;height:90vh'>{words}");
+            let _ = write!(guest, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+            if !good { continue; }
+            break part("code").ok_or(ApiError::SignIn)?;
+        };
+        let answer = self.exchange(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", client), ("code_verifier", &secret)])?;
+        let mut access = self.access.lock().unwrap();
+        access.client = client.into();
+        self.accept(&mut access, &answer)
+    }
+
+    pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer<Value> {
+        let (mut renewed, mut tries) = (false, 0);
+        loop {
+            let request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base)).header("Authorization", format!("Bearer {}", self.token()?));
+            let begin = Instant::now();
+            let answer = match &body {
+                Some(body) => self.agent.run(request.header("Content-Type", "application/json").body(body.to_string()).unwrap()),
+                None if method == "GET" => self.agent.run(request.body(()).unwrap()),
+                None => self.agent.run(request.body(String::new()).unwrap()),
+            };
+            let mut answer = answer.map_err(|_| ApiError::Offline)?;
+            let code = answer.status().as_u16();
+            crate::system::log(&format!("{method} {} {code} {} ms", path.split('?').next().unwrap(), begin.elapsed().as_millis()));
+            let wait = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(1);
+            let text = answer.body_mut().with_config().limit(50 << 20).read_to_string().map_err(|_| ApiError::Offline)?;
+            let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            match code {
+                200..=299 => return Ok(value),
+                401 if !renewed => { renewed = true; self.access.lock().unwrap().until = None; }
+                401 => return Err(ApiError::SignIn),
+                429 if text.contains("QUOTA_EXCEEDED") || wait > 30 || tries == 3 => return Err(ApiError::Quota(Duration::from_secs(wait))),
+                429 => { tries += 1; std::thread::sleep(Duration::from_secs(wait)); }
+                _ => return Err(ApiError::Http(code, value["error"]["message"].as_str().unwrap_or("").into())),
+            }
+        }
+    }
+    fn get(&self, path: &str) -> Answer<Value> { self.call("GET", path, None) }
+
+    /// All rows of a list that comes in pages.
+    fn rows(&self, path: &str, page: usize) -> Answer<Vec<Value>> {
+        let mut rows = Vec::new();
+        loop {
+            let mut answer = self.get(&format!("{path}{}limit={page}&offset={}", if path.contains('?') { '&' } else { '?' }, rows.len()))?;
+            let total = answer["total"].as_u64().unwrap_or(0) as usize;
+            let Value::Array(items) = answer["items"].take() else { return Ok(rows) };
+            if items.is_empty() { return Ok(rows); }
+            rows.extend(items);
+            if rows.len() >= total { return Ok(rows); }
+        }
+    }
+
+    /// The account: `uri` is its id.
+    pub fn me(&self) -> Answer<Card> { let me = self.get("/me")?; Ok(Card { name: words(&me["display_name"]), uri: words(&me["id"]), cover: image(&me["images"], 24), ..Default::default() }) }
+
+    pub fn playlists(&self) -> Answer<Vec<Card>> { Ok(self.rows("/me/playlists", 50)?.iter().filter(|p| p["uri"].is_string()).map(card).collect()) }
+    pub fn recent(&self) -> Answer<Vec<Track>> {
+        let mut tracks: Vec<Track> = Vec::new();
+        for row in self.get("/me/player/recently-played?limit=30")?["items"].as_array().into_iter().flatten() {
+            let track = track(&row["track"]);
+            if !tracks.iter().any(|t| t.uri == track.uri) { tracks.push(track); }
+        }
+        Ok(tracks)
+    }
+
+    /// A playlist, an album or `liked`. `old` is what is kept on the disk: it is given back while the snapshot is the same.
+    pub fn list(&self, uri: &str, old: Option<&List>, me: &str) -> Answer<List> {
+        let id = uri.rsplit(':').next().unwrap_or("");
+        if uri == LIKED {
+            let first = self.get("/me/tracks?limit=1")?;
+            let snapshot = format!("{} {}", first["total"], first["items"][0]["added_at"]);
+            if let Some(old) = old && old.snapshot == snapshot { return Ok(old.clone()); }
+            let tracks: Vec<Track> = self.rows("/me/tracks", 50)?.iter().map(row).collect();
+            return Ok(List { uri: LIKED.into(), name: "Любимые треки".into(), kind: "Плейлист".into(), total: tracks.len() as u32, snapshot, tracks, ..Default::default() });
+        }
+        if uri.contains(":album:") {
+            let album = self.get(&format!("/albums/{id}"))?;
+            let cover = image(&album["images"], 140);
+            let parent = Named { name: words(&album["name"]), uri: uri.into() };
+            let mut rows = album["tracks"]["items"].as_array().cloned().unwrap_or_default();
+            if rows.len() < album["tracks"]["total"].as_u64().unwrap_or(0) as usize { rows = self.rows(&format!("/albums/{id}/tracks"), 50)?; }
+            let tracks: Vec<Track> = rows.iter().map(|t| Track { album: parent.clone(), cover: image(&album["images"], 44), cover_large: image(&album["images"], 242), ..track(t) }).collect();
+            let kind = match album["album_type"].as_str() { Some("single") => "Сингл", Some("compilation") => "Сборник", _ => "Альбом" };
+            return Ok(List { uri: uri.into(), name: parent.name, kind: kind.into(), cover, people: named(&album["artists"]), total: tracks.len() as u32, description: words(&album["release_date"]), tracks, ..Default::default() });
+        }
+        let about = self.get(&format!("/playlists/{id}?fields=name,description,public,collaborative,owner(id,display_name),images,followers.total,snapshot_id"))?;
+        let snapshot = words(&about["snapshot_id"]);
+        let tracks = match old { Some(old) if old.snapshot == snapshot && !snapshot.is_empty() => old.tracks.clone(), _ => self.rows(&format!("/playlists/{id}/items"), 100)?.iter().map(row).collect() };
+        let owner = Named { name: words(&about["owner"]["display_name"]), uri: words(&about["owner"]["id"]) };
+        let mut people = vec![owner.clone()];
+        for t in &tracks { if !t.added_by.is_empty() && !people.iter().any(|p| p.uri == t.added_by) { people.push(Named { name: String::new(), uri: t.added_by.clone() }); } }
+        Ok(List { uri: uri.into(), name: words(&about["name"]), kind: if about["public"] == true { "Открытый плейлист" } else { "Закрытый плейлист" }.into(), description: words(&about["description"]), cover: image(&about["images"], 140),
+            mine: owner.uri == me || about["collaborative"] == true, people, faces: vec![], followers: about["followers"]["total"].as_u64().unwrap_or(0) as u32, snapshot, total: tracks.len() as u32, tracks })
+    }
+
+    pub fn artist(&self, uri: &str) -> Answer<(Card, Vec<Card>)> {
+        let id = uri.rsplit(':').next().unwrap_or("");
+        let about = card(&self.get(&format!("/artists/{id}"))?);
+        let albums = self.get(&format!("/artists/{id}/albums?include_groups=album,single&limit=10"))?;
+        let mut cards: Vec<Card> = albums["items"].as_array().into_iter().flatten().map(card).collect();
+        while cards.len() < (albums["total"].as_u64().unwrap_or(0) as usize).min(50) {
+            let more = self.get(&format!("/artists/{id}/albums?include_groups=album,single&limit=10&offset={}", cards.len()))?;
+            let more: Vec<Card> = more["items"].as_array().into_iter().flatten().map(card).collect();
+            if more.is_empty() { break; }
+            cards.extend(more);
+        }
+        Ok((about, cards))
+    }
+
+    pub fn search(&self, words: &str) -> Answer<Found> {
+        let answer = self.get(&format!("/search?q={}&type=track,album,playlist,artist&limit=10", encode(words)))?;
+        let cards = |kind: &str| answer[kind]["items"].as_array().into_iter().flatten().filter(|c| c["uri"].is_string()).map(card).collect();
+        Ok(Found { words: words.into(), tracks: answer["tracks"]["items"].as_array().into_iter().flatten().map(track).collect(), albums: cards("albums"), playlists: cards("playlists"), artists: cards("artists") })
+    }
+
+    /// Starts the track inside of its playlist; without a track, the playlist from its beginning.
+    pub fn play(&self, context: &str, uri: Option<&str>, ms: u32, device: &str) -> Answer<()> {
+        let body = match uri { Some(uri) => json!({ "context_uri": context, "offset": { "uri": uri }, "position_ms": ms }), None => json!({ "context_uri": context }) };
+        self.call("PUT", &format!("/me/player/play?device_id={device}"), Some(body)).map(|_| ())
+    }
+    pub fn play_tracks(&self, uris: &[String], ms: u32, device: &str) -> Answer<()> {
+        self.call("PUT", &format!("/me/player/play?device_id={device}"), Some(json!({ "uris": uris, "position_ms": ms }))).map(|_| ())
+    }
+    /// The id, the name and the kind of every device that can play.
+    pub fn devices(&self) -> Answer<Vec<Device>> {
+        Ok(self.get("/me/player/devices")?["devices"].as_array().into_iter().flatten().map(|d| Device { id: words(&d["id"]), name: words(&d["name"]), kind: words(&d["type"]), active: d["is_active"] == true }).collect())
+    }
+    pub fn move_to(&self, device: &str) -> Answer<()> { self.call("PUT", "/me/player", Some(json!({ "device_ids": [device] }))).map(|_| ()) }
+
+    pub fn is_saved(&self, uri: &str) -> Answer<bool> { Ok(self.get(&format!("/me/library/contains?uris={}", encode(uri)))?[0] == true) }
+    pub fn save(&self, uri: &str, on: bool) -> Answer<()> { self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(uri)), None).map(|_| ()) }
+    pub fn add(&self, playlist: &str, uri: &str) -> Answer<()> { self.call("POST", &format!("/playlists/{}/items", playlist.rsplit(':').next().unwrap()), Some(json!({ "uris": [uri] }))).map(|_| ()) }
+    pub fn remove(&self, playlist: &str, uri: &str, snapshot: &str) -> Answer<()> {
+        self.call("DELETE", &format!("/playlists/{}/items", playlist.rsplit(':').next().unwrap()), Some(if snapshot.is_empty() { json!({ "items": [{ "uri": uri }] }) } else { json!({ "items": [{ "uri": uri }], "snapshot_id": snapshot }) })).map(|_| ())
+    }
+    pub fn edit(&self, playlist: &str, name: &str, description: &str) -> Answer<()> {
+        let mut body = json!({ "name": name });
+        if !description.is_empty() { body["description"] = description.into(); }
+        self.call("PUT", &format!("/playlists/{}", playlist.rsplit(':').next().unwrap()), Some(body)).map(|_| ())
+    }
+}
+
+fn words(value: &Value) -> String { value.as_str().unwrap_or("").to_string() }
+fn named(list: &Value) -> Vec<Named> { list.as_array().into_iter().flatten().map(|a| Named { name: words(&a["name"]), uri: words(&a["uri"]) }).filter(|a| !a.name.is_empty()).collect() }
+
+/// The smallest picture that is at least `size` pixels wide, else the first one.
+fn image(images: &Value, size: u64) -> String {
+    let images: Vec<&Value> = images.as_array().into_iter().flatten().collect();
+    images.iter().filter(|i| i["width"].as_u64().is_some_and(|w| w >= size)).min_by_key(|i| i["width"].as_u64()).or(images.first()).map_or(String::new(), |i| words(&i["url"]))
+}
+
+fn track(t: &Value) -> Track {
+    let images = &t["album"]["images"];
+    Track { uri: words(&t["uri"]), name: words(&t["name"]), artists: named(&t["artists"]), album: Named { name: words(&t["album"]["name"]), uri: words(&t["album"]["uri"]) }, cover: image(images, 44), cover_large: image(images, 242),
+        ms: t["duration_ms"].as_u64().unwrap_or(0) as u32, explicit: t["explicit"] == true, local: t["is_local"] == true, playable: t["uri"].is_string() && t["is_playable"] != false, ..Default::default() }
+}
+
+/// A row of a playlist. A track that Spotify has lost stays as a row, so that the numbers are the same as in Spotify.
+fn row(r: &Value) -> Track {
+    let item = if r["item"].is_object() { &r["item"] } else { &r["track"] };
+    let mut track = track(item);
+    if track.name.is_empty() && item.is_null() { track.name = "Недоступный трек".into(); }
+    (track.added_by, track.added_at) = (words(&r["added_by"]["id"]), words(&r["added_at"]));
+    track.local |= r["is_local"] == true;
+    track
+}
+
+fn card(c: &Value) -> Card {
+    let kind = words(&c["type"]);
+    let below = match kind.as_str() { "playlist" => words(&c["owner"]["display_name"]), "album" => named(&c["artists"]).iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", "), _ => String::new() };
+    Card { uri: words(&c["uri"]), name: words(&c["name"]), below, cover: image(&c["images"], 160), year: words(&c["release_date"]).chars().take(4).collect(), round: kind == "artist", mine: words(&c["owner"]["id"]) }
+}
+
+pub fn encode(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::Arc;
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A server on this computer that answers with `answer(method and path, number of the request)`: status, extra header, body.
+    fn server(answer: impl Fn(&str, usize) -> (u16, String, String) + Send + 'static) -> (WebApi, Log, Log) {
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", door.local_addr().unwrap());
+        let (log, kept): (Log, Log) = Default::default();
+        let notes = log.clone();
+        std::thread::spawn(move || for guest in door.incoming() {
+            let mut guest = guest.unwrap();
+            let mut reader = BufReader::new(guest.try_clone().unwrap());
+            let (mut first, mut size) = (String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") { size = n.trim().parse().unwrap(); }
+                if line.trim().is_empty() { break; }
+            }
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            let what = first.rsplit_once(' ').unwrap().0.to_string();
+            let n = { let mut l = notes.lock().unwrap(); l.push(format!("{what} {}", String::from_utf8_lossy(&body)).trim().to_string()); l.len() };
+            let (code, header, body) = answer(&what, n);
+            let _ = write!(guest, "HTTP/1.1 {code} X\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        let keep = kept.clone();
+        (WebApi::at(&address, &address, "client", "old", move |t| keep.lock().unwrap().push(t.into())), log, kept)
+    }
+    const TOKEN: &str = r#"{"access_token":"a","expires_in":3600}"#;
+    fn ok(body: impl Into<String>) -> (u16, String, String) { (200, String::new(), body.into()) }
+    fn number(path: &str, name: &str) -> usize { path.split(name).nth(1).unwrap().split('&').next().unwrap().parse().unwrap() }
+
+    fn playlist(path: &str) -> (u16, String, String) {
+        if path.starts_with("POST") { return ok(TOKEN); }
+        if !path.contains("/items") { return ok(r#"{"name":"L","snapshot_id":"s1","public":true,"owner":{"id":"me","display_name":"anna"},"followers":{"total":1},"images":[{"url":"big","width":640},{"url":"mid","width":300},{"url":"tiny","width":60}]}"#); }
+        let (offset, limit) = (number(path, "offset="), number(path, "limit="));
+        let rows: Vec<Value> = (offset..(offset + limit).min(457)).map(|i| match i {
+            3 => json!({ "is_local": true, "added_by": { "id": "me" }, "item": { "uri": "spotify:local:::x:1", "name": "x", "is_local": true } }),
+            4 => json!({ "added_by": { "id": "me" }, "item": null }),
+            _ => json!({ "added_by": { "id": if i == 9 { "friend" } else { "me" } }, "item": { "uri": format!("t{i}"), "name": format!("n{i}"), "is_playable": i != 5, "duration_ms": 1000, "artists": [{ "name": "A", "uri": "a" }] } }),
+        }).collect();
+        ok(json!({ "total": 457, "items": rows }).to_string())
+    }
+
+    #[test]
+    fn pages_are_joined() {
+        let (api, log, _) = server(|p, _| playlist(p));
+        let list = api.list("spotify:playlist:p", None, "me").unwrap();
+        assert_eq!((list.tracks.len(), list.tracks[456].name.as_str(), list.mine, list.cover.as_str()), (457, "n456", true, "mid"));
+        assert_eq!(list.people.iter().map(|p| (p.name.as_str(), p.uri.as_str())).collect::<Vec<_>>(), [("anna", "me"), ("", "friend")]);
+        assert_eq!(log.lock().unwrap().iter().filter(|l| l.contains("/items")).count(), 5);
+    }
+
+    #[test]
+    fn local_and_empty_rows_are_kept() {
+        let (api, ..) = server(|p, _| playlist(p));
+        let t = api.list("spotify:playlist:p", None, "me").unwrap().tracks;
+        assert_eq!((t[3].local, t[4].name.as_str(), t[4].playable, t[5].playable, t[6].playable, t[6].name.as_str()), (true, "Недоступный трек", false, false, true, "n6"));
+    }
+
+    #[test]
+    fn unchanged_snapshot_uses_cache() {
+        let (api, log, _) = server(|p, _| playlist(p));
+        let old = List { snapshot: "s1".into(), tracks: vec![Track { uri: "kept".into(), ..Default::default() }], ..Default::default() };
+        assert_eq!(api.list("spotify:playlist:p", Some(&old), "me").unwrap().tracks, old.tracks);
+        assert!(!log.lock().unwrap().iter().any(|l| l.contains("/items")));
+    }
+
+    #[test]
+    fn retries_after_429() {
+        let (api, log, _) = server(|p, n| if p.starts_with("POST") { ok(TOKEN) } else if n < 4 { (429, "Retry-After: 0\r\n".into(), "{}".into()) } else { ok(r#"{"id":"me","display_name":"M"}"#) });
+        assert_eq!(api.me().unwrap().name, "M");
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn quota_is_not_retried() {
+        let (api, log, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (429, "Retry-After: 5\r\n".into(), r#"{"error":{"reason":"QUOTA_EXCEEDED"}}"#.into()) });
+        assert_eq!(api.me(), Err(ApiError::Quota(Duration::from_secs(5))));
+        assert_eq!(log.lock().unwrap().len(), 2); // the token and one request
+    }
+
+    #[test]
+    fn expired_token_refreshes_once() {
+        let (api, log, kept) = server(|p, n| if p.starts_with("POST") { ok(format!(r#"{{"access_token":"a{n}","expires_in":3600,"refresh_token":"new"}}"#)) } else { (401, String::new(), "{}".into()) });
+        assert_eq!(api.me(), Err(ApiError::SignIn));
+        let log = log.lock().unwrap();
+        assert_eq!(log.iter().map(|l| l.split(' ').next().unwrap()).collect::<Vec<_>>(), ["POST", "GET", "POST", "GET"]);
+        assert!(log[0].contains("refresh_token=old") && log[2].contains("refresh_token=new"));
+        assert_eq!(*kept.lock().unwrap(), ["new"]);
+    }
+
+    #[test]
+    fn no_net_is_offline() { assert_eq!(WebApi::at("http://127.0.0.1:9", "http://127.0.0.1:9", "c", "r", |_| ()).me(), Err(ApiError::Offline)); }
+
+    #[test]
+    fn starts_by_the_link_of_the_track() {
+        let (api, log, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (204, String::new(), String::new()) });
+        api.play("spotify:playlist:p", Some("spotify:track:t"), 7, "d").unwrap();
+        assert_eq!(log.lock().unwrap()[1], r#"PUT /me/player/play?device_id=d {"context_uri":"spotify:playlist:p","offset":{"uri":"spotify:track:t"},"position_ms":7}"#);
+    }
+}
+
+/// With the real account, only while the client is closed: cargo test -- --ignored --nocapture playlist_for_tests
+#[cfg(test)]
+mod real {
+    use super::*;
+    const FILE: &str = "data/test-playlist.txt";
+    fn api() -> WebApi { WebApi::new(&crate::store::Store { folder: "data".into() }.settings().client, &crate::system::read_secret("Rustify").unwrap(), |s| crate::system::keep_secret("Rustify", s)) }
+
+    #[test]
+    #[ignore]
+    fn playlist_for_tests_made() {
+        let made = api().call("POST", "/me/playlists", Some(json!({ "name": "Rustify проверка", "public": false, "description": "Временный, удалится сам" }))).unwrap();
+        std::fs::write(FILE, made["uri"].as_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn playlist_for_tests_gone() {
+        let uri = std::fs::read_to_string(FILE).unwrap();
+        api().call("DELETE", &format!("/me/library?uris={}", encode(&uri)), None).unwrap();
+        std::fs::remove_file(FILE).unwrap();
+    }
+}

@@ -1,0 +1,92 @@
+//! Threads for everything that takes time. What they find comes back to the window as an `Event`.
+use crate::assets::PictureKey;
+use crate::model::*;
+use crate::panel::Press;
+use crate::soloist::Heard;
+use crate::web_api::ApiError;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, mpsc::*};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const WAKE: u32 = WM_APP + 1; // says that there are events
+pub const PLACE: u32 = WM_APP + 2; // the window has another size
+
+type Reply<T> = Result<T, ApiError>;
+
+pub enum Event {
+    Picture(PictureKey, Option<Vec<u8>>), Sound(Heard), Files(HashMap<String, PathBuf>),
+    /// The file with this number has come to its end, or could not be played.
+    FileDone(usize, bool),
+    Lyrics(String, Lyrics), Themes, Update, Idle, Press(Press),
+    Me(Reply<Card>), Playlists(Reply<Vec<Card>>), Recent(Reply<Vec<Track>>), List(String, Reply<List>), Artist(String, Reply<(Card, Vec<Card>)>), Found(Reply<Found>),
+    Saved(String, Reply<bool>), Devices(Reply<Vec<Device>>), SignedIn(Reply<()>), Started(Reply<()>),
+    /// A list was changed on Spotify's side.
+    Changed(String, Reply<()>, Change),
+}
+
+/// Sends events to the window from any thread.
+#[derive(Clone)]
+pub struct Post { events: Sender<Event>, window: isize }
+
+impl Post {
+    pub fn new(window: HWND) -> (Post, Receiver<Event>) { let (events, inbox) = channel(); (Post { events, window: window.0 as isize }, inbox) }
+    pub fn send(&self, event: Event) {
+        if self.events.send(event).is_ok() { unsafe { let _ = PostMessageW(Some(HWND(self.window as _)), WAKE, WPARAM(0), LPARAM(0)); } }
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Line { jobs: VecDeque<Job>, closed: bool }
+
+/// A few threads that take jobs from one line: the oldest first, or the newest first for what is only wanted while it is seen.
+pub struct Pool { line: Arc<(Mutex<Line>, Condvar)>, newest_first: bool }
+
+impl Pool {
+    pub fn new(threads: usize, newest_first: bool) -> Pool {
+        let line = Arc::new((Mutex::new(Line::default()), Condvar::new()));
+        for _ in 0..threads {
+            let line = line.clone();
+            let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || {
+                unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+                loop {
+                    let mut now = line.1.wait_while(line.0.lock().unwrap(), |l| l.jobs.is_empty() && !l.closed).unwrap();
+                    let Some(job) = now.jobs.pop_front() else { break };
+                    drop(now);
+                    job();
+                }
+            });
+        }
+        Pool { line, newest_first }
+    }
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let mut line = self.line.0.lock().unwrap();
+        if self.newest_first { line.jobs.push_front(Box::new(job)) } else { line.jobs.push_back(Box::new(job)) }
+        self.line.1.notify_one();
+    }
+}
+impl Drop for Pool { fn drop(&mut self) { self.line.0.lock().unwrap().closed = true; self.line.1.notify_all(); } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_seen_now_comes_first() {
+        for (newest_first, wanted) in [(true, vec![0, 3, 2, 1]), (false, vec![0, 1, 2, 3])] {
+            let pool = Pool::new(1, newest_first);
+            let ((go, gate), (tell, done)) = (channel::<()>(), channel());
+            let first = tell.clone();
+            let (began, begin) = channel();
+            pool.run(move || { began.send(()).unwrap(); gate.recv().unwrap(); first.send(0).unwrap(); });
+            begin.recv().unwrap(); // the only thread is busy: the others wait in the line
+            for n in 1..4 { let tell = tell.clone(); pool.run(move || tell.send(n).unwrap()); }
+            go.send(()).unwrap();
+            assert_eq!((0..4).map(|_| done.recv().unwrap()).collect::<Vec<_>>(), wanted);
+        }
+    }
+}
