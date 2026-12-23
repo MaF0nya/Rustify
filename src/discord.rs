@@ -19,12 +19,16 @@ const PAUSE: Duration = Duration::from_secs(4); // Discord takes five changes in
 const AGAIN: Duration = Duration::from_secs(15); // so often it is looked whether Discord runs (again)
 
 #[derive(Clone, Debug, PartialEq)]
-struct Song { name: String, artist: String, album: String, cover: String, start: u64, end: u64 } // seconds since 1970
+struct Song { name: String, artist: String, album: String, start: u64, end: u64 } // seconds since 1970
 
 impl Song {
-    fn new(track: &Track, start_ms: u64) -> Song { Song { name: track.name.clone(), artist: track.artist_names(), album: track.album.name.clone(), cover: track.cover_large.clone(), start: start_ms / 1000, end: (start_ms + track.ms as u64) / 1000 } }
+    fn new(track: &Track, start_ms: u64) -> Song {
+        let (mut artist, mut name) = (track.artist_names(), track.name.clone());
+        if artist.is_empty() && let Some((who, what)) = track.name.split_once(" - ") { (artist, name) = (who.trim().into(), what.trim().into()); } // so files are often called
+        Song { name, artist, album: track.album.name.clone(), start: start_ms / 1000, end: (start_ms + track.ms as u64) / 1000 }
+    }
     /// The clock of a file runs a little unevenly: that is no other place in the song.
-    fn same(&self, other: &Song) -> bool { self.name == other.name && self.artist == other.artist && self.cover == other.cover && self.start.abs_diff(other.start) < 2 && self.end.abs_diff(other.end) < 2 }
+    fn same(&self, other: &Song) -> bool { self.name == other.name && self.artist == other.artist && self.start.abs_diff(other.start) < 2 && self.end.abs_diff(other.end) < 2 }
 }
 
 #[derive(Default)]
@@ -90,7 +94,7 @@ fn message(song: Option<&Song>, twin: Option<&Track>) -> Value {
     json!({ "cmd": "SET_ACTIVITY", "nonce": "1", "args": { "pid": std::process::id(), "activity": song.map(|s| {
         let mut activity = json!({ "type": 2, "details": fitting(&s.name), "timestamps": { "start": s.start, "end": s.end }, "buttons": [{ "label": "Rustify на GitHub", "url": PAGE }] }); // "listens to"
         if !s.artist.is_empty() { activity["state"] = fitting(&s.artist).into(); }
-        let cover = if s.cover.starts_with("https://") { &s.cover } else { twin.map_or("", |t| t.cover_large.as_str()) };
+        let cover = twin.map_or("", |t| t.cover_large.as_str());
         let album = if s.album.is_empty() { twin.map_or("", |t| t.album.name.as_str()) } else { &s.album };
         if !cover.is_empty() { activity["assets"]["large_image"] = cover.into(); }
         if !cover.is_empty() && !album.is_empty() { activity["assets"]["large_text"] = fitting(album).into(); }
@@ -157,10 +161,12 @@ mod tests {
 
     #[test]
     fn a_song_is_told_as_discord_wants_it() {
-        let track = Track { name: "Я".into(), artists: vec![named("Кто", "")], cover_large: "rustify:local:1:cover".into(), ms: 100_000, local: true, ..Default::default() };
+        let track = Track { name: "Я".into(), artists: vec![named("Кто", "")], ms: 100_000, local: true, ..Default::default() };
         let song = Song::new(&track, 1_800_000_000_500);
         let plain = message(Some(&song), None)["args"]["activity"].clone();
         assert_eq!(plain, json!({ "type": 2, "details": "Я\u{200b}", "state": "Кто", "timestamps": { "start": 1_800_000_000, "end": 1_800_000_100 }, "buttons": [{ "label": "Rustify на GitHub", "url": "https://github.com/Midasikkk/Rustify" }] }));
+        let file = |name: &str| { let song = Song::new(&Track { name: name.into(), ..Default::default() }, 0); (song.artist, song.name) };
+        assert_eq!((file("Кто - Что - 2"), file("Что-то")), (("Кто".into(), "Что - 2".into()), (String::new(), "Что-то".into())));
         assert!(message(None, None)["args"]["activity"].is_null() && fitting(&"ж".repeat(200)).chars().count() == 128);
         assert!(message(Some(&Song { artist: String::new(), ..song.clone() }), None)["args"]["activity"].get("state").is_none());
         assert!(song.same(&Song { start: song.start + 1, end: song.end + 1, ..song.clone() }) && !song.same(&Song { start: song.start + 5, ..song.clone() }));
@@ -169,13 +175,12 @@ mod tests {
     #[test]
     fn the_cover_and_the_links_are_those_of_the_same_song() {
         let twin = Track { uri: "spotify:track:1".into(), name: "Song".into(), artists: vec![named("Other", "spotify:artist:2"), named("Who", "spotify:artist:3")], album: named("Album", "spotify:album:4"), cover_large: "https://i.scdn.co/image/5".into(), ..Default::default() };
-        let song = Song { name: "song".into(), artist: "WHO, Somebody".into(), album: String::new(), cover: "rustify:local:1:cover".into(), start: 1, end: 2 };
+        let song = Song { name: "song".into(), artist: "WHO, Somebody".into(), album: String::new(), start: 1, end: 2 };
         assert!(is_same(&song, &twin) && !is_same(&Song { name: "song (remix)".into(), ..song.clone() }, &twin) && !is_same(&Song { artist: "Whoever".into(), ..song.clone() }, &twin));
         let got = message(Some(&song), Some(&twin))["args"]["activity"].clone();
         assert_eq!(got["assets"], json!({ "large_image": "https://i.scdn.co/image/5", "large_text": "Album", "large_url": "https://open.spotify.com/album/4" }));
         assert_eq!((&got["details_url"], &got["state_url"]), (&json!("https://open.spotify.com/track/1"), &json!("https://open.spotify.com/artist/2")));
-        let own = message(Some(&Song { cover: "https://a.b/c.jpg".into(), album: "Mine".into(), ..song }), Some(&twin))["args"]["activity"]["assets"].clone();
-        assert_eq!((&own["large_image"], &own["large_text"]), (&json!("https://a.b/c.jpg"), &json!("Mine")));
+        assert_eq!(message(Some(&Song { album: "Mine".into(), ..song }), Some(&twin))["args"]["activity"]["assets"]["large_text"], "Mine");
     }
 
     /// With the real Spotify, read only: whether the songs named in `RUSTIFY_SONGS` ("name|artist;…") are found.
@@ -185,7 +190,7 @@ mod tests {
         let api = crate::web_api::real::api();
         for line in std::env::var("RUSTIFY_SONGS").unwrap_or("Never Gonna Give You Up|Rick Astley".into()).split(';') {
             let (name, artist) = line.split_once('|').unwrap();
-            let song = Song { name: name.into(), artist: artist.into(), album: String::new(), cover: String::new(), start: 1, end: 2 };
+            let song = Song { name: name.into(), artist: artist.into(), album: String::new(), start: 1, end: 2 };
             let found = api.search(&format!("{name} {artist}")).unwrap().tracks;
             println!("{}", message(Some(&song), found.iter().find(|t| is_same(&song, t)))["args"]["activity"]);
         }
