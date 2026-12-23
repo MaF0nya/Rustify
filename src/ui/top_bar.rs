@@ -6,8 +6,9 @@ pub fn draw(ui: &Ui) {
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
     ui.button("dots16", (32.7, middle), 20.0, 40.0, ui.text(), Action::WindowMenu);
     if ui.s.update {
-        let area = rect(51.0, middle - 16.0, 130.0, 32.0);
-        d.text("Доступно обновление", crate::assets::style(Face::Bold, 12), area, Color(if ui.on(&Action::Update) { [0xff, 0x8a, 0x8a] } else { [0xff, 0x4d, 0x4d] }, 1.0));
+        let (area, words) = (rect(51.0, middle - 16.0, 132.0, 32.0), "Доступно обновление");
+        let [style, small] = [12, 11].map(|size| crate::assets::style(Face::Bold, size)); // Segoe UI is wider than the font of Spotify
+        d.text(words, if d.width(words, style) <= area.w { style } else { small }, area, Color(if ui.on(&Action::Update) { [0xff, 0x8a, 0x8a] } else { [0xff, 0x4d, 0x4d] }, 1.0));
         ui.hit(area, Action::Update);
     } else if ui.s.busy {
         for i in 0..8 {
