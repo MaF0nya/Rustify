@@ -190,37 +190,54 @@ impl Ring {
 
 /// Draws what moves around the cover, with its middle at a point.
 fn paint(context: &ID2D1DeviceContext, place: &Place, beat: &Beat, center: (f32, f32)) -> Result<()> {
+    if place.around == Around::Ring { return band(context, place, beat, center); }
+    const PARTS: usize = 72; // around the disc: with fewer of them corners are seen
+    // from the disc to the moving line, and how dense the light is there; it begins softly, half a pixel under the edge of the disc, so that nothing is seen between them
+    const STEPS: [(f32, f32); 4] = [(-1.0, 0.0), (0.0, 0.92), (0.5, 0.69), (1.0, 0.0)];
+    let still = place.still();
+    let ways: [(f32, f32, f32); PARTS] = std::array::from_fn(|n| { let angle = n as f32 / PARTS as f32 * TAU; let (x, y) = angle.sin_cos(); (x, y, line(place.around, beat, still, angle) - still) });
+    let rows = STEPS.map(|(step, _)| ways.map(|(x, y, far)| { let r = if step < 0.0 { still - 1.0 } else { still + far * step }; (center.0 + r * x, center.1 - r * y) }));
+    let color = STEPS.map(|(_, light)| place.color.fade(light).d2d());
+    let mut patches = Vec::with_capacity(PARTS * (STEPS.len() - 1));
+    for n in 1..STEPS.len() {
+        for part in 0..PARTS {
+            let next = (part + 1) % PARTS;
+            let (a, b, c, d) = (rows[n - 1][part], rows[n - 1][next], rows[n][part], rows[n][next]);
+            let at = |out: f32, along: f32| { let mix = |a: f32, b: f32, c: f32, d: f32| { let (near, far) = (a + (b - a) * along / 3.0, c + (d - c) * along / 3.0); near + (far - near) * out / 3.0 }; Vector2 { X: mix(a.0, b.0, c.0, d.0), Y: mix(a.1, b.1, c.1, d.1) } };
+            let edge = D2D1_PATCH_EDGE_MODE_ALIASED;
+            patches.push(D2D1_GRADIENT_MESH_PATCH {
+                point00: at(0.0, 0.0), point01: at(0.0, 1.0), point02: at(0.0, 2.0), point03: at(0.0, 3.0), point10: at(1.0, 0.0), point11: at(1.0, 1.0), point12: at(1.0, 2.0), point13: at(1.0, 3.0),
+                point20: at(2.0, 0.0), point21: at(2.0, 1.0), point22: at(2.0, 2.0), point23: at(2.0, 3.0), point30: at(3.0, 0.0), point31: at(3.0, 1.0), point32: at(3.0, 2.0), point33: at(3.0, 3.0),
+                color00: color[n - 1], color03: color[n - 1], color30: color[n], color33: color[n],
+                topEdgeMode: edge, leftEdgeMode: edge, bottomEdgeMode: edge, rightEdgeMode: edge,
+            });
+        }
+    }
+    unsafe { let context: ID2D1DeviceContext2 = context.cast()?; context.DrawGradientMesh(&context.CreateGradientMesh(&patches)?); }
+    Ok(())
+}
+
+/// The ring: what is between a circle and the moving line.
+fn band(context: &ID2D1DeviceContext, place: &Place, beat: &Beat, center: (f32, f32)) -> Result<()> {
     const POINTS: usize = 144;
-    let ring = place.around == Around::Ring;
-    let still = place.still() * if ring { 1.0 + SWELL * beat.bass } else { 1.0 };
-    let shape = |far: f32| -> Result<ID2D1PathGeometry> { unsafe {
+    let still = place.still() * (1.0 + SWELL * beat.bass);
+    unsafe {
         let shape: ID2D1PathGeometry = context.GetFactory()?.CreatePathGeometry()?.cast()?;
         let pen = shape.Open()?;
         for moving in [false, true] {
-            let points: Vec<Vector2> = (0..POINTS).map(|n| {
+            let points: [Vector2; POINTS] = std::array::from_fn(|n| {
                 let angle = n as f32 / POINTS as f32 * TAU;
-                // half a pixel under the edge of the disc, so that nothing is seen between them
-                let r = if moving { still + (line(place.around, beat, still, angle) - still) * far } else if ring { still } else { still - 0.5 };
+                let r = if moving { line(place.around, beat, still, angle) } else { still };
                 Vector2 { X: center.0 + r * angle.sin(), Y: center.1 - r * angle.cos() }
-            }).collect();
+            });
             pen.BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
             pen.AddLines(&points[1..]);
             pen.EndFigure(D2D1_FIGURE_END_CLOSED);
         }
         pen.Close()?;
-        Ok(shape)
-    } };
-    unsafe {
-        if ring { let brush = context.CreateSolidColorBrush(&place.color.d2d(), None)?; context.FillGeometry(&shape(1.0)?, &brush, None); return Ok(()); }
-        // the same shape again and again, each time a bit larger: the light is dense at the disc and fades out towards the moving line
-        let count = (still * REACH / 2.5).clamp(9.0, 28.0).round(); // a large cover needs more of them, or the steps are seen
-        for n in 1..=count as usize {
-            let part = n as f32 / count;
-            let brush = context.CreateSolidColorBrush(&place.color.fade(1.0 - (1.0 - 0.32 * (1.0 - 0.55 * part)).powf(9.0 / count)).d2d(), None)?;
-            context.FillGeometry(&shape(part)?, &brush, None);
-        }
-        Ok(())
+        context.FillGeometry(&shape, &context.CreateSolidColorBrush(&place.color.d2d(), None)?, None);
     }
+    Ok(())
 }
 
 /// The light behind it: strongest at the circle that stands still, from there outwards it fades, and inwards down to `inner` of it.
