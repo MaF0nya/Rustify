@@ -138,7 +138,7 @@ pub fn take(folder: &Path, paths: &[PathBuf], now: u64, keep: impl Fn(&str, &[u8
         let (artist, name) = if !name.is_empty() { (artist, name) } else { stem.split_once(" - ").filter(|_| artist.is_empty()).map_or((artist, stem.clone()), |(a, t)| (a.trim().into(), t.trim().into())) };
         let cover = cover.map_or(String::new(), |bytes| { let address = format!("{uri}:cover"); keep(&address, &bytes); address });
         let artists = if artist.is_empty() { vec![] } else { vec![Named { name: artist, uri: String::new() }] };
-        taken.songs.push(Song { track: Track { uri, name, artists, cover: cover.clone(), cover_large: cover, ms, local: true, added_at: date(now / 1000 + n as u64), ..Default::default() }, file: to.clone() });
+        taken.songs.push(Song { track: Track { uri, name, artists, cover: cover.clone(), cover_large: cover, ms, local: true, playable: true, added_at: date(now / 1000 + n as u64), ..Default::default() }, file: to.clone() });
         taken.moved.insert(file.clone(), to);
     }
     taken
@@ -206,6 +206,7 @@ mod tests {
         assert_eq!([read(to.join("Кто - Что.mp3")), read(to.join("Кто - Что (2).mp3")), read(to.join("b.flac"))], ["old", "new", "b"]);
         assert_eq!((from.join("Кто - Что.mp3").exists(), from.join("album/b.flac").exists(), from.join("album/cover.jpg").exists(), from.join("note.txt").exists()), (false, false, true, true));
         assert_eq!((taken.songs.len(), taken.failed, taken.moved.len()), (2, 1, 2));
+        assert!(taken.songs.iter().all(|s| s.track.local && s.track.playable));
         assert_eq!((taken.songs[0].track.name.as_str(), taken.songs[1].track.name.as_str()), ("Что", "b"));
         std::fs::remove_dir_all(&base).unwrap();
     }
