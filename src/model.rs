@@ -58,16 +58,26 @@ impl Change {
 pub const LIKED: &str = "liked";
 
 /// Whether Spotify can be asked to play this list. Others, as `spotify:webapi:…`, are only names for what plays just now.
-pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate::own::OWN || ["playlist", "album", "artist", "show"].iter().any(|kind| context.starts_with(&format!("spotify:{kind}:"))) || context.ends_with(":collection") }
+pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate::own::OWN || context.starts_with(crate::mixes::MIX) || ["playlist", "album", "artist", "show"].iter().any(|kind| context.starts_with(&format!("spotify:{kind}:"))) || context.ends_with(":collection") }
 
 /// Something with a cover that can be opened: a playlist, an album, an artist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card { pub uri: String, pub name: String, pub below: String, pub cover: String, pub year: String, pub round: bool, pub mine: String }
 
 /// What the home page shows besides the playlists and the last songs. `heard`: the lists that were played last, on any device, also the ones that Spotify makes for the user.
+/// `mixes`: the ones Spotify has made for the user, as far as they were seen here; `fresh`: artists the user may like, found on `day`.
 /// `closed`: the sign-in is an older one and does not allow to see the artists and songs that are played most.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Shelves { pub heard: Vec<Card>, pub artists: Vec<Card>, pub albums: Vec<Card>, pub top: Vec<Track>, pub closed: bool }
+pub struct Shelves { pub heard: Vec<Card>, pub artists: Vec<Card>, pub albums: Vec<Card>, pub top: Vec<Track>, pub closed: bool,
+    #[serde(default)] pub mixes: Vec<Card>, #[serde(default)] pub fresh: Vec<Card>, #[serde(default)] pub day: String }
+impl Shelves {
+    /// Keeps a mix that Spotify has made for the user, so that it is found again when it was not played for long.
+    pub fn keep_mix(&mut self, card: &Card) {
+        if !crate::mixes::is_made(&card.uri) || card.name.is_empty() { return; }
+        match self.mixes.iter_mut().find(|m| m.uri == card.uri) { Some(old) => *old = card.clone(), None => self.mixes.push(card.clone()) }
+        if self.mixes.len() > 24 { self.mixes.remove(0); }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
@@ -515,7 +525,9 @@ pub fn song() -> State {
     let heard = [(0, "Открытия недели"), (2, "Микс дня 1"), (3, "Paper Planets, радио"), (4, "Ночная дорога"), (5, "Для пробежки"), (6, "Тихий час")].iter().map(|(n, name)| card(*n, name, false)).chain([Card { uri: LIKED.into(), ..Default::default() }]).collect();
     let artists = ["Северный ветер", "Low Tide", "Тихий час", "Mira", "Second Moon"].iter().enumerate().map(|(n, name)| card(n + 2, name, true)).collect();
     let albums = ["Маяк", "Paper Planets", "Снег", "Slow Motion", "Дом у воды", "Neon"].iter().enumerate().map(|(n, name)| card(n + 2, name, false)).collect();
-    state.shelves = Shelves { heard, artists, albums, top: state.lists["demo"].tracks[2..7].to_vec(), closed: std::env::args().any(|a| a == "--closed") };
+    state.shelves = Shelves { heard, artists, albums, top: state.lists["demo"].tracks[2..7].to_vec(), closed: std::env::args().any(|a| a == "--closed"),
+        mixes: ["Daily Mix 1", "Daily Mix 2", "Discover Weekly", "Радар новинок"].iter().enumerate().map(|(n, name)| card(n + 3, name, false)).collect(),
+        fresh: ["Second Moon", "Снег", "Neon", "Маяк"].iter().enumerate().map(|(n, name)| card(n + 4, name, true)).collect(), day: String::new() };
     state.recent = state.lists["demo"].tracks[7..9].to_vec();
     state
 }
@@ -603,7 +615,7 @@ mod tests {
 
     #[test]
     fn only_lasting_lists_are_started_again() {
-        assert_eq!(["spotify:playlist:a", "spotify:user:me:collection", "", "rustify:local", "spotify:webapi:38qr", "spotify:station:track:x"].map(can_start), [true, true, true, true, false, false]);
+        assert_eq!(["spotify:playlist:a", "spotify:user:me:collection", "", "rustify:local", "rustify:mix:a", "spotify:webapi:38qr", "spotify:station:track:x"].map(can_start), [true, true, true, true, true, false, false]);
     }
 
     #[test]

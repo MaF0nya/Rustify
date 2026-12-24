@@ -1,5 +1,6 @@
 //! The pages that are not a list of tracks: home, search, an artist.
 use super::*;
+use crate::mixes;
 use crate::assets::{Face, style};
 
 const HEAD: Style = style(Face::Title, 24);
@@ -97,6 +98,16 @@ pub fn home(ui: &Ui) {
     let shelves = &ui.s.shelves;
     flow(ui, |f| {
         if !shelves.heard.is_empty() { f.head(tr!("Продолжить слушать", "Keep listening"), HEAD); f.tiles(&shelves.heard); }
+        if !shelves.artists.is_empty() {
+            f.head(tr!("Миксы для тебя", "Mixes for you"), HEAD);
+            let new = Card { uri: mixes::NEW.into(), name: tr!("Открытия дня", "Discoveries of the day").into(), cover: shelves.fresh.first().map_or(String::new(), |c| c.cover.clone()), ..Default::default() };
+            let own = shelves.artists.iter().take(7).map(|a| Card { uri: format!("{}{}", mixes::MIX, a.uri.rsplit(':').next().unwrap_or("")), name: trf!("Микс: {}", "{} Mix", a.name), cover: a.cover.clone(), ..Default::default() });
+            f.tiles(&std::iter::once(new).chain(own).collect::<Vec<_>>());
+        }
+        f.head(tr!("Миксы Spotify", "Spotify's mixes"), HEAD);
+        if shelves.mixes.len() < 6 { f.note(tr!("Вставь в поиск ссылку на микс из Spotify, и он останется здесь", "Paste a link to a Spotify mix into the search to keep it here")); }
+        if !shelves.mixes.is_empty() { f.tiles(&shelves.mixes); }
+        if !shelves.fresh.is_empty() { f.head(tr!("Тебе может понравиться", "You may like"), HEAD); f.cards(&shelves.fresh, 116.0); }
         f.head(tr!("Плейлисты", "Playlists"), HEAD);
         let mut cards = vec![Card { uri: LIKED.into(), name: tr!("Любимые треки", "Liked Songs").into(), below: ui.s.me.name.clone(), ..Default::default() }];
         if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.title().into(), below: tracks(own.total), cover: own.cover.clone(), ..Default::default() }); }
@@ -104,7 +115,7 @@ pub fn home(ui: &Ui) {
         f.cards(&cards, 156.0);
         if shelves.closed {
             f.head(tr!("Любимые исполнители и треки", "Your top artists and songs"), HEAD);
-            f.note(tr!("Чтобы показать их, нужно один раз войти снова", "To see them, log in once more"));
+            f.note(tr!("Чтобы показать их и собрать миксы, войди один раз снова", "To see them and get mixes, log in once more"));
             let (words, left) = (tr!("Войти", "Log in"), columns(ui.s).left);
             if f.y > f.seen.y { front::pill(ui, words, left + ui.d.width(words, BODY_BOLD) + 40.0, f.y, true, Action::SignIn); }
             f.y += 64.0;

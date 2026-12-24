@@ -7,6 +7,7 @@ use crate::disk::FileSound;
 use crate::draw::{Draw, Rect, rect};
 use crate::listen;
 use crate::lyrics;
+use crate::mixes;
 use crate::model::*;
 use crate::motion;
 use crate::own::{self, OWN, Own};
@@ -64,7 +65,7 @@ type Reply<T> = std::result::Result<T, ApiError>;
 
 pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
-    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, left: Vec<String>, checks: Arc<AtomicUsize>, checked: Instant, sure: Option<Instant>, begun: bool, // begun: a song was started on the other device and is not heard yet; when Spotify itself has last named the song that is shown
+    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, left: Vec<String>, checks: Arc<AtomicUsize>, checked: Instant, sure: Option<Instant>, begun: bool, play_when: Option<String>, // play_when: a mix that is still being made and plays then; begun: a song was started on the other device and is not heard yet; when Spotify itself has last named the song that is shown
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
@@ -104,7 +105,7 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
@@ -724,19 +725,30 @@ impl App {
                 Event::Me(Ok(me)) => {
                     self.offline = false; self.store.keep("lists", "me", &me); self.state.me = me; self.faces(); self.own_lists(); }
                 Event::Playlists(Ok(cards)) => { self.store.keep("lists", "cards", &cards); self.state.cards = cards; self.own_lists(); }
-                Event::Recent(Ok((tracks, heard))) => { (self.state.recent, self.state.shelves.heard) = (tracks, heard); self.store.keep("lists", "shelves", &self.state.shelves); }
-                Event::Shelves(Ok(shelves)) => { self.state.shelves = Shelves { heard: std::mem::take(&mut self.state.shelves.heard), ..shelves }; self.store.keep("lists", "shelves", &self.state.shelves); }
+                Event::Recent(Ok((tracks, heard))) => { for card in &heard { self.state.shelves.keep_mix(card); } (self.state.recent, self.state.shelves.heard) = (tracks, heard); self.store.keep("lists", "shelves", &self.state.shelves); }
+                Event::Shelves(Ok(shelves)) => { let old = std::mem::take(&mut self.state.shelves);
+                    self.state.shelves = Shelves { heard: old.heard, mixes: old.mixes, fresh: old.fresh, day: old.day, ..shelves };
+                    self.store.keep("lists", "shelves", &self.state.shelves);
+                    let top = self.state.shelves.artists.clone();
+                    if self.state.shelves.day != mixes::today() && !top.is_empty() { self.ask(move |api| api.fresh(&top), Event::Fresh); }
+                }
+                Event::Fresh(Ok(fresh)) => { (self.state.shelves.fresh, self.state.shelves.day) = (fresh, mixes::today()); self.store.keep("lists", "shelves", &self.state.shelves); }
                 Event::List(uri, _, Ok(_)) if self.pending.as_ref().is_some_and(|p| p.is_of(&uri)) => {} // Spotify does not know yet what was taken out
                 Event::List(uri, asked, Ok(mut list)) => {
                     if !self.is_new(asked, &mut list) { self.soon(&uri); continue; }
                     if self.state.page == Page::List(uri.clone()) && self.state.lists.get(&uri).is_some_and(|l| l.tracks.iter().map(|t| &t.uri).ne(list.tracks.iter().map(|t| &t.uri))) { self.choose_none(); }
                     if self.state.lists.get(&uri) != Some(&list) { self.store.keep("lists", &uri, &list); }
                     for person in list.people.iter().filter(|p| p.name.is_empty()) { self.settings.people.entry(person.uri.clone()).or_default(); }
-                    self.state.lists.insert(uri, list);
+                    if mixes::is_made(&uri) {
+                        self.state.shelves.keep_mix(&Card { uri: uri.clone(), name: list.name.clone(), cover: list.cover.clone(), ..Default::default() });
+                        self.store.keep("lists", "shelves", &self.state.shelves);
+                    }
+                    self.state.lists.insert(uri.clone(), list);
                     self.faces();
                     self.find_files();
                     self.order_rows();
                     self.find_next();
+                    if self.play_when.take_if(|w| *w == uri).is_some() { self.play_list(&uri); }
                 }
                 Event::List(uri, _, Err(ApiError::Http(404 | 403, _))) if !self.state.lists.contains_key(&uri) => {
                     let card = self.state.cards.iter().chain(&self.state.found.playlists).chain(&self.state.shelves.heard).find(|c| c.uri == uri).cloned().unwrap_or_default();
@@ -767,7 +779,8 @@ impl App {
                 Event::Cover(uri, picture) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(picture); },
                 Event::Themes => { self.read_theme(); if self.state.page == Page::Setup { self.fill_setup(); } }
                 Event::Update => self.state.update = true,
-                Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::Shelves(Err(e)) | Event::List(_, _, Err(e)) | Event::Edited(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
+                Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::Shelves(Err(e)) | Event::Fresh(Err(e)) | Event::List(_, _, Err(e)) | Event::Edited(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
+                    self.play_when = None;
                     if e == ApiError::SignIn && self.state.signed_in { self.state.signed_in = false; }
                     if e == ApiError::Offline {
                         unsafe { SetTimer(Some(self.window), RETRY, 20_000, None); }
@@ -1053,6 +1066,7 @@ impl App {
     fn set_context(&mut self, mut context: String) {
         if !context.is_empty() && context == self.liked_name { context = context_of(LIKED, &self.state.me.uri); }
         if context.is_empty() || self.state.now.context == context { return; }
+        if self.state.now.context.starts_with(mixes::MIX) && !can_start(&context) { return; } // Spotify knows only single songs of it
         if context.contains(":playlist:") && !self.state.lists.contains_key(&context) && let Some(list) = self.store.read("lists", &context) { self.state.lists.insert(context.clone(), list); self.find_files(); }
         self.state.now.context = context;
         self.send(Command::GetQueue);
@@ -1176,7 +1190,11 @@ impl App {
             self.resume = uri.map(|uri| (uri, ms));
             return self.send(Command::GetQueue); // any command makes it try again
         }
-        self.play(move |api, device| match &uri { Some(uri) if context.is_empty() => api.play_tracks(std::slice::from_ref(uri), ms, device), uri => api.play(&context, uri.as_deref(), ms, device) });
+        let songs: Vec<String> = match (&uri, self.state.lists.get(&context)) {
+            (Some(uri), Some(list)) if context.starts_with(mixes::MIX) => std::iter::once(uri).chain(list.tracks.iter().map(|t| &t.uri).skip_while(|u| *u != uri).skip(1)).cloned().collect(),
+            _ => uri.iter().cloned().collect(),
+        };
+        self.play(move |api, device| match &uri { Some(_) if context.is_empty() || context.starts_with(mixes::MIX) => api.play_tracks(&songs, ms, device), uri => api.play(&context, uri.as_deref(), ms, device) });
     }
 
     fn play_file(&mut self, file: &std::path::Path, ms: u32) {
@@ -1238,6 +1256,13 @@ impl App {
     /// Starts a list: a random song with the shuffle, else the first one that is shown.
     fn play_list(&mut self, uri: &str) {
         let context = context_of(uri, &self.state.me.uri);
+        self.play_when = None;
+        if uri.starts_with(mixes::MIX) && !self.state.lists.contains_key(uri) && let Some(list) = self.store.read("lists", uri) { self.state.lists.insert(uri.into(), list); }
+        if uri.starts_with(mixes::MIX) && self.state.lists.get(uri).is_none_or(|l| l.snapshot != mixes::today()) && self.fetched.get(uri).is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            self.play_when = Some(uri.into());
+            self.say(tr!("Собираю микс", "Making the mix"));
+            return self.refresh(uri);
+        }
         let Some(list) = self.state.lists.get(uri) else { return self.start(context, None, 0) };
         let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
         let good: Vec<&Track> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t)).collect();
@@ -1371,6 +1396,10 @@ impl App {
     pub fn search(&mut self) {
         unsafe { let _ = KillTimer(Some(self.window), TYPED); }
         let words = self.state.typed(Field::Search).trim().to_string();
+        if let Some(uri) = mixes::from_link(&words) {
+            self.state.inputs.remove(&Field::Search);
+            return self.act(Action::Open(uri));
+        }
         if words.is_empty() { self.state.found = Found::default(); self.dirty = true; } else if words != self.state.found.words { self.ask(move |api| api.search(&words), Event::Found); }
     }
 
@@ -1737,7 +1766,7 @@ impl App {
                 let (uri, own) = (list.uri.clone(), list.mine);
                 let mut items = vec![(tr!("Создать микс", "Create mix"), "mix16", false, Action::Mix)];
                 if own { items.extend([(tr!("Добавить треки", "Add tracks"), "plus16", false, Action::Add), (tr!("Найти дубли", "Find duplicates"), "search16", false, Action::Doubles), (tr!("Название и сведения", "Name and details"), "pencil16", false, Action::Details)]); }
-                if uri != LIKED { items.push((tr!("Копировать ссылку", "Copy link"), "link16", false, Action::Copy(uri))); }
+                if uri.starts_with("spotify:") { items.push((tr!("Копировать ссылку", "Copy link"), "link16", false, Action::Copy(uri))); }
                 self.open_menu(items);
             },
             Action::ListArrow => if let Some(list) = self.state.list() {

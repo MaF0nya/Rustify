@@ -12,6 +12,7 @@ mod draw;
 mod fall;
 mod listen;
 mod lyrics;
+mod mixes;
 mod model;
 mod motion;
 mod order;
