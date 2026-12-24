@@ -11,7 +11,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, IShellLinkW, PropertiesSystem::IPropertyStore, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Downloads, IShellLinkW, PropertiesSystem::IPropertyStore, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -69,6 +69,20 @@ fn make(folder: &Path) -> std::result::Result<(), String> {
     good.map_err(|_| trf!("В папку {} нельзя записать, выбери другую", "Can't write to {}, choose another folder", folder.display()))
 }
 
+const INVITATION: &str = "Rustify-invite-";
+/// A Client ID as Spotify writes it.
+pub fn is_client(words: &str) -> bool { words.len() == 32 && words.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
+/// The Client ID of the friend in the name of the file; a browser may have put a number behind it.
+fn invited(file: &Path) -> Option<String> { file.file_name()?.to_str()?.split_once(INVITATION)?.1.get(..32).filter(|w| is_client(w)).map(str::to_string) }
+
+/// The program itself under a name that carries the Client ID, so that a friend needs no Spotify app of their own.
+pub fn invitation(client: &str) -> std::io::Result<PathBuf> {
+    let folder = if cfg!(feature = "demo") { std::env::temp_dir() } else { crate::disk::known(&FOLDERID_Downloads).unwrap_or_else(std::env::temp_dir) };
+    let file = folder.join(format!("{INVITATION}{client}.exe"));
+    std::fs::copy(std::env::current_exe()?, &file)?;
+    Ok(file)
+}
+
 /// Puts the program where the user wants it, or a newer one in the place of an older, and starts it.
 pub fn install(plan: &Install, place: &str, cache: &str) -> std::result::Result<(), String> {
     let old = plan.found.as_ref().map(PathBuf::from);
@@ -87,9 +101,15 @@ pub fn install(plan: &Install, place: &str, cache: &str) -> std::result::Result<
         let _ = std::fs::remove_file(&aside);
         let _ = std::fs::rename(&program, &aside);
         std::fs::copy(std::env::current_exe()?, &program)?;
+        let friend = invited(&std::env::current_exe()?);
+        if old.is_some() && let Some(friend) = &friend {
+            let store = Store { folder: home.join("data") };
+            let settings = store.settings();
+            if settings.client.is_empty() { store.keep_settings(&Settings { guest: true, client: friend.clone(), ..settings }); }
+        }
         if old.is_none() {
             let store = Store { folder: home.join("data") };
-            store.keep_settings(&Settings { english: crate::words::english(), ..Default::default() });
+            store.keep_settings(&Settings { english: crate::words::english(), guest: friend.is_some(), client: friend.unwrap_or_default(), ..Default::default() });
             if let Some(cache) = &cache { std::fs::create_dir_all(home.join("soloist"))?; std::fs::write(home.join("soloist").join(crate::soloist::CACHE), cache.display().to_string())?; }
         }
         refresh(&home)?;
@@ -292,6 +312,13 @@ fn unpack(woff2: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_friend_is_known_by_the_name_of_the_file() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for name in [format!("Rustify-invite-{id}.exe"), format!("Rustify-invite-{id} (1).exe")] { assert_eq!(invited(&Path::new("C:/Downloads").join(name)), Some(id.into())); }
+        for name in ["Rustify-Setup.exe", "Rustify-invite-.exe", "Rustify-invite-кто-то-там-очень-длинное-имя.exe"] { assert_eq!(invited(Path::new(name)), None); }
+    }
 
     #[test]
     fn drawings_are_found_in_both_kinds_of_letters() {

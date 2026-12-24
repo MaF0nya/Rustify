@@ -177,6 +177,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
             WM_CAPTURECHANGED => { with(|app| app.put_back()); DONE }
             work::WAKE => { with(|app| app.events()); DONE }
             work::BEAT => { with(|app| app.beat()); DONE }
+            WM_CLIPBOARDUPDATE => { with(|app| app.take_copied()); DONE }
             WM_SETFOCUS => { with(|app| app.focus()); DONE }
             WM_KILLFOCUS => { with(|app| app.leave()); DONE }
             WM_POWERBROADCAST if a.0 as u32 == PBT_APMRESUMEAUTOMATIC => { SetTimer(Some(window), app::RETRY, 5000, None); LRESULT(1) }
@@ -239,7 +240,7 @@ fn run() -> Result<()> {
         if live { system::open_log(&folder.join("data/rustify.log")); fall::watch(&folder); }
         if !setup::own(&folder) { let _ = setup::refresh(&folder); setup::looks(&folder); }
         let settings = if live { store.settings() } else { Default::default() };
-        words::choose(settings.english);
+        words::choose(settings.english || cfg!(feature = "demo") && has("--english"));
         // the first time the window stands in the middle of the main screen: a place on no screen is moved there
         let grown = |n: i32| n * GetDpiForSystem() as i32 / 96;
         let [left, top, right, bottom] = settings.place.unwrap_or([100_000, 0, 100_000 + grown(960), grown(1032)]);

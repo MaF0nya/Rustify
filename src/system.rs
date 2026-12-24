@@ -69,7 +69,7 @@ pub fn keep_secret(name: &str, secret: &str) {
 }
 
 /// Opens a page in the browser or a folder in the Explorer.
-pub fn open(what: &str) { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL); } }
+pub fn open(what: &str) { if trial() { return; } unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL); } }
 
 static LOG: std::sync::Mutex<Option<(std::fs::File, std::time::Instant)>> = std::sync::Mutex::new(None);
 
@@ -100,7 +100,33 @@ pub fn watch(folder: &std::path::Path, changed: impl Fn() + Send + 'static) {
 
 const TEXT: u32 = 13; // CF_UNICODETEXT
 
+/// The trials neither touch the real clipboard nor open anything.
+fn trial() -> bool { cfg!(feature = "demo") && std::env::var_os("RUSTIFY_COPIED").is_some() }
+
+/// Puts a file into the clipboard, as the Explorer does.
+pub fn copy_file(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::DROPFILES;
+    if trial() { return true; }
+    let units: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let head = size_of::<DROPFILES>();
+    unsafe {
+        if OpenClipboard(None).is_err() { return false; }
+        let _ = EmptyClipboard();
+        let done = GlobalAlloc(GMEM_MOVEABLE, head + units.len() * 2).is_ok_and(|memory| {
+            let start = GlobalLock(memory) as *mut u8;
+            (start as *mut DROPFILES).write_unaligned(DROPFILES { pFiles: head as u32, fWide: true.into(), ..Default::default() });
+            std::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, start.add(head), units.len() * 2);
+            let _ = GlobalUnlock(memory);
+            SetClipboardData(15, Some(HANDLE(memory.0))).is_ok() // CF_HDROP
+        });
+        let _ = CloseClipboard();
+        done
+    }
+}
+
 pub fn copy(text: &str) {
+    if trial() { return; }
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         if OpenClipboard(None).is_err() { return; }
@@ -116,6 +142,28 @@ pub fn copy(text: &str) {
 
 /// Whether a password manager has copied it.
 pub fn copied_secretly() -> bool { unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))).is_ok() } }
+
+/// The page from which the browser copied it; the ones that are built on Chromium tell it, Firefox does not.
+pub fn copied_from() -> String {
+    #[cfg(feature = "demo")]
+    if trial() { return std::env::var("RUSTIFY_COPIED_FROM").unwrap_or_default(); }
+    unsafe {
+        if OpenClipboard(None).is_err() { return String::new(); }
+        let page = GetClipboardData(RegisterClipboardFormatW(w!("Chromium internal source URL"))).ok().map(|data| {
+            let memory = HGLOBAL(data.0);
+            let bytes = std::slice::from_raw_parts(GlobalLock(memory) as *const u8, GlobalSize(memory)).to_vec();
+            let _ = GlobalUnlock(memory);
+            address(&bytes)
+        });
+        let _ = CloseClipboard();
+        page.unwrap_or_default()
+    }
+}
+/// An address has only plain letters: with two bytes for each every other one is zero.
+fn address(bytes: &[u8]) -> String {
+    let step = if bytes.get(1) == Some(&0) { 2 } else { 1 };
+    bytes.iter().step_by(step).take_while(|b| **b != 0).map(|b| *b as char).collect()
+}
 
 pub fn paste() -> String {
     #[cfg(feature = "demo")]
@@ -195,6 +243,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_page_of_a_copy_is_read_with_one_and_two_bytes() {
+        assert_eq!(address(b"https://a.b/c\0rest"), "https://a.b/c");
+        assert_eq!(address(&"https://a.b/c\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()), "https://a.b/c");
+        assert_eq!(address(b""), "");
+    }
+
+    #[test]
     fn a_bitmap_from_the_clipboard_becomes_a_file() {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         for (packed, masks) in [(0u32, vec![]), (3, [0xff0000u32, 0xff00, 0xff].map(u32::to_le_bytes).concat())] {
@@ -210,12 +265,14 @@ mod tests {
     #[ignore = "has to run alone"]
     fn a_copied_picture_is_found() {
         #[link(name = "user32")]
-        unsafe extern "system" { fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const u8) -> isize; fn SetProcessWindowStation(station: isize) -> i32; }
+        unsafe extern "system" { fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const u8) -> isize; fn SetProcessWindowStation(station: isize) -> i32; fn GetUserObjectInformationW(object: isize, what: i32, into: *mut u16, size: u32, needed: *mut u32) -> i32; }
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             let station = CreateWindowStationW(std::ptr::null(), 0, 0x37f, std::ptr::null());
             assert!(station != 0 && SetProcessWindowStation(station) != 0);
-            assert!(paste_picture().is_none() && paste().is_empty()); // it is another clipboard indeed
+            let mut name = [0u16; 64];
+            assert!(GetUserObjectInformationW(station, 2, name.as_mut_ptr(), 128, std::ptr::null_mut()) != 0);
+            assert!(String::from_utf16_lossy(&name).starts_with("Service-")); // it is another clipboard indeed, the user's is in WinSta0
             let put = |format: u32, bytes: &[u8]| {
                 OpenClipboard(None).unwrap();
                 EmptyClipboard().unwrap();
@@ -233,6 +290,11 @@ mod tests {
             let file = format!("{}/assets/demo.png\0\0", env!("CARGO_MANIFEST_DIR"));
             put(15, &[[20u32, 0, 0, 0, 1].map(u32::to_le_bytes).concat(), file.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat());
             good("a file");
+            assert!(copy_file(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/demo.png"))));
+            good("a file that was copied here");
+            assert_eq!(copied_from(), "");
+            put(RegisterClipboardFormatW(w!("Chromium internal source URL")), &"https://a.b/c\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+            assert_eq!(copied_from(), "https://a.b/c");
         }
     }
 

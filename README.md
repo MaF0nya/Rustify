@@ -38,8 +38,8 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 
 1. Download [Rustify-Setup.exe](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe) and run it. The program is not signed, so Windows may show a warning: "More info" → "Run anyway". The install window lets you choose the program folder, where cached music is kept, a desktop shortcut and starting with Windows
 2. Press "Open the site", create a Soloist key, copy it and come back: Rustify fills it in by itself. The key stays on your computer
-3. If a friend sent you an invitation, copy the message, come back to Rustify and press "Log in". If not, press "Open the site" and create an app: any name without the word Spotify, redirect URI `http://127.0.0.1:8989/login` (already copied), Web API checked. Copy its Client ID and come back, the login starts by itself
-   You can invite a friend in the settings, on the "App" tab. Spotify allows up to five people for one app
+3. If you installed Rustify from a friend's invitation file, just agree to the login in the browser. If not, press "Open the site" and create an app: any name without the word Spotify, redirect URI `http://127.0.0.1:8989/login` (already copied), Web API checked. Copy its Client ID and come back, the login starts by itself
+   You can invite a friend in the settings, on the "App" tab: Rustify makes a file for them and opens the page where you add the email of their Spotify. Spotify allows up to five people for one app
 4. Open Spotify on this computer or on a phone in the same network, press the devices icon and choose Rustify. You only do this once: this is how Spotify lets Rustify play music
 
 When a new version is out, a red line "Update available" appears at the top. Click it and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".

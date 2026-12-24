@@ -38,13 +38,14 @@ fn write(file: &Path, bytes: &[u8]) {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    pub guest: bool, // the Client ID came with the invitation of a friend
     pub client: String, pub theme: String, pub quality: u8, pub volume: u8, pub place: Option<[i32; 4]>, pub maximized: bool, pub page: String, pub folded: bool,
     pub people: BTreeMap<String, String>, pub orders: BTreeMap<String, Sort>, pub columns: [bool; 5], pub fade: u16, pub keys: [Option<Combo>; 6], pub around: Around, pub stars_beat: bool, pub strip: Option<[i32; 2]>,
     pub english: bool,
     pub discord_all: bool, // else only files are told to Discord: it has the songs of Spotify from Spotify itself
 }
 impl Default for Settings {
-    fn default() -> Settings { Settings { client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true], fade: 800, keys: COMBOS, around: Around::Glow, stars_beat: true, strip: None, discord_all: false, english: false } }
+    fn default() -> Settings { Settings { guest: false, client: String::new(), theme: "Звёздная ночь".into(), quality: 4, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true], fade: 800, keys: COMBOS, around: Around::Glow, stars_beat: true, strip: None, discord_all: false, english: false } }
 }
 
 impl Settings {
@@ -57,6 +58,7 @@ impl Settings {
                 ("people", id) => { s.people.insert(id.into(), value.into()); }
                 ("orders", uri) => if let Some(sort) = Sort::parse(value) { s.orders.insert(uri.into(), sort); },
                 (_, "client") => s.client = value.into(),
+                (_, "guest") => s.guest = value == "yes",
                 (_, "theme") => s.theme = value.into(),
                 (_, "quality") => s.quality = value.parse().unwrap_or(4),
                 (_, "volume") => s.volume = value.parse().unwrap_or(50).min(100),
@@ -82,6 +84,7 @@ impl Settings {
         let place = self.place.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" "));
         let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nlyrics = {}\ncolumns = {}\naround = {}\nstars_beat = {}\ndiscord = {}\nfade = {}\nstrip = {}\nlanguage = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, if self.folded { "folded" } else { "open" },
             Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "), self.around.key(), if self.stars_beat { "on" } else { "off" }, if self.discord_all { "all" } else { "files" }, self.fade, self.strip.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" ")), if self.english { "en" } else { "ru" });
+        if self.guest { text.insert_str(0, "guest = yes\n"); }
         for (id, name) in &self.people { text += &format!("{id} = {name}\n"); }
         text += "\n[keys]\n";
         for (key, combo) in KEYS.iter().zip(self.keys) { text += &format!("{key} = {}\n", combo.map_or("off".into(), |(with, key)| format!("{with} {key}"))); }
@@ -97,7 +100,7 @@ mod tests {
 
     #[test]
     fn settings_survive() {
-        let mut s = Settings { client: "abc".into(), place: Some([2880, 0, 3840, 1032]), folded: true, page: "spotify:playlist:p".into(), volume: 7, ..Default::default() };
+        let mut s = Settings { guest: true, client: "abc".into(), place: Some([2880, 0, 3840, 1032]), folded: true, page: "spotify:playlist:p".into(), volume: 7, ..Default::default() };
         s.people.insert("id1".into(), "*_*".into());
         s.people.insert("id2".into(), String::new());
         s.orders.insert("spotify:playlist:p".into(), Sort { by: Order::Added, turned: true });

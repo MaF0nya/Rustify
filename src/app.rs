@@ -66,7 +66,7 @@ type Reply<T> = std::result::Result<T, ApiError>;
 
 pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
-    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, left: Vec<String>, checks: Arc<AtomicUsize>, checked: Instant, sure: Option<Instant>, begun: bool, play_when: Option<String>, site: bool, taken: String, // site: a page of Spotify's site was opened for a step of the first start; taken: what was copied last and is used already; play_when: a mix that is still being made and plays then; begun: a song was started on the other device and is not heard yet; when Spotify itself has last named the song that is shown
+    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, left: Vec<String>, checks: Arc<AtomicUsize>, checked: Instant, sure: Option<Instant>, begun: bool, play_when: Option<String>, taken: String, // what was copied last and is used already play_when: a mix that is still being made and plays then; begun: a song was started on the other device and is not heard yet; when Spotify itself has last named the song that is shown
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
@@ -106,7 +106,7 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, site: false, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
@@ -146,6 +146,7 @@ impl App {
         self.sound = Some(Sound::start(self.folder.join("soloist"), self.settings.quality, move |heard| post.send(Event::Sound(heard))));
         self.state.no_key = !crate::soloist::has_key(&self.folder.join("soloist"));
         self.state.first = self.state.no_key;
+        self.state.guest = self.settings.guest;
         self.panel = Panel::new(self.window, &self.post).ok();
         if !crate::setup::own(&self.folder) { let post = self.post.clone(); crate::update::watch(self.folder.clone(), move || post.send(Event::Update)); }
         let post = self.post.clone();
@@ -728,7 +729,7 @@ impl App {
                 Event::Playlists(Ok(cards)) => { self.store.keep("lists", "cards", &cards); self.state.cards = cards; self.own_lists(); }
                 Event::Recent(Ok((tracks, heard))) => { for card in &heard { self.state.shelves.keep_mix(card); } (self.state.recent, self.state.shelves.heard) = (tracks, heard); self.store.keep("lists", "shelves", &self.state.shelves); }
                 Event::Shelves(Ok(shelves)) => { let old = std::mem::take(&mut self.state.shelves);
-                    self.state.shelves = Shelves { heard: old.heard, mixes: old.mixes, fresh: old.fresh, day: old.day, seen: old.seen, ..shelves };
+                    self.state.shelves = Shelves { heard: old.heard, mixes: old.mixes, fresh: old.fresh, day: old.day, seen: old.seen, renewed: old.renewed, ..shelves };
                     self.store.keep("lists", "shelves", &self.state.shelves);
                     let top = self.state.shelves.artists.clone();
                     if self.state.shelves.day != mixes::today() && !top.is_empty() { self.ask(move |api| api.fresh(&top), Event::Fresh); }
@@ -736,6 +737,7 @@ impl App {
                 Event::Mixes(cards, seen) => {
                     for card in &cards { self.state.shelves.keep_mix(card); }
                     self.state.shelves.seen = seen;
+                    if !cards.is_empty() { self.state.shelves.renewed = mixes::today(); }
                     self.store.keep("lists", "shelves", &self.state.shelves);
                 }
                 Event::Fresh(Ok(fresh)) => { (self.state.shelves.fresh, self.state.shelves.day) = (fresh, mixes::today()); self.store.keep("lists", "shelves", &self.state.shelves); }
@@ -761,7 +763,10 @@ impl App {
                     self.state.lists.insert(uri.clone(), List { uri, name: card.name, kind: "Плейлист".into(), cover: card.cover, people: vec![Named { name: card.below, uri: String::new() }], ..Default::default() });
                     self.order_rows();
                     self.say(tr!("Список треков этого плейлиста Spotify другим программам не отдаёт, но включить его можно", "Spotify doesn't share this playlist's tracks with other apps, but you can still play it"));
+                    if let Some(uri) = self.play_when.take() { self.play_list(&uri); }
                 }
+                // the songs of yesterday are better than silence
+                Event::List(uri, _, Err(_)) if mixes::is_made(&uri) && self.play_when.as_ref() == Some(&uri) => self.play_list(&uri),
                 Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
                 Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; },
                 Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
@@ -778,14 +783,15 @@ impl App {
                     self.order_rows();
                     self.find_next();
                 }
-                Event::SignedIn(Ok(())) => { self.state.signed_in = true; self.wait_for_spotify(); self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); self.fetched.remove("shelves"); let page = self.state.page.clone(); self.show(page); }
+                Event::SignedIn(Ok(false)) => {} // the user has begun anew
+                Event::SignedIn(Ok(true)) => { (self.state.signed_in, self.state.refused) = (true, false); self.stop_watching(); self.raise(); self.wait_for_spotify(); self.settings.client = self.state.typed(Field::Client).trim().to_string(); self.keep_settings(); self.account(); self.fetched.remove("shelves"); let page = self.state.page.clone(); self.show(page); }
                 Event::Picked(field, path) => self.picked(field, path),
                 Event::Installed(result) => self.installed(result),
                 Event::Taken(taken, list) => self.taken(taken, list),
                 Event::Cover(uri, picture) => if self.state.editing.as_ref().is_some_and(|e| e.0 == uri) { self.cover_from(picture); },
                 Event::Themes => { self.read_theme(); if self.state.page == Page::Setup { self.fill_setup(); } }
                 Event::Update => self.state.update = true,
-                Event::Me(Err(ApiError::Http(403, _))) => self.say(tr!("Spotify не пускает этот аккаунт: попроси друга добавить твою почту Spotify в его приложение", "Spotify doesn't let this account in: ask your friend to add your Spotify email to their app")),
+                Event::Me(Err(ApiError::Http(403, _))) if self.state.me.uri.is_empty() => (self.state.signed_in, self.state.refused) = (false, true),
                 Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::Shelves(Err(e)) | Event::Fresh(Err(e)) | Event::List(_, _, Err(e)) | Event::Edited(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
                     self.play_when = None;
                     if e == ApiError::SignIn && self.state.signed_in { self.state.signed_in = false; }
@@ -1022,8 +1028,8 @@ impl App {
                 self.stop_clock();
                 self.say(tr!("Звук прервался, запускаю заново", "The sound stopped, restarting it"));
             }
-            Heard::Key(Ok(())) => { (self.state.no_key, self.site) = (false, false); self.state.inputs.remove(&Field::Key); }
-            Heard::Key(Err(words)) => self.say(&words),
+            Heard::Key(Ok(())) => { self.state.no_key = false; self.state.inputs.remove(&Field::Key); self.after_key(); }
+            Heard::Key(Err(words)) => { self.taken.clear(); self.say(&words); }
             Heard::GaveUp => { self.here(); self.gave_up = true; self.active = false; self.stop_clock(); self.say(tr!("Звук не запускается. Нажми «играть», чтобы попробовать ещё раз", "The sound won't start. Press play to try again")); }
         }
     }
@@ -1269,6 +1275,11 @@ impl App {
         if uri.starts_with(mixes::MIX) && self.state.lists.get(uri).is_none_or(|l| l.snapshot != mixes::today()) && self.fetched.get(uri).is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.play_when = Some(uri.into());
             self.say(tr!("Собираю микс", "Making the mix"));
+            return self.refresh(uri);
+        }
+        // Spotify puts other songs into its mixes, also when they are not opened
+        if mixes::is_made(uri) && self.state.signed_in && self.fetched.get(uri).is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600)) {
+            self.play_when = Some(uri.into());
             return self.refresh(uri);
         }
         let Some(list) = self.state.lists.get(uri) else { return self.start(context, None, 0) };
@@ -1918,6 +1929,7 @@ impl App {
             Action::InstallUpdate => { self.state.ask_update = false; if crate::update::begin() { self.act(Action::Quit); } else { self.say(tr!("Обновление не запустилось, попробуй ещё раз", "The update didn't start, try again")); } }
             Action::OpenSpotify => if let Some(app) = crate::setup::spotify_app() { system::open(&app); },
             Action::Dashboard => self.open_site(),
+            Action::HaveIt => { self.watch_copies(); self.taken.clear(); self.take_copied(); }
             Action::Invite => self.invite(),
 
             Action::Minimize => unsafe { let _ = ShowWindow(self.window, SW_MINIMIZE); },

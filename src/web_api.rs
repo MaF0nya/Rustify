@@ -80,15 +80,20 @@ impl WebApi {
     }
 
     /// Opens Spotify's page with `open` and waits until the user has agreed there.
-    pub fn sign_in(&self, client: &str, open: impl Fn(&str)) -> Answer<()> {
+    pub fn sign_in(&self, client: &str, open: impl Fn(&str)) -> Answer<bool> {
         use std::io::{Read, Write};
-        let door = std::net::TcpListener::bind("127.0.0.1:8989").map_err(|_| ApiError::Http(0, tr!("порт 8989 занят другой программой", "port 8989 is used by another program").into()))?;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static LAST: AtomicUsize = AtomicUsize::new(0);
+        let mine = LAST.fetch_add(1, SeqCst) + 1;
+        let knock = || std::net::TcpListener::bind("127.0.0.1:8989");
+        let door = (0..10).find_map(|_| knock().map_err(|_| std::thread::sleep(Duration::from_millis(100))).ok()).map_or_else(knock, Ok).map_err(|_| ApiError::Http(0, tr!("порт 8989 занят другой программой", "port 8989 is used by another program").into()))?;
         let (secret, state) = (crate::system::random_text(), crate::system::random_text());
         let challenge = crate::system::base64url(&crate::system::sha256(secret.as_bytes()));
         open(&format!("{}/authorize?response_type=code&client_id={client}&redirect_uri={}&code_challenge_method=S256&code_challenge={challenge}&state={state}&scope={}", self.accounts, encode(REDIRECT), encode(SCOPES)));
         let _ = door.set_nonblocking(true);
         let end = Instant::now() + Duration::from_secs(300);
         let code = loop {
+            if LAST.load(SeqCst) != mine { return Ok(false); }
             if Instant::now() > end { return Err(ApiError::SignIn); }
             let Ok((mut guest, _)) = door.accept() else { std::thread::sleep(Duration::from_millis(200)); continue };
             let _ = (guest.set_nonblocking(false), guest.set_read_timeout(Some(Duration::from_secs(3))));
@@ -107,7 +112,7 @@ impl WebApi {
         let answer = self.exchange(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", client), ("code_verifier", &secret)])?;
         let mut access = self.access.lock().unwrap();
         access.client = client.into();
-        self.accept(&mut access, &answer)
+        self.accept(&mut access, &answer).map(|_| true)
     }
 
     pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer<Value> {
@@ -244,12 +249,13 @@ impl WebApi {
         let about: Value = serde_json::from_str(&text).ok()?;
         about["title"].is_string().then(|| Card { uri: uri.into(), name: words(&about["title"]), cover: words(&about["thumbnail_url"]), round: uri.contains(":artist:"), ..Default::default() })
     }
-    /// The mixes that the normal Spotify has shown on this computer, without the `known` ones, and up to when its files were read.
-    pub fn remembered(&self, user: &str, since: u64, known: &[String]) -> (Vec<Card>, u64) {
+    /// The mixes that the normal Spotify has shown on this computer, and up to when its files were read. The `known` ones are only asked for again with `renew`: Spotify changes their covers.
+    pub fn remembered(&self, user: &str, since: u64, known: &[String], renew: bool) -> (Vec<Card>, u64) {
         let (ids, seen) = mixes::remembered(user, since);
         let mut new: Vec<String> = ids.into_iter().map(|id| format!("spotify:playlist:{id}")).filter(|uri| !known.contains(uri)).collect();
         new.sort_by_key(|uri| mixes::rank(uri));
         new.truncate(36); // more are not shown anyway
+        if renew { new.extend_from_slice(known); }
         let cards: Vec<Card> = mixes::together(&new, |uri| self.public(uri)).into_iter().flatten().collect();
         let seen = if cards.is_empty() && !new.is_empty() { since } else { seen }; // no connection: once more the next time
         (cards, seen)
@@ -639,6 +645,19 @@ pub mod real {
     }
     pub fn gone(api: &WebApi, uri: &str) { api.call("DELETE", &format!("/me/library?uris={}", encode(uri)), None).unwrap(); }
 
+    /// Who presses the button once more, or with another Client ID, does not wait for the first try to end.
+    #[test]
+    fn a_new_sign_in_takes_the_place_of_the_old_one() {
+        let begin = Instant::now();
+        let first = std::thread::spawn(|| WebApi::at("http://127.0.0.1:9", "http://127.0.0.1:9", "", "", |_| ()).sign_in("first", |_| ()));
+        std::thread::sleep(Duration::from_millis(400));
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || WebApi::at("http://127.0.0.1:9", "http://127.0.0.1:9", "", "", |_| ()).sign_in("second", move |page| tell.send(page.to_string()).unwrap()));
+        assert_eq!(first.join().unwrap(), Ok(false));
+        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap().contains("client_id=second"));
+        assert!(begin.elapsed() < Duration::from_secs(5));
+    }
+
     /// Without the account: what the home page shows on this computer after the normal Spotify was used here.
     #[test]
     #[ignore]
@@ -646,7 +665,7 @@ pub mod real {
         let me: Card = serde_json::from_slice(&std::fs::read("data/lists/me").unwrap()).unwrap();
         let api = WebApi::at("https://api.spotify.com/v1", "https://accounts.spotify.com", "", "", |_| ());
         let begin = Instant::now();
-        let (cards, _) = api.remembered(&me.uri, 0, &[]);
+        let (cards, _) = api.remembered(&me.uri, 0, &[], false);
         let mut shelves = Shelves::default();
         for card in &cards { shelves.keep_mix(card); }
         println!("{} with a name in {} ms, shown: {:?}, without a cover: {}", cards.len(), begin.elapsed().as_millis(), shelves.mixes.iter().map(|m| &m.name).collect::<Vec<_>>(), shelves.mixes.iter().filter(|m| m.cover.is_empty()).count());
