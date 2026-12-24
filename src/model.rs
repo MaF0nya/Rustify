@@ -455,7 +455,7 @@ pub struct State {
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
     pub busy: bool, pub unfound: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
-    pub picking: bool, pub pick_at: Option<(f32, f32)>, // the user looks for the page that Rustify shall open with; where the little window for it was moved to
+    pub picking: bool, pub pick_at: Option<(f32, f32)>, // the user looks for the page that Rustify shall open with; where the little window for it was moved to: its middle and its top
     pub first: bool, pub no_key: bool, pub unpaired: bool, pub site: bool, pub refused: bool, pub guest: bool, pub hello: Option<f32>, // the first start: what Soloist still needs; a page of Spotify's site was opened for the step; the account is not allowed to use the Spotify app; that app belongs to a friend; how many seconds the greeting has lasted
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
     pub install: Option<Install>, // the window is the one of the installation

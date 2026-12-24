@@ -115,30 +115,34 @@ pub fn mate_song(ui: &Ui, friend: &Friend) {
 
 /// The little window that waits, whatever page is opened, until the user has found the one that Rustify shall open with. It can be moved.
 pub fn picks(state: &State) -> bool { state.picking && !state.mini && !state.cinema && !covered(state) && state.step().0 == 0 }
-pub fn pick_area(state: &State) -> Rect {
-    let (room, high) = (columns(state).side - 16.0, 116.0);
-    let wide = 380.0f32.min(room - 32.0);
-    let (x, y) = state.pick_at.unwrap_or(((room - wide) / 2.0 + 8.0, state.height - high - 76.0));
-    rect(x.min(state.width - wide - 8.0).max(8.0), y.min(state.height - high - 8.0).max(TOP), wide, high)
+fn pick_name(state: &State) -> &str {
+    if state.page == Page::Setup { return tr!("Зайди на страницу", "Go to a page"); }
+    Some(state.page_name()).filter(|n| !n.is_empty()).unwrap_or(tr!("Эта страница", "This page"))
+}
+/// As wide as the name of the page needs, up to the width of the page. It grows to both sides: its middle stays where it is.
+pub fn pick_area(state: &State, assets: &Assets) -> Rect { pick_place(state, assets.width(pick_name(state), BODY)) }
+fn pick_place(state: &State, words: f32) -> Rect {
+    let (room, high) = (columns(state).side - 16.0, 104.0);
+    let wide = (words.ceil() + 34.0).min(room - 32.0).max(220.0);
+    let (middle, y) = state.pick_at.unwrap_or((room / 2.0 + 8.0, state.height - high - 76.0));
+    rect((middle - wide / 2.0).min(state.width - wide - 8.0).max(8.0), y.min(state.height - high - 8.0).max(TOP), wide, high)
 }
 pub fn pick(ui: &Ui) {
-    let (d, area) = (ui.d, pick_area(ui.s));
+    let (d, area) = (ui.d, pick_area(ui.s, ui.d.assets));
     d.fill(area, 12.0, ui.t.card.into());
     d.border(area, 12.0, 1.0, ui.accent().fade(0.6));
     ui.hit(area, Action::MovePick);
-    let (x, wide, y, right) = (area.x + 20.0, area.w - 40.0, area.bottom() - 52.0, area.right() - 12.0);
+    let line = |y: f32, high: f32| rect(area.x + 12.0, area.y + y, area.w - 24.0, high);
     let ready = ui.s.page != Page::Setup;
-    d.text(tr!("Открывать при запуске", "Open at start"), SMALL, rect(x, area.y + 12.0, wide, 18.0), ui.dim());
-    let name = if !ready { tr!("Зайди на нужную страницу", "Go to the page you want") } else { Some(ui.s.page_name()).filter(|n| !n.is_empty()).unwrap_or(tr!("Эта страница", "This page")) };
-    d.text(name, NAME, rect(x, area.y + 32.0, wide, 24.0), ui.text());
-    let words = tr!("Выбрать", "Choose");
-    let next = if ready { pill(ui, words, right, y, true, Action::KeepStart) } else {
-        let off = rect(right - d.width(words, BODY_BOLD) - 40.0, y, d.width(words, BODY_BOLD) + 40.0, 40.0);
-        d.fill(off, 20.0, ui.text().fade(0.1));
-        d.text_at(words, BODY_BOLD, off, ui.dim(), Align::Center);
-        off.x - 8.0
-    };
-    pill(ui, tr!("Отмена", "Cancel"), next, y, false, Action::DropStart);
+    d.text_at(tr!("Открывать при запуске", "Open at start"), SMALL, line(10.0, 18.0), ui.dim(), Align::Center);
+    d.text_at(pick_name(ui.s), BODY, line(28.0, 22.0), ui.text(), Align::Center);
+    let row = line(58.0, 34.0);
+    let (choose, cross) = (rect(row.x, row.y, row.w - 40.0, 34.0), rect(row.right() - 34.0, row.y, 34.0, 34.0));
+    d.fill(choose, 17.0, if ready { ui.accent() } else { ui.text().fade(0.1) });
+    if ready { ui.bright_glass(choose, 17.0, &Action::KeepStart); ui.hit(choose, Action::KeepStart); }
+    d.text_at(tr!("Выбрать", "Choose"), BODY_BOLD, choose, if ready { BLACK } else { ui.dim() }, Align::Center);
+    d.fill(cross, 17.0, ui.text().fade(0.1));
+    ui.button("cross16", cross.center(), 16.0, 34.0, ui.dim(), Action::DropStart);
 }
 
 /// The quick search: a field, and what is found in the own lists.
@@ -357,10 +361,16 @@ mod tests {
         for page in [Page::Home, Page::Search, Page::Profile, Page::Setup, Page::List("spotify:album:a".into()), Page::Artist("spotify:artist:b".into())] { s.leave(page); assert!(picks(&s)); }
         for at in [None, Some((-500.0, -500.0)), Some((5000.0, 5000.0)), Some((100.0, 300.0))] {
             s.pick_at = at;
-            let area = pick_area(&s);
-            assert!(area.x >= 0.0 && area.y >= TOP && area.right() <= s.width && area.bottom() <= s.height, "{at:?}");
+            for words in [0.0, 300.0, 5000.0] {
+                let area = pick_place(&s, words);
+                assert!(area.x >= 0.0 && area.y >= TOP && area.right() <= s.width && area.bottom() <= s.height, "{at:?} {words}");
+            }
         }
-        assert_eq!((pick_area(&s).x, pick_area(&s).y), (100.0, 300.0));
+        // a long name makes it wider to both sides, a very long one only as wide as the page
+        s.pick_at = Some((300.0, 300.0));
+        let [short, long, endless] = [80.0, 300.0, 5000.0].map(|words| pick_place(&s, words));
+        assert_eq!((short.w, short.center().0, long.center().0, short.h), (220.0, 300.0, 300.0, long.h));
+        assert!(long.w >= 324.0 && long.w < endless.w && endless.w < columns(&s).side);
         // the name is known before the list has come
         s.cards = vec![Card { uri: "spotify:playlist:p".into(), name: "Mine".into(), ..Default::default() }];
         assert_eq!([LIKED, "spotify:playlist:p", "spotify:playlist:q"].map(|uri| s.name_of(&Page::List(uri.into())).is_empty()), [false, false, true]);

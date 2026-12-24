@@ -164,7 +164,7 @@ pub fn sheet_area(state: &State, assets: &Assets, n: usize) -> Option<(Rect, boo
         5 => state.finder.as_ref().map(|finder| (front::finder_area(state, finder), true)),
         6 => front::has_bar(state).then(|| (front::bar_area(state), false)),
         7 => front::away(state).map(|_| (front::away_area(state, assets), false)),
-        8 => front::picks(state).then(|| (front::pick_area(state), false)),
+        8 => front::picks(state).then(|| (front::pick_area(state, assets), false)),
         MATE => front::mate(state).map(|friend| (front::mate_area(state, assets, friend), false)),
         _ => state.menu.as_ref().map(|menu| (front::menu_area(state, assets, menu), false)),
     }
