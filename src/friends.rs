@@ -48,6 +48,7 @@ pub fn ask(agent: &ureq::Agent, server: &str, body: &Value) -> Option<Value> {
 }
 
 const ANSWER: Duration = Duration::from_secs(10);
+const SECOND: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 const SILENCE: Duration = Duration::from_secs(45); // then the server is asked whether it is still there
 
 /// Stays connected to the server and passes on what it tells by itself, or nothing when it cannot be reached. Ends after `stop`.
@@ -58,7 +59,7 @@ pub fn watch(server: &str, key: &str, stop: &AtomicBool, tell: impl Fn(Option<Va
             Some((socket, line)) => { pause = 1; listen(socket, &line, &tell); }
             None => { pause = (pause * 2).min(60); tell(None); }
         }
-        if !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_secs(pause)); }
+        if !stop.load(Ordering::Relaxed) { std::thread::sleep(SECOND * pause); }
     }
 }
 
@@ -171,10 +172,13 @@ mod tests {
     fn it_stays_connected() {
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/", door.local_addr().unwrap());
-        let server = std::thread::spawn(move || for n in 0..2 {
-            let mut socket = tungstenite::accept(door.accept().unwrap().0).unwrap();
-            socket.send(Message::text(format!("{{\"n\":{n}}}"))).unwrap();
-            socket.send(Message::text(".")).unwrap();
+        let server = std::thread::spawn(move || {
+            for n in 0..2 {
+                let mut socket = tungstenite::accept(door.accept().unwrap().0).unwrap();
+                socket.send(Message::text(format!("{{\"n\":{n}}}"))).unwrap();
+                socket.send(Message::text(".")).unwrap();
+            }
+            drop(door.accept()); // Windows would try a closed door for two seconds
         });
         let (stop, seen) = (AtomicBool::new(false), std::sync::Mutex::new(vec![]));
         watch(&address, "key", &stop, |news| { let mut seen = seen.lock().unwrap(); seen.push(news); if seen.len() == 3 { stop.store(true, Ordering::Relaxed); } });
