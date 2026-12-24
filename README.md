@@ -16,6 +16,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 - Skip parts of a song: mark the start and the end, and Rustify jumps over them from then on
 - Edit your playlists: drag and drop, multi-select, duplicate search, undo with Ctrl+Z
 - Your own files: drop music into the window, change its title and cover
+- When a phone or another device plays, Rustify shows its song and controls it, and the skipped parts are jumped over there too
 - "Listening to Rustify" status in Discord, for your own files only or for all music
 - Hotkeys that work over games, pause with a fade, a narrow always-on-top player
 - English and Russian, switched with one button at the top
