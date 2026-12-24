@@ -76,7 +76,7 @@ pub struct App {
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
-    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
+    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, unseen: bool, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<window::Stand>, before_mini: Option<window::Stand>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
@@ -114,7 +114,7 @@ impl App {
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
-            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
+            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
@@ -171,11 +171,12 @@ impl App {
 
     /// Fits the sky, and after a change of the size the interface, to the window.
     pub fn place(&mut self) -> Result<()> {
+        if self.folded() { return Ok(()); }
         let t = &self.theme;
         self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars)?;
         let size = window::client_size(self.window);
         let units = (size.0 as f32 / self.scale(), size.1 as f32 / self.scale());
-        if units != (self.state.width, self.state.height) && size.0 > 0 {
+        if size.0 > 0 && (std::mem::take(&mut self.unseen) || units != (self.state.width, self.state.height)) {
             (self.state.width, self.state.height) = units;
             self.draw()?;
         }
@@ -192,11 +193,21 @@ impl App {
         let _ = panel.show(now, self.active || self.file.is_some() || self.start_uri.is_some() || !now.playing, |address| store.bytes("pictures", address), has);
     }
 
+    /// Whether the window is only a button on the taskbar. Windows makes it 160 pixels wide then, where nothing has room.
+    fn folded(&self) -> bool { unsafe { IsIconic(self.window).as_bool() } }
+
     pub fn draw(&mut self) -> Result<()> {
+        if self.folded() {
+            // the picture is drawn when the window comes back; only the cover is kept ready, for the card of Windows too
+            (self.dirty, self.unseen) = (false, true);
+            return if self.state.width > 0.0 { self.turn() } else { Ok(()) };
+        }
         let result = self.draw_once();
         if result.is_err() {
             // the graphics driver has restarted: the pictures were in its memory
             system::log(&format!("drawing: {result:?}"));
+            #[cfg(feature = "demo")]
+            eprintln!("drawing: {result:?}"); // for tools/check.py
             self.assets.pictures.borrow_mut().clear();
             (self.disc, self.seen) = (Disc::default(), None);
             self.layers.renew(self.window, &self.assets.factory)?;

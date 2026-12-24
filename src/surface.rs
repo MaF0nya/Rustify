@@ -7,7 +7,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
 pub fn new_surface(composition: &IDCompositionDesktopDevice, width: i32, height: i32) -> Result<IDCompositionSurface> {
-    unsafe { composition.CreateSurface(width as u32, height as u32, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED) }
+    // without any size it would be refused, and everything made anew as after a restart of the graphics driver
+    unsafe { composition.CreateSurface(width.max(1) as u32, height.max(1) as u32, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED) }
 }
 
 pub fn draw_on(surface: &IDCompositionSurface, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {

@@ -45,8 +45,11 @@ def presses(seed, seconds=8):
             trace.append(done); time.sleep(.012)
             if steps % 40 == 0 and not user.SendMessageTimeoutW(window, 0, 0, 0, 2, 4000, None) and copy.poll() is None:
                 copy.kill(); raise SystemExit(f"hangs {args} {trace[-12:]}")
-        if copy.poll() is None: copy.kill()
-        elif copy.returncode: raise SystemExit(f"falls {args} code {copy.returncode} {trace[-12:]} {copy.stderr.read()[-600:].decode('utf-8', 'replace')}")
+        alive = copy.poll() is None
+        if alive: copy.kill()
+        words = copy.stderr.read().decode("utf-8", "replace")
+        if "drawing:" in words: raise SystemExit(f"cannot draw {args} {words[-300:]} {trace[-12:]}")
+        if not alive and copy.returncode: raise SystemExit(f"falls {args} code {copy.returncode} {trace[-12:]} {words[-600:]}")
         copy.wait()
     print(f"presses {' '.join(args)}: {steps} steps")
 
