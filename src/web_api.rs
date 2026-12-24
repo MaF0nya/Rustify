@@ -158,8 +158,25 @@ impl WebApi {
         }
     }
 
-    /// The account: `uri` is its id.
-    pub fn me(&self) -> Answer<Card> { let me = self.get("/me")?; Ok(Card { name: words(&me["display_name"]), uri: words(&me["id"]), cover: image(&me["images"], 64), ..Default::default() }) }
+    /// The account: `uri` is its id, `below` the large picture.
+    pub fn me(&self) -> Answer<Card> { let me = self.get("/me")?; Ok(Card { name: words(&me["display_name"]), uri: words(&me["id"]), cover: image(&me["images"], 64), below: image(&me["images"], 160), ..Default::default() }) }
+    /// What the user has played most: in the last weeks, in half a year, in about a year.
+    pub fn tops(&self, span: usize) -> Answer<Tops> {
+        let get = |what: &str| self.get(&format!("/me/top/{what}?time_range={}&limit=20", ["short_term", "medium_term", "long_term"][span]));
+        let (artists, tracks) = (get("artists")?, get("tracks")?);
+        Ok(Tops { artists: artists["items"].as_array().into_iter().flatten().map(card).collect(), tracks: tracks["items"].as_array().into_iter().flatten().map(track).collect() })
+    }
+    /// The artists the user follows.
+    pub fn followed(&self) -> Answer<Vec<Card>> {
+        let (mut all, mut after) = (Vec::new(), String::new());
+        loop {
+            let answer = self.get(&format!("/me/following?type=artist&limit=50{after}"))?;
+            let (page, next) = (&answer["artists"]["items"], words(&answer["artists"]["cursors"]["after"]));
+            all.extend(page.as_array().into_iter().flatten().map(card));
+            if next.is_empty() || page.as_array().is_none_or(Vec::is_empty) || all.len() >= 1000 { return Ok(all); }
+            after = format!("&after={next}");
+        }
+    }
 
     pub fn playlists(&self) -> Answer<Vec<Card>> { Ok(self.rows("/me/playlists", 50)?.iter().filter(|p| p["uri"].is_string()).map(card).collect()) }
     /// The songs that were played last, and the lists they were played from. `known` are lists whose names are known already.
@@ -661,6 +678,19 @@ mod tests {
         assert_eq!(["A", "B", "C"].map(|n| count(&api.list(NEW, None, "me").unwrap(), n)), [0, 4, 4]);
         let top = [Card { name: "A".into(), ..Default::default() }];
         assert_eq!(api.fresh(&top).unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["B"]);
+    }
+
+    #[test]
+    fn the_page_of_the_user() {
+        let (api, log, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) }
+            else if p.contains("/me/top/artists") { ok(r#"{"items":[{"uri":"spotify:artist:1","name":"A","type":"artist"}]}"#) }
+            else if p.contains("/me/top/tracks") { ok(r#"{"items":[{"uri":"spotify:track:1","name":"T"}]}"#) }
+            else if p.contains("after=x") { ok(r#"{"artists":{"items":[{"uri":"spotify:artist:3","name":"C","type":"artist"}],"cursors":{"after":null}}}"#) }
+            else { ok(r#"{"artists":{"items":[{"uri":"spotify:artist:2","name":"B","type":"artist"}],"cursors":{"after":"x"}}}"#) });
+        let tops = api.tops(2).unwrap();
+        assert_eq!((tops.artists[0].name.as_str(), tops.artists[0].round, tops.tracks[0].name.as_str()), ("A", true, "T"));
+        assert!(log.lock().unwrap().iter().filter(|l| l.contains("long_term")).count() == 2);
+        assert_eq!(api.followed().unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["B", "C"]);
     }
 
     #[test]

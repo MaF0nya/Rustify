@@ -1,0 +1,146 @@
+//! The page of the user, and the friends on it: when the server is asked, and what its answers change.
+use super::*;
+use crate::friends::{self, Ask, Told};
+use serde_json::{Value, json};
+
+const SOON: u32 = 2000; // songs that are only skipped are not told
+const OFTEN: u32 = 15_000; // while the friends are on the screen
+const RARELY: u32 = 60_000; // after a failure
+
+impl App {
+    fn friends_name() -> String { format!("{} friends", system::name()) }
+
+    pub(super) fn begin_friends(&mut self) {
+        let circle = &mut self.state.circle;
+        circle.there = friends::server().is_some();
+        circle.on = circle.there && self.settings.friends.is_some();
+        circle.shown = self.settings.friends != Some(false);
+        if circle.on { self.friends_key = system::read_secret(&App::friends_name()).unwrap_or_default(); }
+        circle.on &= !self.friends_key.is_empty();
+    }
+
+    /// Everything the page of the user shows, as far as it is not here yet.
+    pub(super) fn ask_profile(&mut self) {
+        if self.state.tops.iter().all(Option::is_none) && self.state.followed.is_empty() && let Some((tops, followed)) = self.store.read("lists", "profile") { (self.state.tops, self.state.followed) = (tops, followed); }
+        let old = |app: &App, what: &str| app.fetched.get(what).is_none_or(|t| t.elapsed() > Duration::from_secs(3600));
+        let span = self.state.span;
+        let name = format!("tops{span}");
+        if old(self, &name) { self.fetched.insert(name, Instant::now()); self.ask(move |api| api.tops(span), move |a| Event::Tops(span, a)); }
+        if old(self, "followed") { self.fetched.insert("followed".into(), Instant::now()); self.ask(|api| api.followed(), Event::Followed); }
+        if self.fetched.get("home").is_none_or(|t| t.elapsed() > Duration::from_secs(60)) { self.fetched.insert("home".into(), Instant::now()); self.ask_recent(); }
+    }
+    pub(super) fn keep_profile(&mut self) { self.store.keep("lists", "profile", &(&self.state.tops, &self.state.followed)); self.state.find_owned(); }
+
+    // ---------- friends ----------
+
+    /// Something may have changed: it is told a little later.
+    pub(super) fn tell_friends(&mut self) {
+        if !self.state.circle.on || !self.state.circle.shown || self.telling || Told::news(&self.state.now, self.told.as_ref()).is_none() { return; }
+        self.telling = true;
+        unsafe { SetTimer(Some(self.window), FRIENDS, SOON, None); }
+    }
+
+    fn sees_friends(&self) -> bool { self.state.page == Page::Profile && !unsafe { IsIconic(self.window).as_bool() } }
+
+    /// The timer: there is something to tell, or the friends are on the screen.
+    pub fn friends_time(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.window), FRIENDS); }
+        if self.telling || self.sees_friends() { self.ask_friends(Ask::News, Value::Null); }
+    }
+    /// The page was opened, or the window is used again.
+    pub(super) fn look_for_friends(&mut self) { if self.state.circle.on && self.sees_friends() { self.ask_friends(Ask::News, Value::Null); } }
+
+    fn ask_friends(&mut self, what: Ask, more: Value) {
+        let Some(server) = friends::server() else { return };
+        if what == Ask::On && self.friends_key.is_empty() { self.friends_key = system::random_text(); system::keep_secret(&App::friends_name(), &self.friends_key); }
+        let me = &self.state.me;
+        let mut body = json!({ "key": self.friends_key, "name": me.name, "cover": me.cover });
+        let told = Told::news(&self.state.now, self.told.as_ref()).filter(|_| self.state.circle.shown && what != Ask::Hide && what != Ask::Off);
+        if told.is_some() { body["song"] = friends::song(&self.state.now, sky::now_ms() as u64); }
+        match what { Ask::Off => body["leave"] = true.into(), Ask::Hide => body["song"] = Value::Null, Ask::Add => body["add"] = more, Ask::Drop => body["drop"] = more, Ask::News | Ask::On => {} }
+        self.telling = true;
+        let (agent, post) = (self.agent.clone(), self.post.clone());
+        self.social.run(move || post.send(Event::Friends(what, told, friends::ask(&agent, &server, &body))));
+    }
+
+    pub(super) fn friends_came(&mut self, what: Ask, told: Option<Told>, answer: Option<Value>) {
+        let circle = &mut self.state.circle;
+        circle.lost = answer.is_none();
+        let Some(answer) = answer else {
+            if what != Ask::News { self.say(tr!("Сервер друзей не отвечает, попробуй чуть позже", "The friends server doesn't answer, try again a little later")); }
+            if self.state.circle.on { unsafe { SetTimer(Some(self.window), FRIENDS, if self.sees_friends() { OFTEN } else { RARELY }, None); } } else { self.telling = false; }
+            return;
+        };
+        self.telling = false;
+        match what {
+            Ask::Off => {
+                self.state.circle = Circle { there: true, shown: true, ..Default::default() };
+                (self.told, self.settings.friends) = (None, None);
+                self.friends_key.clear();
+                system::keep_secret(&App::friends_name(), "");
+                self.keep_settings();
+                return self.say(tr!("Друзья выключены, на сервере о тебе ничего не осталось", "Friends are off, the server keeps nothing about you"));
+            }
+            Ask::On => { circle.on = true; self.settings.friends = Some(circle.shown); self.keep_settings(); }
+            Ask::Hide => { circle.shown = false; self.told = None; self.settings.friends = Some(false); self.keep_settings(); }
+            Ask::Add => {
+                let words = match answer["wrong"].as_str() {
+                    Some("self") => tr!("Это твой собственный код, нужен код друга", "That's your own code, you need your friend's"),
+                    Some("full") => tr!("Слишком много друзей", "Too many friends"),
+                    Some(_) => tr!("Такого кода нет, проверь его", "There is no such code, check it"),
+                    None => { self.state.inputs.remove(&Field::Friend); self.state.focus = None; tr!("Готово, теперь вы видите друг друга", "Done, now you see each other") }
+                };
+                if self.state.inputs.contains_key(&Field::Friend) { self.act(Action::Focus(Field::Friend)); } // the next one takes its place
+                self.say(words);
+            }
+            Ask::News | Ask::Drop => {}
+        }
+        if told.is_some() { self.told = told; }
+        self.state.circle.code = answer["code"].as_str().unwrap_or("").into();
+        self.state.circle.all = friends::friends(&answer, sky::now_ms() as u64);
+        if self.sees_friends() { unsafe { SetTimer(Some(self.window), FRIENDS, OFTEN, None); } }
+    }
+
+    fn friend(&self, id: &str) -> Option<&Friend> { self.state.circle.all.iter().find(|f| f.id == id) }
+
+    /// What is pressed on the page of the user.
+    pub(super) fn social(&mut self, action: Action) {
+        match action {
+            Action::Profile if self.state.no_key || !self.state.signed_in || self.state.unpaired => self.act(Action::Account), // its page cannot be seen now
+            Action::Profile => if self.state.page == Page::Profile { self.history(true) } else { self.go(Page::Profile) },
+            Action::Span(span) => { self.state.span = span; self.ask_profile(); self.state.find_owned(); }
+            Action::FriendsOn => self.ask_friends(Ask::On, Value::Null),
+            Action::FriendsOff => self.ask_friends(Ask::Off, Value::Null),
+            Action::FriendsShown => if self.state.circle.shown { self.ask_friends(Ask::Hide, Value::Null) } else {
+                self.state.circle.shown = true;
+                self.settings.friends = Some(true);
+                self.keep_settings();
+            },
+            Action::CopyCode => { system::copy(&friends::code(&self.state.circle.code)); self.say(tr!("Код скопирован, отправь его другу", "The code is copied, send it to your friend")); }
+            Action::AddFriend => {
+                let code = self.state.typed(Field::Friend).trim().to_string();
+                if code.is_empty() { self.state.inputs.entry(Field::Friend).or_default(); self.state.focus = Some(Field::Friend); } else { self.ask_friends(Ask::Add, code.into()); }
+            }
+            Action::DropFriend(id) => self.ask_friends(Ask::Drop, id.into()),
+            Action::FriendMenu(id) => if let Some(friend) = self.friend(&id).cloned() {
+                let mut items = vec![];
+                if let Some(track) = &friend.track {
+                    if let Some(artist) = track.artists.first().filter(|a| !a.uri.is_empty()) { items.push((tr!("Исполнитель", "Artist"), "artist16", false, Action::Open(artist.uri.clone()))); }
+                    if !track.album.uri.is_empty() { items.push((tr!("Альбом", "Album"), "album16", false, Action::Open(track.album.uri.clone()))); }
+                }
+                items.push((tr!("Убрать из друзей", "Remove from friends"), "trash16", false, Action::DropFriend(friend.id.clone())));
+                self.open_menu(items);
+            },
+            Action::PlayFriend(id) => if let Some(track) = self.friend(&id).and_then(|f| f.track.clone()) {
+                if self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri && !t.uri.is_empty()) { if !self.state.now.playing { self.play_pause(); } }
+                else if track.uri.is_empty() { // a file of theirs: perhaps Spotify has it too
+                    let words = format!("{} {}", track.name, track.artist_names());
+                    self.go(Page::Search);
+                    self.state.inputs.insert(Field::Search, Input::with(words.trim()));
+                    self.search();
+                } else { self.start(track.album.uri.clone(), Some(track.uri), 0); }
+            },
+            _ => {}
+        }
+    }
+}

@@ -32,6 +32,10 @@ pub enum Event {
     Changed(String, Reply<()>, Change),
     /// What was done to the songs of a playlist here is done there too: its new snapshot.
     Edited(String, Reply<String>),
+    /// The page of the user: what was played most in this span, and the artists that are followed.
+    Tops(usize, Reply<Tops>), Followed(Reply<Vec<Card>>),
+    /// What the server of the friends has answered, and what it was told.
+    Friends(crate::friends::Ask, Option<crate::friends::Told>, Option<serde_json::Value>),
 }
 
 /// Sends events to the window from any thread.

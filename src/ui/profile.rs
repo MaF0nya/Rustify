@@ -1,0 +1,148 @@
+//! The page of the user: the friends, what is played most, the artists that are followed, the own playlists.
+use super::pages::{Flow, HEAD, closed, flow};
+use super::*;
+use crate::friends;
+
+const GREEN: Color = Color([0x1e, 0xd7, 0x60], 1.0);
+const FRIEND: f32 = 60.0; // the height of a row
+
+pub fn draw(ui: &Ui) {
+    let s = ui.s;
+    let own: Vec<Card> = s.cards.iter().filter(|c| !c.mine.is_empty() && c.mine == s.me.uri).cloned().collect();
+    flow(ui, |f| {
+        head(f, own.len());
+        if s.circle.there { circle(f); }
+        if s.shelves.closed { closed(f); } else {
+            let tops = s.tops[s.span].as_ref();
+            spans(f, tr!("Любимые исполнители", "Top artists"));
+            match tops {
+                None => f.note(if s.busy { tr!("Загружаю…", "Loading…") } else { tr!("Пока ничего нет", "Nothing here yet") }),
+                Some(tops) => {
+                    if tops.artists.is_empty() && tops.tracks.is_empty() { f.note(tr!("За это время Spotify пока ничего не насчитал", "Spotify has nothing counted for this time yet")); }
+                    if !tops.artists.is_empty() { f.cards(&tops.artists[..tops.artists.len().min(12)], 116.0); }
+                    if !tops.tracks.is_empty() { f.head(tr!("Чаще всего играло", "Most played songs"), HEAD); f.tracks(&tops.tracks, 0); }
+                }
+            }
+        }
+        if !s.followed.is_empty() { f.head(tr!("Подписки", "Following"), HEAD); f.cards(&s.followed, 116.0); }
+        if !own.is_empty() { f.head(tr!("Твои плейлисты", "Your playlists"), HEAD); f.cards(&own, 156.0); }
+        if !s.recent.is_empty() { f.head(tr!("Недавно играло", "Recently played"), HEAD); f.tracks(&s.recent, s.tables().0.len()); }
+    });
+}
+
+/// The photo, the name, and behind three dots what the menu of the account has.
+fn head(f: &mut Flow, playlists: usize) {
+    let (ui, d, c) = (f.ui, f.ui.d, columns(f.ui.s));
+    let me = &ui.s.me;
+    if f.sees(104.0) {
+        ui.face(if me.below.is_empty() { &me.cover } else { &me.below }, &me.name, (c.left + 48.0, f.y + 48.0), 48.0);
+        let (x, wide) = (c.left + 116.0, c.right - c.left - 116.0 - 44.0);
+        d.text(tr!("Профиль", "Profile"), BODY, rect(x, f.y + 8.0, wide, 20.0), ui.dim());
+        d.text(if me.name.is_empty() { tr!("Аккаунт", "Account") } else { &me.name }, style(Face::Heavy, 32), rect(x, f.y + 26.0, wide, 42.0), ui.text());
+        let mut words = vec![];
+        if playlists > 0 { words.push(many(playlists as u32, ["плейлист", "плейлиста", "плейлистов"], ["playlist", "playlists"])); }
+        if !ui.s.followed.is_empty() { words.push(many(ui.s.followed.len() as u32, ["подписка", "подписки", "подписок"], ["following", "following"])); }
+        d.text(&words.join(" • "), BODY, rect(x, f.y + 70.0, wide, 20.0), ui.dim());
+        let dots = (c.right - 16.0, f.y + 48.0);
+        d.icon("dots16", dots, 16.0, ui.lit(&Action::Account));
+        ui.hit(Rect::around(dots, 32.0, 32.0).cut(f.seen), Action::Account);
+    }
+    f.y += 128.0;
+}
+
+/// A headline, and beside it the spans of time; below it when there is no room.
+fn spans(f: &mut Flow, words: &str) {
+    let (ui, d, c) = (f.ui, f.ui.d, columns(f.ui.s));
+    let wide = |n: usize| d.width(span_words(n), BODY) + 24.0;
+    let all = (0..3).map(wide).sum::<f32>() + 14.0;
+    let beside = c.left + d.width(words, HEAD) + 16.0 + all <= c.right;
+    let (mut x, y) = if beside { (c.right - all, f.y + 1.0) } else { (c.left, f.y + 42.0) };
+    for n in 0..3 {
+        let (area, open, action) = (rect(x, y, wide(n), 32.0), ui.s.span == n, Action::Span(n));
+        d.fill(area, 16.0, if open { ui.accent() } else { ui.text().fade(0.1) });
+        if open { ui.bright_glass(area, 16.0, &action); } else { ui.glass(area, 16.0, &action); }
+        d.text_at(span_words(n), BODY, area, if open { BLACK } else { ui.text() }, Align::Center);
+        ui.hit(area.cut(f.seen), action);
+        x += area.w + 7.0;
+    }
+    f.head(words, HEAD);
+    if !beside { f.y += 40.0; }
+}
+
+fn pill(f: &Flow, words: &str, left: f32, y: f32, main: bool, action: Action) -> f32 {
+    let area = rect(left, y, f.ui.d.width(words, BODY_BOLD) + 32.0, 36.0);
+    f.ui.d.fill(area, 18.0, if main { f.ui.accent() } else { f.ui.text().fade(0.1) });
+    if main { f.ui.bright_glass(area, 18.0, &action); } else { f.ui.glass(area, 18.0, &action); }
+    f.ui.d.text_at(words, BODY_BOLD, area, if main { BLACK } else { f.ui.text() }, Align::Center);
+    f.ui.hit(area.cut(f.seen), action);
+    area.right()
+}
+
+fn circle(f: &mut Flow) {
+    let (ui, d, c, circle) = (f.ui, f.ui.d, columns(f.ui.s), &f.ui.s.circle);
+    let wide = c.right - c.left;
+    f.head(tr!("Друзья", "Friends"), HEAD);
+    if !circle.on {
+        f.y += d.paragraph(tr!("Видно, что сейчас слушают друзья с Rustify, а им видно тебя", "See what friends with Rustify listen to, and they see you"), BODY, 20.0, c.left, f.y, wide, ui.dim()) + 14.0;
+        pill(f, tr!("Включить", "Turn on"), c.left, f.y, true, Action::FriendsOn);
+        f.y += 68.0;
+        return;
+    }
+    if circle.lost { f.note(tr!("Сервер друзей не отвечает, пробую снова", "The friends server doesn't answer, trying again")); }
+    for friend in &circle.all {
+        if f.sees(FRIEND) { row(f, friend); }
+        f.y += FRIEND;
+    }
+    if circle.all.is_empty() && !circle.lost { f.y += d.paragraph(tr!("Пока никого. Отправь другу свой код или введи его", "Nobody yet. Send a friend your code or enter theirs"), BODY, 20.0, c.left, f.y, wide, ui.dim()); }
+    f.y += 14.0;
+    if !circle.code.is_empty() {
+        let words = tr!("Твой код", "Your code");
+        d.text(words, BODY, rect(c.left, f.y, 120.0, 36.0), ui.dim());
+        let copy = tr!("Скопировать", "Copy");
+        d.text(&friends::code(&circle.code), NAME, rect(c.left + d.width(words, BODY) + 12.0, f.y, 180.0, 36.0), ui.text());
+        pill(f, copy, c.right - d.width(copy, BODY_BOLD) - 32.0, f.y, false, Action::CopyCode);
+        f.y += 46.0;
+    }
+    let add = tr!("Добавить", "Add");
+    let left = c.right - d.width(add, BODY_BOLD) - 32.0;
+    let field = rect(c.left, f.y, left - c.left - 10.0, 36.0);
+    d.fill(field, 18.0, ui.t.card.into());
+    if ui.s.focus == Some(Field::Friend) { d.border(field, 18.0, 1.8, ui.text()); }
+    if f.sees(36.0) { ui.field(Field::Friend, rect(field.x + 16.0, field.y, field.w - 32.0, field.h), BODY, tr!("Код друга", "Friend's code")); }
+    pill(f, add, left, f.y, !ui.s.typed(Field::Friend).trim().is_empty(), Action::AddFriend);
+    f.y += 48.0;
+    let mut page = setup::Page { ui, seen: f.seen, left: c.left, wide, y: f.y };
+    page.switch(tr!("Показывать друзьям, что я слушаю", "Show friends what I listen to"), circle.shown, Action::FriendsShown);
+    f.y = page.y + 2.0;
+    let off = tr!("Выключить друзей", "Turn friends off");
+    let area = rect(c.left, f.y, d.width(off, BODY), 24.0);
+    d.text(off, BODY, rect(area.x, area.y, area.w + 4.0, area.h), ui.lit(&Action::FriendsOff));
+    ui.hit(area.cut(f.seen), Action::FriendsOff);
+    f.y += 52.0;
+}
+
+/// The photo with a green dot while they listen, the name, the song and since when.
+fn row(f: &Flow, friend: &Friend) {
+    let (ui, d, c) = (f.ui, f.ui.d, columns(f.ui.s));
+    let (play, menu) = (Action::PlayFriend(friend.id.clone()), Action::FriendMenu(friend.id.clone()));
+    let area = rect(c.left, f.y, c.right - c.left, FRIEND);
+    let on = ui.on(&play).max(ui.on(&menu));
+    if on > 0.0 { d.fill(rect(area.x - 8.0, area.y, area.w + 16.0, area.h), 8.0, Color(ui.t.row, 0.16 * on)); }
+    let photo = (area.x + 22.0, area.center().1);
+    ui.face(&friend.cover, &friend.name, photo, 20.0);
+    if friend.track.is_some() {
+        if on > 0.0 { d.circle(photo, 20.0, BLACK.fade(0.6 * on)); d.icon("play16", photo, 16.0, WHITE.fade(on)); }
+        ui.hit(area.cut(f.seen), play);
+    }
+    if friend.playing && on < 1.0 { d.circle((photo.0 + 15.0, photo.1 + 14.0), 6.5, Color(ui.t.sky_bottom, 1.0 - on)); d.circle((photo.0 + 15.0, photo.1 + 14.0), 4.5, GREEN.fade(1.0 - on)); }
+    let when = match (&friend.track, friend.playing) { (None, _) => String::new(), (_, true) => tr!("сейчас", "now").into(), _ => ago(&stamp(friend.at), ui.s.now_ms.max(friend.at), true) };
+    let (left, right) = (area.x + 56.0, area.right() - 36.0);
+    let beside = d.width(&when, SMALL) + 2.0;
+    d.text(&friend.name, NAME, rect(left, area.y + 8.0, right - left - beside - 10.0, 24.0), ui.text());
+    d.text_at(&when, SMALL, rect(right - beside, area.y + 8.0, beside, 24.0), if friend.playing { GREEN } else { ui.dim() }, Align::Right);
+    let words = friend.track.as_ref().map_or(tr!("Пока ничего не играло", "Nothing played yet").to_string(), |t| if t.artists.is_empty() { t.name.clone() } else { format!("{} • {}", t.name, t.artist_names()) });
+    d.text(&words, BODY, rect(left, area.y + 31.0, right - left, 20.0), ui.dim().mix(ui.text(), on));
+    let dots = (area.right() - 14.0, area.center().1);
+    d.icon("dots16", dots, 16.0, ui.lit(&menu).fade(0.5 + 0.5 * on));
+    ui.hit(Rect::around(dots, 32.0, 32.0).cut(f.seen), menu);
+}

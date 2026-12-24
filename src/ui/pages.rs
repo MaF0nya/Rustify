@@ -3,22 +3,22 @@ use super::*;
 use crate::mixes;
 use crate::assets::{Face, style};
 
-const HEAD: Style = style(Face::Title, 24);
+pub(super) const HEAD: Style = style(Face::Title, 24);
 
 /// Lays parts one below the other and draws only the ones that are seen.
-struct Flow<'a, 'b> { ui: &'a Ui<'b>, seen: Rect, y: f32 }
+pub(super) struct Flow<'a, 'b> { pub(super) ui: &'a Ui<'b>, pub(super) seen: Rect, pub(super) y: f32 }
 
 impl Flow<'_, '_> {
-    fn sees(&self, high: f32) -> bool { self.y + high > self.seen.y && self.y < self.seen.bottom() }
+    pub(super) fn sees(&self, high: f32) -> bool { self.y + high > self.seen.y && self.y < self.seen.bottom() }
 
-    fn head(&mut self, words: &str, style: Style) {
+    pub(super) fn head(&mut self, words: &str, style: Style) {
         let c = columns(self.ui.s);
         let high = style.size() * 1.4;
         if self.sees(high) { self.ui.d.text(words, style, rect(c.left, self.y, c.right - c.left, high), self.ui.text()); }
         self.y += high + 12.0;
     }
 
-    fn note(&mut self, words: &str) {
+    pub(super) fn note(&mut self, words: &str) {
         let c = columns(self.ui.s);
         self.ui.d.text(words, BODY, rect(c.left, self.y, c.right - c.left, 24.0), self.ui.dim());
         self.y += 40.0;
@@ -51,7 +51,7 @@ impl Flow<'_, '_> {
     }
 
     /// `least`: how wide a card with its gap is at least.
-    fn cards(&mut self, cards: &[Card], least: f32) {
+    pub(super) fn cards(&mut self, cards: &[Card], least: f32) {
         let (d, c) = (self.ui.d, columns(self.ui.s));
         let across = (((c.right - c.left + 16.0) / least).floor() as usize).max(2);
         let wide = (c.right - c.left + 16.0) / across as f32 - 16.0;
@@ -78,7 +78,7 @@ impl Flow<'_, '_> {
     }
 
     /// `first`: the number of the first row on this page.
-    fn tracks(&mut self, tracks: &[Track], first: usize) {
+    pub(super) fn tracks(&mut self, tracks: &[Track], first: usize) {
         for (n, track) in tracks.iter().enumerate() {
             if self.sees(playlist::ROW) { playlist::row(self.ui, track, first + n, self.y, self.seen, &playlist::plain(self.ui.s)); }
             self.y += playlist::ROW;
@@ -87,7 +87,7 @@ impl Flow<'_, '_> {
     }
 }
 
-fn flow(ui: &Ui, fill: impl FnOnce(&mut Flow)) {
+pub(super) fn flow(ui: &Ui, fill: impl FnOnce(&mut Flow)) {
     let seen = page_area(ui.s);
     let mut flow = Flow { ui, seen, y: TOP + 24.0 - ui.s.scroll };
     ui.d.faded(seen, 16.0, 0.0, false, || fill(&mut flow));
@@ -116,18 +116,21 @@ pub fn home(ui: &Ui) {
         if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.title().into(), below: tracks(own.total), cover: own.cover.clone(), ..Default::default() }); }
         cards.extend(ui.s.cards.iter().cloned());
         f.cards(&cards, 156.0);
-        if shelves.closed {
-            f.head(tr!("Любимые исполнители и треки", "Your top artists and songs"), HEAD);
-            f.note(tr!("Чтобы показать их и собрать миксы, войди один раз снова", "To see them and get mixes, log in once more"));
-            let (words, left) = (tr!("Войти", "Log in"), columns(ui.s).left);
-            if f.y > f.seen.y { front::pill(ui, words, left + ui.d.width(words, BODY_BOLD) + 40.0, f.y, true, Action::SignIn); }
-            f.y += 64.0;
-        }
+        if shelves.closed { closed(f); }
         if !shelves.artists.is_empty() { f.head(tr!("Твои исполнители", "Your artists"), HEAD); f.cards(&shelves.artists, 116.0); }
         if !shelves.top.is_empty() { f.head(tr!("Чаще всего за месяц", "Most played this month"), HEAD); f.tracks(&shelves.top, 0); }
         if !shelves.albums.is_empty() { f.head(tr!("Альбомы", "Albums"), HEAD); f.cards(&shelves.albums, 116.0); }
         if !ui.s.recent.is_empty() { f.head(tr!("Недавно играло", "Recently played"), HEAD); f.tracks(&ui.s.recent, shelves.top.len()); }
     });
+}
+
+/// The sign-in is an older one: it does not allow to see what is played most.
+pub(super) fn closed(f: &mut Flow) {
+    f.head(tr!("Любимые исполнители и треки", "Your top artists and songs"), HEAD);
+    f.note(tr!("Чтобы показать их и собрать миксы, войди один раз снова", "To see them and get mixes, log in once more"));
+    let (words, left) = (tr!("Войти", "Log in"), columns(f.ui.s).left);
+    if f.y > f.seen.y { front::pill(f.ui, words, left + f.ui.d.width(words, BODY_BOLD) + 40.0, f.y, true, Action::SignIn); }
+    f.y += 64.0;
 }
 
 pub fn search(ui: &Ui) {

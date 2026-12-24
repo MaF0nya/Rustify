@@ -95,6 +95,19 @@ impl Shelves {
     }
 }
 
+/// What the user has played most in some span of time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tops { pub artists: Vec<Card>, pub tracks: Vec<Track> }
+/// These spans, as Spotify counts them.
+pub fn span_words(n: usize) -> &'static str { tr!(["Месяц", "Полгода", "Год"], ["Month", "6 months", "Year"])[n] }
+
+/// Somebody else with Rustify, and the song they play or have played last, since when.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Friend { pub id: String, pub name: String, pub cover: String, pub track: Option<Track>, pub playing: bool, pub at: u64 }
+/// The friends. `there`: this copy knows their server; `on`: the user wants them; `shown`: they see what plays here; `lost`: the server did not answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub code: String, pub all: Vec<Friend> }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
 
@@ -249,7 +262,7 @@ impl Line {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub enum Page { #[default] Home, Search, List(String), Artist(String), Setup }
+pub enum Page { #[default] Home, Search, List(String), Artist(String), Setup, Profile }
 
 /// What moves around the cover with the music: nothing, a ring as in the videos of NCS, or a light from the edge of the disc.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -298,7 +311,7 @@ pub enum Bar { Progress, Volume, Side, Fade }
 pub enum Side { #[default] Lyrics, Queue, Devices }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Field { Search, Find, Quick, Client, Key, Name, About, Song, Singer, Place, Cache }
+pub enum Field { Search, Find, Quick, Client, Key, Name, About, Song, Singer, Place, Cache, Friend }
 
 /// A line of text that is being typed. `caret` counts letters; what lies between it and `anchor` is selected.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -366,6 +379,7 @@ pub enum Action {
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
+    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, AddFriend, PlayFriend(String), FriendMenu(String), DropFriend(String),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
 }
 
@@ -400,6 +414,7 @@ pub struct State {
     pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
     pub owned: HashMap<String, Option<Vec<String>>>, // songs of the page that the user's playlists have: the same version, or which others
     pub carry: Option<Carry>, pub finder: Option<Finder>,
+    pub tops: [Option<Tops>; 3], pub span: usize, pub followed: Vec<Card>, pub circle: Circle, // the page of the user
     pub strip: bool, // the small window is the narrow player, not the one with the lyrics
     pub around: Around, pub stars_beat: bool, pub setup: Setup, // the cover and the stars move with the music
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
@@ -433,9 +448,11 @@ impl State {
         if id.is_empty() { "" } else { named.filter(|n| !n.is_empty()).unwrap_or(if self.me.uri == id { &self.me.name } else { "—" }) }
     }
     pub fn typed(&self, field: Field) -> &str { self.inputs.get(&field).map_or("", |i| i.text.as_str()) }
+    /// The two lists of songs on the home page or the one of the user: played most, and last. Their rows are counted on.
+    pub fn tables(&self) -> (&[Track], &[Track]) { (if self.page == Page::Profile { self.tops[self.span].as_ref().map_or(&[], |t| &t.tracks) } else { &self.shelves.top }, &self.recent) }
     /// The track in the `n`-th row of the page.
     pub fn track_at(&self, n: usize) -> Option<&Track> {
-        match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home => self.shelves.top.iter().chain(&self.recent).nth(n), Page::Artist(_) | Page::Setup => None }
+        match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home | Page::Profile => { let (top, recent) = self.tables(); top.iter().chain(recent).nth(n) } Page::Artist(_) | Page::Setup => None }
     }
     /// Whether the right column shows where the carried songs can be put.
     pub fn takes(&self) -> bool { self.side != Side::Queue && self.carry.as_ref().is_some_and(|c| c.from.is_none()) }
@@ -455,7 +472,7 @@ impl State {
         let page: Vec<&Track> = match &self.page {
             Page::List(uri) if uri != LIKED && uri != crate::own::OWN => self.list().filter(|l| !l.mine).map_or(vec![], |l| l.tracks.iter().collect()),
             Page::Search => self.found.tracks.iter().collect(),
-            Page::Home => self.shelves.top.iter().chain(&self.recent).collect(),
+            Page::Home | Page::Profile => { let (top, recent) = self.tables(); top.iter().chain(recent).collect() }
             _ => vec![],
         };
         let own = self.lists.values().filter(|l| l.mine && l.uri.contains(":playlist:")).flat_map(|l| &l.tracks);
@@ -565,6 +582,8 @@ pub fn song() -> State {
         mixes: ["Daily Mix 1", "Daily Mix 2", "Discover Weekly", "Радар новинок"].iter().enumerate().map(|(n, name)| Card { uri: format!("spotify:playlist:37i9dQZF1E3demo{n}"), ..card(n + 3, name, false) }).collect(),
         fresh: ["Second Moon", "Снег", "Neon", "Маяк"].iter().enumerate().map(|(n, name)| card(n + 4, name, true)).collect(), day: String::new(), seen: 0, renewed: String::new() };
     state.recent = state.lists["demo"].tracks[7..9].to_vec();
+    state.tops = [Some(Tops { artists: state.shelves.artists.clone(), tracks: state.lists["demo"].tracks[2..12].to_vec() }), Some(Tops { artists: state.shelves.fresh.clone(), tracks: state.lists["demo"].tracks[12..30].to_vec() }), None];
+    state.followed = state.shelves.fresh.iter().chain(&state.shelves.artists).cloned().collect();
     // the first steps, to look at them
     let step = |word: &str| std::env::args().any(|a| a == word);
     if step("--key") { (state.first, state.no_key, state.signed_in) = (true, true, false); } else if step("--invited") { (state.first, state.signed_in) = (true, false); state.inputs.insert(Field::Client, Input::with("0123456789abcdef0123456789abcdef")); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
@@ -579,6 +598,9 @@ pub fn song() -> State {
         state.lists.insert("spotify:playlist:own".into(), List { uri: "spotify:playlist:own".into(), mine: true, tracks: own, ..Default::default() });
         state.find_owned();
     }
+    let friend = |n: usize, name: &str, track: Option<usize>, playing, ago: u64| Friend { id: n.to_string(), name: name.into(), cover: if n % 2 == 0 { state.lists["demo"].tracks[n].cover.clone() } else { String::new() }, track: track.map(|t| state.lists["demo"].tracks[t].clone()), playing, at: sky::now_ms() as u64 - ago * 60_000 };
+    let all = vec![friend(1, "Лёша", Some(4), true, 0), friend(2, "Аня с очень длинным именем, которое никуда не помещается", Some(8), true, 1), friend(3, "midnight driver", Some(6), false, 12), friend(4, "Кот", Some(9), false, 60 * 30), friend(5, "Новенький", None, false, 0)];
+    state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
 }

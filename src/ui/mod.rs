@@ -7,6 +7,7 @@ mod install;
 pub mod pages;
 pub mod player;
 pub mod playlist;
+mod profile;
 pub mod setup;
 pub mod side;
 pub mod strip;
@@ -82,6 +83,15 @@ impl<'a> Ui<'a> {
         if shown == Shown::Yes { return; }
         self.d.fill(area, radius, self.t.card.into());
         if shown == Shown::Missing { self.d.icon(if area.w > 60.0 { "note24" } else { "note16" }, area.center(), (area.w * 0.4).round(), self.dim()); }
+    }
+
+    /// Somebody's photo. Like Spotify: the letter stands for those who have none, and until it is there.
+    pub fn face(&self, cover: &str, name: &str, center: (f32, f32), radius: f32) {
+        let area = Rect::around(center, radius * 2.0, radius * 2.0);
+        if self.d.image(cover, area, radius) == Shown::Yes { return; }
+        self.d.circle(center, radius, Color([0xff, 0x64, 0x37], 1.0));
+        let letter = name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
+        self.d.text_at(&letter, if radius > 30.0 { style(Face::Heavy, 32) } else { BODY_BOLD }, area, BLACK, Align::Center);
     }
 
     /// A line of a slider with its filled part.
@@ -205,7 +215,7 @@ fn window(ui: &Ui) {
         else if state.no_key { front::key(ui); }
         else if !state.signed_in { front::welcome(ui); }
         else if state.unpaired { front::pair(ui); }
-        else { match &state.page { Page::List(_) => playlist::draw(ui), Page::Home => pages::home(ui), Page::Search => pages::search(ui), Page::Artist(uri) => pages::artist(ui, uri), Page::Setup => setup::draw(ui) } }
+        else { match &state.page { Page::List(_) => playlist::draw(ui), Page::Home => pages::home(ui), Page::Search => pages::search(ui), Page::Artist(uri) => pages::artist(ui, uri), Page::Setup => setup::draw(ui), Page::Profile => profile::draw(ui) } }
     }
     if state.starting() { return; }
     side::draw(ui);

@@ -40,14 +40,9 @@ pub fn draw(ui: &Ui) {
 
     let account = (ui.s.width - 162.87, middle);
     d.circle(account, 24.0, ui.t.card.into());
-    ui.glass(Rect::around(account, 48.0, 48.0), 24.0, &Action::Account);
-    // like Spotify: the letter stands for those who have no photo, and until it is there
-    if d.image(&ui.s.me.cover, Rect::around(account, 32.0, 32.0), 16.0) != Shown::Yes {
-        d.circle(account, 16.0, Color([0xff, 0x64, 0x37], 1.0));
-        let letter = ui.s.me.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
-        d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
-    }
-    ui.hit(Rect::around(account, 48.0, 48.0), Action::Account);
+    ui.glass(Rect::around(account, 48.0, 48.0), 24.0, &Action::Profile);
+    ui.face(&ui.s.me.cover, &ui.s.me.name, account, 16.0);
+    ui.hit(Rect::around(account, 48.0, 48.0), Action::Profile);
 }
 
 /// Only in the window of the installation and in the first steps; later it is in the settings.

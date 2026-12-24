@@ -106,7 +106,7 @@ pub fn draw(ui: &Ui) {
 }
 
 /// The number that is shown at a row: the home page has two lists of songs, and each begins with 1.
-fn number_of(state: &State, n: usize) -> usize { let top = state.shelves.top.len(); if state.page == Page::Home && n >= top { n - top + 1 } else { n + 1 } }
+fn number_of(state: &State, n: usize) -> usize { let top = state.tables().0.len(); if matches!(state.page, Page::Home | Page::Profile) && n >= top { n - top + 1 } else { n + 1 } }
 
 pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) {
     let (d, c) = (ui.d, columns(ui.s));

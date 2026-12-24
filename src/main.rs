@@ -10,6 +10,7 @@ mod discord;
 mod disk;
 mod draw;
 mod fall;
+mod friends;
 mod listen;
 mod lyrics;
 mod mixes;
@@ -163,6 +164,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::SLOW => app.slow(),
                     app::RETRY => app.retry(),
                     app::LATER => app.later(),
+                    app::FRIENDS => app.friends_time(),
                     app::CARET => app.blink(),
                     app::SING => app.sing(),
                     app::FADED => app.faded(),
