@@ -235,6 +235,29 @@ pub fn screen_of(window: HWND, free: bool) -> RECT {
     }
 }
 
+/// How a window stands: its place, and whether it is maximized.
+pub type Stand = (RECT, WINDOWPLACEMENT);
+pub fn stand(window: HWND) -> Stand {
+    let (mut place, mut more) = (RECT::default(), WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() });
+    unsafe { let _ = GetWindowRect(window, &mut place); let _ = GetWindowPlacement(window, &mut more); }
+    (place, more)
+}
+
+/// Puts a window to a place. Windows gives one that is maximized or fills a half of the screen its old size back as soon as it is moved, so that ends first.
+pub fn put(window: HWND, place: RECT) {
+    let usual = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, showCmd: SW_SHOWNOACTIVATE.0 as u32, rcNormalPosition: place, ..Default::default() };
+    unsafe {
+        let _ = SetWindowPlacement(window, &usual);
+        let _ = SetWindowPos(window, None, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+}
+
+/// Puts it back as it stood.
+pub fn put_back(window: HWND, old: Stand) {
+    if old.1.showCmd != SW_SHOWMAXIMIZED.0 as u32 { return put(window, old.0); }
+    unsafe { let _ = SetWindowPlacement(window, &old.1); let _ = SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED); }
+}
+
 pub fn create(place: RECT, procedure: WNDPROC, name: &HSTRING) -> Result<HWND> {
     unsafe {
         let module: HINSTANCE = GetModuleHandleW(None)?.into();

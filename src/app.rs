@@ -77,7 +77,7 @@ pub struct App {
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
-    full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
+    full: Option<window::Stand>, before_mini: Option<window::Stand>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
     panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
     file: Option<FileSound>, file_number: usize, faded: bool,
     glass: [Vec<Rect>; 2], gleam: bool, // where the light follows the mouse, in the window and on the sheets; whether the mouse has moved there
@@ -143,6 +143,7 @@ impl App {
         if let Some(cards) = self.store.read("lists", "cards") { self.state.cards = cards; self.own_lists(); }
         if let Some(shelves) = self.store.read("lists", "shelves") { self.state.shelves = shelves; }
         if let Some((track, context, ms)) = self.store.read::<(Track, String, u32)>("lists", "last") {
+            self.know(&context);
             self.state.now.context = context;
             self.state.now.position = Position { ms, at: 0, moving: false };
             self.set_track(track);
@@ -1200,11 +1201,17 @@ impl App {
         self.watch_beat();
     }
 
+    /// The list that plays is needed for its order, also when its page was not opened yet.
+    fn know(&mut self, context: &str) {
+        let uri = if context.ends_with(":collection") { LIKED } else { context };
+        if (uri == LIKED || uri.contains(":playlist:")) && !self.state.lists.contains_key(uri) && let Some(list) = self.store.read("lists", uri) { self.state.lists.insert(uri.into(), list); self.find_files(); }
+    }
+
     fn set_context(&mut self, mut context: String) {
         if !context.is_empty() && context == self.liked_name { context = context_of(LIKED, &self.state.me.uri); }
         if context.is_empty() || self.state.now.context == context { return; }
         if mixes::is_shown_otherwise(&self.state.now.context) && !can_start(&context) { return; } // Spotify knows only single songs of it
-        if context.contains(":playlist:") && !self.state.lists.contains_key(&context) && let Some(list) = self.store.read("lists", &context) { self.state.lists.insert(context.clone(), list); self.find_files(); }
+        self.know(&context);
         self.state.now.context = context;
         self.send(Command::GetQueue);
     }
@@ -1898,7 +1905,7 @@ impl App {
             Action::Tab(tab) => { self.state.setup.tab = tab; if self.state.setup.waits.is_some() { self.rebind(None); } (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
             Action::Remove => {
                 let Some((track, list)) = self.state.now.track.clone().zip(self.playing_list().map(|l| l.0.clone())) else { return self.say(tr!("Трек играет не из твоего плейлиста", "This track isn't playing from your playlist")) };
-                if !list.mine || !list.uri.contains(":playlist:") { return self.say(tr!("Убрать трек можно только из своего плейлиста", "You can only remove a track from your own playlist")); }
+                if list.uri != LIKED && (!list.mine || !list.uri.contains(":playlist:")) { return self.say(tr!("Убрать трек можно только из своего плейлиста", "You can only remove a track from your own playlist")); }
                 self.skip(false);
                 self.act(Action::RemoveTrack(list.uri, track.uri));
             }
@@ -2102,12 +2109,7 @@ impl App {
 
     fn full_screen(&mut self) {
         self.cinema(self.full.is_none());
-        unsafe {
-            let mut now = RECT::default();
-            let _ = GetWindowRect(self.window, &mut now);
-            let place = match self.full.take() { Some(old) => old, None => { self.full = Some(now); window::screen_of(self.window, false) } };
-            let _ = SetWindowPos(self.window, None, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOZORDER | SWP_FRAMECHANGED);
-        }
+        match self.full.take() { Some(old) => window::put_back(self.window, old), None => { self.full = Some(window::stand(self.window)); window::put(self.window, window::screen_of(self.window, false)); } }
     }
 
     /// A small window above all others, the narrow player or the right column; and back.
@@ -2115,11 +2117,11 @@ impl App {
         self.keep_strip();
         self.state.cinema = false;
         unsafe {
-            let mut now = RECT::default();
-            let _ = GetWindowRect(self.window, &mut now);
+            let old = window::stand(self.window);
+            let now = old.0;
             let free = window::screen_of(self.window, true);
             let size = |(w, h): (f32, f32)| ((w * self.scale()).round() as i32, (h * self.scale()).round() as i32);
-            let place = if !mini { self.before_mini.take().unwrap_or(now) } else if strip {
+            let place = if !mini { now } else if strip {
                 let (w, h) = size(ui::strip::SIZE);
                 let [left, top] = self.settings.strip.unwrap_or([free.right - w, free.bottom - h]);
                 window::clamp_place(RECT { left, top, right: left + w, bottom: top + h }, &window::screens())
@@ -2130,14 +2132,14 @@ impl App {
                 let top = if now.top + now.bottom > free.top + free.bottom { now.bottom - h } else { now.top }.min(free.bottom - h).max(free.top);
                 RECT { left, top, right: left + w, bottom: top + h }
             };
-            if mini && self.before_mini.is_none() { self.before_mini = Some(now); }
+            if mini && self.before_mini.is_none() { self.before_mini = Some(old); }
             (self.state.mini, self.state.strip) = (mini, strip);
             self.state.width = 0.0; // draw anew
             // without this button Windows does not put the strip over half of the screen when it touches an edge
             let style = GetWindowLongPtrW(self.window, GWL_STYLE);
             let button = WS_MAXIMIZEBOX.0 as isize;
             SetWindowLongPtrW(self.window, GWL_STYLE, if strip { style & !button } else { style | button });
-            let _ = SetWindowPos(self.window, None, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            match self.before_mini.take_if(|_| !mini) { Some(old) => window::put_back(self.window, old), None => window::put(self.window, place) }
             // a window that was never told otherwise ignores the first wish to be above the others
             for order in [Some(HWND_NOTOPMOST), mini.then_some(HWND_TOPMOST)].into_iter().flatten() { let _ = SetWindowPos(self.window, Some(order), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE); }
         }

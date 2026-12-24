@@ -100,6 +100,10 @@ impl App {
             self.pending = Some(removal.clone());
             unsafe { SetTimer(Some(self.window), TAKEN, GRACE, None); }
         }
+        if uri == LIKED {
+            if self.state.now.track.as_ref().is_some_and(|t| removal.gone.iter().any(|g| g.1.uri == t.uri)) { self.state.now.saved = false; }
+            self.tell_removal(); // at once: a heart that is pressed meanwhile must not be undone later
+        }
         self.done.push(Done::Taken(removal));
         self.choose_none();
         if files.is_empty() { self.order_rows(); self.find_next(); } else { self.own_files(); }
@@ -143,10 +147,11 @@ impl App {
                 }
                 list.total = list.tracks.len() as u32;
                 if let Some(now) = &self.state.now.track && self.state.now.context == context_of(&removal.list, &self.state.me.uri) && removal.gone.iter().any(|g| g.1.uri == now.uri) { self.state.left_at = now.uri.clone(); }
+                if removal.list == LIKED && self.state.now.track.as_ref().is_some_and(|t| removal.gone.iter().any(|g| g.1.uri == t.uri)) { self.state.now.saved = true; }
                 if !waits && !back.is_empty() {
                     // the songs get another date there, so the list is asked for again
                     let uri = removal.list.clone();
-                    self.tell(&removal.list, None, move |api| back.iter().try_fold(String::new(), |_, (at, uris)| api.add(&uri, uris, Some(*at))));
+                    self.tell(&removal.list, None, move |api| back.iter().try_fold(String::new(), |_, (at, uris)| if uri == LIKED { api.save(uris, true).map(|_| String::new()) } else { api.add(&uri, uris, Some(*at)) }));
                 } else { self.touched_list(&removal.list); }
                 self.own_files();
                 self.choose_none();
@@ -339,6 +344,7 @@ impl Removal {
     }
     /// Tells Spotify; a copy that stays is put back to its place.
     pub fn tell(&self, api: &WebApi) -> Reply<String> {
+        if self.list == LIKED { return api.save(&self.uris(), false).map(|_| String::new()); }
         let mut now = String::new();
         for part in self.uris().chunks(100) { now = api.remove(&self.list, part)?; }
         for (at, uri) in &self.twice {
@@ -421,6 +427,13 @@ mod tests {
             let mut rows = rows;
             assert_eq!((keep_files(&tracks, &mut rows), rows), (kept, left));
         }
+    }
+
+    #[test]
+    fn a_liked_song_is_taken_out_of_the_library() {
+        let (api, log, _) = crate::web_api::tests::server(|p, _| if p.starts_with("POST /api/token") { (200, String::new(), r#"{"access_token":"a","expires_in":3600}"#.into()) } else { (200, String::new(), String::new()) });
+        Removal { list: LIKED.into(), gone: vec![(0, song("spotify:track:a"))], twice: vec![], own: None }.tell(&api).unwrap();
+        assert_eq!(log.lock().unwrap()[1..].iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["DELETE /me/library?uris=spotify%3Atrack%3Aa"]);
     }
 
     /// Makes a playlist of its own in the user's account and takes it away again.

@@ -623,6 +623,11 @@ pub fn song() -> State {
     let all = vec![friend(1, "Лёша", Some(4), true, 0), friend(2, "Аня с очень длинным именем, которое никуда не помещается", Some(8), true, 1), friend(3, "midnight driver", Some(6), false, 12), friend(4, "Кот", Some(9), false, 60 * 30), friend(5, "Новенький", None, false, 0)];
     state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), owner: true, code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
     state.update = step("--update");
+    if step("--liked") {
+        let list = state.lists.remove("demo").unwrap();
+        state.lists.insert(LIKED.into(), List { uri: LIKED.into(), mine: false, kind: "Плейлист".into(), ..list });
+        (state.page, state.now.context) = (Page::List(LIKED.into()), crate::ui::playlist::context_of(LIKED, &state.me.uri));
+    }
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
 }

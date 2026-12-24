@@ -488,7 +488,7 @@ pub fn encode(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::Arc;
@@ -496,7 +496,7 @@ mod tests {
     type Log = Arc<Mutex<Vec<String>>>;
 
     /// A server on this computer that answers with `answer(method and path, number of the request)`: status, extra header, body.
-    fn server(answer: impl Fn(&str, usize) -> (u16, String, String) + Send + 'static) -> (WebApi, Log, Log) {
+    pub(crate) fn server(answer: impl Fn(&str, usize) -> (u16, String, String) + Send + 'static) -> (WebApi, Log, Log) {
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", door.local_addr().unwrap());
         let (log, kept): (Log, Log) = Default::default();

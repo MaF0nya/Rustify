@@ -1,12 +1,12 @@
 """All checks at once, on a desktop that no monitor shows: python tools/check.py
-The tests; random presses in eight copies; quick passes of the mouse over the home page, after which nothing may stay lit."""
+The tests; random presses in eight copies; quick passes of the mouse over the home page, after which nothing may stay lit; the narrow player."""
 import ctypes, os, random, subprocess, sys, time
 from ctypes import wintypes as w
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); PROGRAM = os.path.join(ROOT, "target/quick/rustify.exe")
 ZOOM = 1.0954451
 KEYS = [8, 9, 13, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 46, 122, 65, 70, 76, 77, 81, 83, 90, 112, 114, 0xB3]
-VIEWS = [["--sing"], ["--sing", "--friends"], ["--sing", "--english"], ["--sing", "--friends", "--update"]] * 2
+VIEWS = [["--sing"], ["--sing", "--friends"], ["--sing", "--english"], ["--sing", "--liked"]] * 2
 user = ctypes.windll.user32
 user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ctypes.c_void_p]
@@ -74,6 +74,23 @@ def light(share, tries=10):
     finally: copy.kill(); copy.wait()
 
 
+def small(_):
+    """A maximized window keeps nothing of that as the narrow player: Windows would make it large again when it is moved."""
+    copy, window = start("RustifySmall", ["--sing"])
+    def size(): q = w.RECT(); user.GetClientRect(window, ctypes.byref(q)); return q.right, q.bottom
+    def press(x, y):
+        for message in (0x201, 0x202): user.PostMessageW(window, message, 0, int(y * ZOOM) << 16 | int(x * ZOOM))
+        time.sleep(.6)
+    try:
+        user.ShowWindow(window, 3); time.sleep(.6); large = size()
+        press(818.4 + large[0] / ZOOM - 960 / ZOOM, 417.9); narrow = size()
+        user.ShowWindow(window, 9); time.sleep(.4); moved = size()  # what Windows does with a maximized one that is moved
+        press(376, 38); back = size()
+        if narrow != (438, 83) or moved != narrow or back != large: raise SystemExit(f"the narrow player: {large} -> {narrow}, moved {moved}, back {back}")
+        print("narrow player: fine")
+    finally: copy.kill(); copy.wait()
+
+
 def together(commands):
     running = [subprocess.Popen(c, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") for c in commands]
     good = True
@@ -85,7 +102,7 @@ def together(commands):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8"); begun = time.time()
-    if len(sys.argv) > 1: {"presses": presses, "light": light}[sys.argv[1]](int(sys.argv[2])); sys.exit()
+    if len(sys.argv) > 1: {"presses": presses, "light": light, "small": small}[sys.argv[1]](int(sys.argv[2])); sys.exit()
     own = [sys.executable, "tools/hidden.py", sys.executable, "tools/check.py"]
-    good = together([["cargo", "test"], ["cargo", "build", "--profile", "quick", "--features", "demo"]]) and together([own + ["presses", str(n)] for n in range(8)] + [own + ["light", str(n)] for n in range(4)])
+    good = together([["cargo", "test"], ["cargo", "build", "--profile", "quick", "--features", "demo"]]) and together([own + ["presses", str(n)] for n in range(8)] + [own + ["light", str(n)] for n in range(4)] + [own + ["small", "0"]])
     print("all good" if good else "SOMETHING IS WRONG", f"in {time.time() - begun:.0f} s"); sys.exit(not good)
