@@ -55,6 +55,18 @@ impl Glide {
         let (b, c) = self.shape();
         curve(composition, self.start, &[Piece { at: 0.0, value: self.from, speed: self.speed, b, c }], (self.time.max(1e-3), self.to))
     }
+
+    /// The opacity of what lies under a picture that comes (to 1) or goes (to 0) on this way: it is there while the picture is not whole, and leaves or comes in the half of
+    /// the way in which the picture still covers it.
+    pub fn under(&self, composition: &IDCompositionDesktopDevice) -> Result<IDCompositionAnimation> {
+        let (time, half) = (self.time.max(1e-3), self.time.max(1e-3) / 2.0);
+        let flat = |at: f32, value: f32| Piece { at, value, ..Default::default() };
+        let bend = |at: f32, value: f32, way: f32| Piece { at, value, speed: 0.0, b: 3.0 * way / (half * half), c: -2.0 * way / (half * half * half) };
+        let whole = self.from > 0.99;
+        let pieces = if self.to > 0.5 { if whole { vec![flat(0.0, 0.0)] } else { vec![flat(0.0, 1.0), bend(half, 1.0, -1.0)] } }
+            else if whole { vec![bend(0.0, 0.0, 1.0), flat(half, 1.0)] } else { vec![flat(0.0, 1.0)] };
+        curve(composition, self.start, &pieces, (time, 1.0 - self.to))
+    }
 }
 
 /// A value that goes somewhere and, when `on`, swings there for ever: around its goal, or only above it (`up`), like breathing.
