@@ -131,6 +131,10 @@ pub fn search(ui: &Ui) {
     let found = &ui.s.found;
     flow(ui, |f| {
         if let Some(list) = &ui.s.add_to { f.head(&trf!("Добавить в «{}»", "Add to \"{}\"", list.name), HEAD); }
+        let typed = ui.s.typed(Field::Search).trim();
+        if !typed.is_empty() && found.words != typed && (found.words.is_empty() || ui.s.unfound) {
+            return f.note(if ui.s.unfound { tr!("Поиск не ответил, нажми Enter, чтобы повторить", "The search didn't answer, press Enter to try again") } else { tr!("Ищу…", "Searching…") });
+        }
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
         if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
         if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
@@ -140,8 +144,11 @@ pub fn search(ui: &Ui) {
     });
 }
 
+/// In the place of a page whose contents are not there.
+pub fn absent(ui: &Ui) { flow(ui, |f| f.note(if ui.s.busy { tr!("Загружаю…", "Loading…") } else { tr!("Страница не загрузилась", "The page didn't load") })); }
+
 pub fn artist(ui: &Ui, uri: &str) {
-    let Some((card, albums)) = ui.s.artists.get(uri) else { return };
+    let Some((card, albums)) = ui.s.artists.get(uri) else { return absent(ui) };
     flow(ui, |f| {
         f.head(&card.name, style(Face::Heavy, 32));
         f.head(tr!("Альбомы и синглы", "Albums and singles"), HEAD);

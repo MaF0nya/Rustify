@@ -73,7 +73,7 @@ pub struct App {
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
-    pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
+    pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
     panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
     file: Option<FileSound>, file_number: usize, faded: bool,
@@ -110,7 +110,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
@@ -569,7 +569,7 @@ impl App {
         self.measured = Instant::now();
         let position = self.state.now.position;
         self.frozen.take_if(|f| f.1 != position); // another song or another moment of it
-        let silent = crate::listen::loud().map_or(!position.moving && self.frozen.is_none(), |l| l == 0.0);
+        let silent = !position.moving && self.frozen.is_none() || crate::listen::loud() == Some(0.0);
         if !silent {
             if let Some((counted, _)) = self.frozen { self.state.now.position = counted; } // Soloist has counted on
             return self.sounds();
@@ -658,7 +658,11 @@ impl App {
         self.watch_beat();
         self.watch_sound();
         // Spotify plays another song than the one that was asked for: then that one is shown
-        if self.start_uri.is_some() && self.started.elapsed() > Duration::from_secs(10) && let Some(heard) = self.ignored.take() { self.start_uri = None; self.heard(Heard::Playback(heard)); }
+        if self.start_uri.is_some() && self.started.elapsed() > Duration::from_secs(10) && let Some(heard) = self.ignored.take() {
+            self.start_uri = None;
+            if let Some(track) = &self.state.now.track { let words = trf!("Spotify не даёт включить «{}»", "Spotify doesn't let \"{}\" play", track.name); self.say(&words); }
+            self.heard(Heard::Playback(heard));
+        }
         let Some(track) = self.state.now.track.clone() else { return };
         self.hear(&track);
         if self.leap(at, track.ms) { return; }
@@ -747,6 +751,17 @@ impl App {
             // it did not work: the list is asked for as it is
             if let Event::Changed(uri, Err(_), _) = &event { if let Some(list) = self.state.lists.get_mut(uri) { list.snapshot.clear(); } self.changed.push(uri.clone()); unsafe { SetTimer(Some(self.window), LATER, 3000, None); } }
             if let Event::Edited(uri, answer) = &event { self.edited(uri, answer.as_ref().ok()); }
+            // what did not come is asked for again as soon as its page is opened
+            match &event {
+                Event::Shelves(Err(_)) => { self.fetched.remove("shelves"); }
+                Event::Recent(Err(_)) => { self.fetched.remove("home"); }
+                Event::Artist(uri, Err(_)) => { self.fetched.remove(uri); }
+                Event::List(uri, _, Err(e)) if !matches!(e, ApiError::Http(403 | 404, _)) && !self.state.lists.contains_key(uri) && self.play_when.as_ref() != Some(uri) => { self.fetched.remove(uri); }
+                Event::Found(Err(_)) => self.state.unfound = true,
+                // a trouble at the very start must not leave the client empty until the next one
+                Event::Me(Err(ApiError::Http(500..=599, _) | ApiError::Quota(_))) | Event::Playlists(Err(ApiError::Http(500..=599, _) | ApiError::Quota(_))) if self.state.cards.is_empty() => unsafe { SetTimer(Some(self.window), RETRY, 60_000, None); },
+                _ => {}
+            }
             match event {
                 Event::Edited(_, Ok(_)) => {}
                 Event::Picture(key, pixels) => if let Some(entry) = self.assets.pictures.borrow_mut().get_mut(&key) { entry.0 = pixels.map_or(Picture::Missing, Picture::Pixels); },
@@ -787,6 +802,7 @@ impl App {
                 Event::List(uri, _, Ok(_)) if self.pending.as_ref().is_some_and(|p| p.is_of(&uri)) => {} // Spotify does not know yet what was taken out
                 Event::List(uri, asked, Ok(mut list)) => {
                     if !self.is_new(asked, &mut list) { self.soon(&uri); continue; }
+                    fill(&mut list.tracks, self.state.lists.values().flat_map(|l| &l.tracks).chain(self.state.queue.iter().map(|q| &q.0)));
                     if self.state.page == Page::List(uri.clone()) && self.state.lists.get(&uri).is_some_and(|l| l.tracks.iter().map(|t| &t.uri).ne(list.tracks.iter().map(|t| &t.uri))) { self.choose_none(); }
                     if self.state.lists.get(&uri) != Some(&list) { self.store.keep("lists", &uri, &list); }
                     for person in list.people.iter().filter(|p| p.name.is_empty()) { self.settings.people.entry(person.uri.clone()).or_default(); }
@@ -800,6 +816,16 @@ impl App {
                     self.order_rows();
                     self.find_next();
                     if self.play_when.take_if(|w| *w == uri).is_some() { self.play_list(&uri); }
+                    self.dress_playing(&uri);
+                    self.ask_covers(uri);
+                }
+                Event::Covers(uri, covers) => if !covers.is_empty() {
+                    let dress = |track: &mut Track| if let Some((_, cover)) = covers.iter().find(|c| c.0 == track.uri).filter(|_| track.bare()) { (track.cover, track.cover_large) = (cover.clone(), cover.replace("ab67616d00001e02", "ab67616d0000b273")); };
+                    if let Some(list) = self.state.lists.get_mut(&uri) { list.tracks.iter_mut().for_each(dress); self.store.keep("lists", &uri, list); }
+                    self.state.queue.iter_mut().for_each(|q| dress(&mut q.0));
+                    self.dress_playing(&uri);
+                    self.find_next();
+                    self.ask_covers(uri);
                 }
                 Event::List(uri, _, Err(ApiError::Http(404 | 403, _))) if !self.state.lists.contains_key(&uri) => {
                     let card = self.state.cards.iter().chain(&self.state.found.playlists).chain(&self.state.shelves.heard).find(|c| c.uri == uri).cloned().unwrap_or_default();
@@ -848,6 +874,7 @@ impl App {
                 Event::Steered(command, Err(e)) => self.unsteered(command, e),
                 Event::Steered(Command::Next | Command::Previous, Ok(())) => self.check(&[700, 2500]),
                 Event::There(there) => self.there(there),
+                Event::Started(Ok(())) if self.state.away.is_none() => self.started = Instant::now().checked_sub(Duration::from_secs(8)).unwrap_or(self.started), // the song comes at once or not at all
                 Event::Started(Ok(())) => if self.state.away.is_some() {
                     self.begun = true;
                     if self.start_uri.is_some() { self.state.now.position.moving = true; self.state.now.position.at = sky::now_ms() as u64; }
@@ -856,6 +883,18 @@ impl App {
                 Event::Steered(_, Ok(())) => {}
             }
         }
+    }
+
+    /// The song that plays is shown as it is in this list, if less was known of it.
+    fn dress_playing(&mut self, uri: &str) {
+        let Some(track) = self.state.now.track.as_mut().filter(|t| t.bare()) else { return };
+        if let Some(better) = self.state.lists.get(uri).and_then(|l| l.tracks.iter().find(|t| t.uri == track.uri)) { *track = better.clone(); }
+    }
+
+    /// The songs of a mix come without covers: these are asked for a few at a time.
+    fn ask_covers(&mut self, uri: String) {
+        let songs = self.state.lists.get(&uri).filter(|_| mixes::is_made(&uri)).map_or(vec![], coverless);
+        if !songs.is_empty() { self.ask(move |api| api.covers(&songs), move |covers| Event::Covers(uri, covers)); }
     }
 
     /// The user's own playlists are needed to know which songs are in them.
@@ -958,7 +997,13 @@ impl App {
         self.fetched.clear();
         if !self.state.signed_in { return; }
         self.account();
-        if let Page::List(uri) = self.state.page.clone() { self.refresh(&uri); }
+        match self.state.page.clone() {
+            Page::List(uri) => self.refresh(&uri),
+            Page::Search if self.state.unfound => self.search(),
+            Page::Artist(uri) if !self.state.artists.contains_key(&uri) => self.show(Page::Artist(uri)),
+            Page::Home => self.ask_shelves(),
+            _ => {}
+        }
     }
 
     /// Three seconds after the last change of a list.
@@ -1046,6 +1091,7 @@ impl App {
                 self.set_context(p.context);
                 self.set_track(track);
                 self.set_playing(p.playing);
+                self.catch_up();
             }
             Heard::Track(track) if self.active && self.start_uri.is_none() && self.stale.take_if(|s| *s == track.uri).is_some() => {
                 if let Some(ours) = self.ours.clone() { self.expect(ours); }
@@ -1054,10 +1100,13 @@ impl App {
             Heard::Track(track) => { self.left.clear(); if self.follows() && self.start_uri.as_ref().is_none_or(|u| *u == track.uri) { self.set_track(*track); } }
             Heard::Context(context) => if self.follows() && self.start_uri.is_none() { self.set_context(context); },
             Heard::Playing(playing) => if self.follows() && self.start_uri.is_none() { self.set_playing(playing); },
-            Heard::Position(position) => if self.follows() && self.left.is_empty() && self.start_uri.is_none() && self.drag != Some(Bar::Progress) { self.state.now.position = self.settled(position); },
+            Heard::Position(position) => if self.follows() && self.left.is_empty() && self.start_uri.is_none() && self.drag != Some(Bar::Progress) { self.state.now.position = self.settled(position); self.catch_up(); },
             Heard::Options(shuffle, repeat) => { (self.state.now.shuffle, self.state.now.repeat) = (shuffle, repeat); self.find_next(); }
             Heard::Volume(volume) => if self.active && self.fade.is_none() && self.drag != Some(Bar::Volume) && self.loud.elapsed() > Duration::from_secs(2) { self.state.now.volume = volume; self.settings.volume = volume; },
             Heard::Queue(queue) => {
+                // Soloist knows the covers of the songs that come
+                let context = self.state.now.context.clone();
+                if let Some(list) = self.state.lists.get_mut(&context).filter(|l| mixes::is_made(&l.uri)) && fill(&mut list.tracks, queue.iter().map(|q| &q.0)) { self.store.keep("lists", &context, list); self.dirty = true; }
                 self.state.queue = queue.into_iter().map(|(t, own)| (self.known(&t.uri).cloned().unwrap_or(t), own)).collect();
                 if self.state.away.is_some() && self.state.queue.first().is_some_and(|q| self.state.now.track.as_ref().is_some_and(|t| t.uri == q.0.uri)) && !self.left.is_empty() { self.state.queue.remove(0); } // it is still behind
                 self.stale.take_if(|s| !self.state.queue.iter().any(|q| q.1 && q.0.uri == *s));
@@ -1125,20 +1174,21 @@ impl App {
     fn set_context(&mut self, mut context: String) {
         if !context.is_empty() && context == self.liked_name { context = context_of(LIKED, &self.state.me.uri); }
         if context.is_empty() || self.state.now.context == context { return; }
-        if self.state.now.context.starts_with(mixes::MIX) && !can_start(&context) { return; } // Spotify knows only single songs of it
+        if mixes::is_shown_otherwise(&self.state.now.context) && !can_start(&context) { return; } // Spotify knows only single songs of it
         if context.contains(":playlist:") && !self.state.lists.contains_key(&context) && let Some(list) = self.store.read("lists", &context) { self.state.lists.insert(context.clone(), list); self.find_files(); }
         self.state.now.context = context;
         self.send(Command::GetQueue);
     }
 
     fn set_track(&mut self, track: Track) {
-        if self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri) { return; }
+        if let Some(now) = self.state.now.track.as_mut().filter(|t| t.uri == track.uri) { if now.bare() && !track.bare() { *now = track; self.dirty = true; } return; }
         // back to the song before: its cover comes from the left
         let is = |t: &Option<Track>| t.as_ref().is_some_and(|t| t.uri == track.uri);
         if is(&self.state.prev) && !is(&self.state.next) { self.toward = -1.0; }
         self.keep_wave();
+        self.begin = 0;
         if self.trail.last().is_some_and(|t| t.uri == track.uri) { self.trail.pop(); } else if let Some(old) = self.state.now.track.clone() { self.trail.push(old); if self.trail.len() > 100 { self.trail.remove(0); } }
-        let track = self.known(&track.uri).cloned().unwrap_or(track);
+        let track = self.known(&track.uri).filter(|k| !k.bare() || track.bare()).cloned().unwrap_or(track);
         if self.between(&track.uri) { self.state.line.remove(0); }
         else if self.start_uri.is_some() || self.queued_by_user().is_none_or(|t| t.uri != track.uri) { self.state.left_at = track.uri.clone(); } // else it is put in between
         // the user has chosen another song than the one that waits in Spotify's queue: it cannot be taken out, only skipped later
@@ -1249,11 +1299,12 @@ impl App {
             self.resume = uri.map(|uri| (uri, ms));
             return self.send(Command::GetQueue); // any command makes it try again
         }
+        self.begin = if self.state.away.is_none() { ms } else { 0 };
         let songs: Vec<String> = match (&uri, self.state.lists.get(&context)) {
-            (Some(uri), Some(list)) if context.starts_with(mixes::MIX) => std::iter::once(uri).chain(list.tracks.iter().map(|t| &t.uri).skip_while(|u| *u != uri).skip(1)).cloned().collect(),
+            (Some(uri), Some(list)) if mixes::is_shown_otherwise(&context) => std::iter::once(uri).chain(list.tracks.iter().map(|t| &t.uri).skip_while(|u| *u != uri).skip(1)).cloned().collect(),
             _ => uri.iter().cloned().collect(),
         };
-        self.play(move |api, device| match &uri { Some(_) if context.is_empty() || context.starts_with(mixes::MIX) => api.play_tracks(&songs, ms, device), uri => api.play(&context, uri.as_deref(), ms, device) });
+        self.play(move |api, device| match &uri { Some(_) if context.is_empty() || mixes::is_shown_otherwise(&context) => api.play_tracks(&songs, ms, device), uri => api.play(&context, uri.as_deref(), ms, device) });
     }
 
     fn play_file(&mut self, file: &std::path::Path, ms: u32) {
@@ -1287,6 +1338,13 @@ impl App {
                 match run(&api, if there { "" } else { &own }) { Err(ApiError::Http(404, _)) if there => there = false, Err(ApiError::Http(404 | 500..=504, _)) if turn < 7 => std::thread::sleep(Duration::from_secs(1)), answer => return post.send(Event::Started(answer)) }
             }
         });
+    }
+
+    /// Soloist begins some songs at 0, wherever they were asked to begin.
+    fn catch_up(&mut self) {
+        if self.begin == 0 || !self.state.now.position.moving { return; }
+        let ms = std::mem::take(&mut self.begin);
+        if self.state.position() + 3000 < ms { self.seek(ms); }
     }
 
     /// Until this song plays, everything that is heard still belongs to the one before.
@@ -1416,6 +1474,12 @@ impl App {
         self.show(page);
     }
 
+    fn ask_shelves(&mut self) {
+        if self.fetched.get("shelves").is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) { return; }
+        self.fetched.insert("shelves".into(), Instant::now());
+        self.ask(|api| api.shelves(), Event::Shelves);
+    }
+
     fn history(&mut self, back: bool) {
         self.backward = back;
         if self.state.travel(back) { let page = self.state.page.clone(); self.show(page); }
@@ -1440,7 +1504,7 @@ impl App {
             }
             Page::Home => if self.state.signed_in {
                 self.find_mixes();
-                if self.fetched.get("shelves").is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) { self.fetched.insert("shelves".into(), Instant::now()); self.ask(|api| api.shelves(), Event::Shelves); }
+                self.ask_shelves();
                 if old(self, "home") { self.fetched.insert("home".into(), Instant::now()); if !self.state.cards.is_empty() { self.ask(|api| api.playlists(), Event::Playlists); self.ask_recent(); } }
             },
             Page::Artist(uri) if old(self, uri) => { let (uri, name) = (uri.clone(), uri.clone()); self.fetched.insert(uri.clone(), Instant::now()); self.ask(move |api| api.artist(&uri), move |a| Event::Artist(name, a)); }
@@ -1466,7 +1530,7 @@ impl App {
             self.state.inputs.remove(&Field::Search);
             return self.act(Action::Open(uri));
         }
-        if words.is_empty() { self.state.found = Found::default(); self.dirty = true; } else if words != self.state.found.words { self.ask(move |api| api.search(&words), Event::Found); }
+        if words.is_empty() { self.state.found = Found::default(); self.dirty = true; } else if words != self.state.found.words { self.state.unfound = false; self.ask(move |api| api.search(&words), Event::Found); }
     }
 
     // ---------- presses ----------

@@ -10,6 +10,9 @@ pub const NEW: &str = "rustify:mix:new";
 /// Whether Spotify has made this list for one listener: the daily mixes, the radios, Discover Weekly.
 pub fn is_made(uri: &str) -> bool { ["spotify:playlist:37i9dQZF1E", "spotify:playlist:37i9dQZEVX"].iter().any(|start| uri.starts_with(start)) }
 
+/// Whether the order that is shown is not the one that Spotify would play: its mixes are read from another place, there they have an older order and some other songs.
+pub fn is_shown_otherwise(uri: &str) -> bool { uri.starts_with(MIX) || is_made(uri) }
+
 /// The ones that Spotify's home page offers, in the order in which they are shown here: the daily mixes, daylist, Discover Weekly and Release Radar, the repeated songs, the moods, the genres.
 const OFFERED: [&str; 6] = ["37i9dQZF1E3", "37i9dQZF1EP", "37i9dQZEVX", "37i9dQZF1Ep", "37i9dQZF1EV", "37i9dQZF1EQ"];
 /// The radios stand before the genres: they are only here if they were played or pasted.
@@ -58,7 +61,7 @@ pub fn widget(page: &str, uri: &str) -> Option<List> {
     let data: Value = serde_json::from_str(data).ok()?;
     let about = &data["props"]["pageProps"]["state"]["data"]["entity"];
     let text = |v: &Value| v.as_str().unwrap_or("").replace('\u{a0}', " ");
-    let cover = text(&about["coverArt"]["sources"][0]["url"]);
+    let cover = text(about["coverArt"]["sources"][0].get("url").unwrap_or(&about["visualIdentity"]["image"][0]["url"])); // an album has only the second one
     let tracks: Vec<Track> = about["trackList"].as_array()?.iter().filter(|t| t["entityType"] == "track").map(|t| Track {
         uri: text(&t["uri"]), name: text(&t["title"]), artists: vec![Named { name: text(&t["subtitle"]), uri: String::new() }], cover: cover.clone(), cover_large: cover.clone(),
         ms: t["duration"].as_u64().unwrap_or(0) as u32, explicit: t["isExplicit"] == true, playable: t["isPlayable"] != false, ..Default::default()
@@ -98,6 +101,9 @@ pub fn together<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> 
     }
     done
 }
+
+/// How long a list that Spotify has made stays as it is: its public page changes every few minutes, and the songs must not change places while they are heard. The daylist is another one several times a day.
+pub fn made_at(uri: &str) -> String { (sky::now_ms() as u64 / if uri.contains(":37i9dQZF1EP") { 10_800_000 } else { 86_400_000 }).to_string() }
 
 pub fn today() -> String { (sky::now_ms() as u64 / 86_400_000).to_string() }
 

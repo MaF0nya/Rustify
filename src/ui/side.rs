@@ -8,7 +8,7 @@ const LINE: f32 = 24.3; // a line of the lyrics
 const GAP: f32 = 12.0; // between two lines
 
 /// The part of the right column in which the lyrics move.
-pub fn lyrics_area(state: &State) -> Rect { if state.cinema { return cinema::words(state); } let c = columns(state); rect(c.side, 486.01, 326.0, (state.height - 94.99 - 486.01).max(0.0)) }
+pub fn lyrics_area(state: &State) -> Rect { if state.cinema { return cinema::words(state); } let c = columns(state); let high = state.height - 94.99 - 486.01; rect(c.side, 486.01, 326.0, if high < 24.0 { 0.0 } else { high }) } // less than a line is not shown
 
 pub fn draw(ui: &Ui) {
     if ui.s.takes() { return targets(ui); }
@@ -31,8 +31,8 @@ pub fn draw(ui: &Ui) {
         }
         lyrics(ui);
     }
-    if let Some(track) = &ui.s.next {
-        let y = ui.s.height - 71.19;
+    let y = ui.s.height - 71.19;
+    if let Some(track) = ui.s.next.as_ref().filter(|_| y > 482.0) { // a low window has no place for it
         let cover = rect(c.side, y, 47.5, 47.5);
         ui.cover(&track.cover, cover, 4.0);
         let x = c.side + 59.5;
@@ -115,7 +115,7 @@ fn list(ui: &Ui, side: crate::model::Side) {
     ui.button("cross16", (c.side + 315.41, 466.53), 16.0, 32.0, ui.dim(), Action::ShowLyrics);
     let area = queue_area(ui.s);
     let count = if devices { ui.s.devices.len() } else { ui.s.upcoming.len() };
-    if count == 0 { d.text(if devices { tr!("Ищу устройства…", "Looking for devices…") } else { tr!("Дальше пусто", "Nothing is next") }, BODY, rect(c.side, area.y, 300.0, 24.0), ui.dim()); }
+    if count == 0 { d.text(if devices && ui.s.busy { tr!("Ищу устройства…", "Looking for devices…") } else if devices { tr!("Устройств не видно", "No devices in sight") } else { tr!("Дальше пусто", "Nothing is next") }, BODY, rect(c.side, area.y, 300.0, 24.0), ui.dim()); }
     d.clipped(area, || {
         for n in 0..count {
             let line = rect(area.x, area.y + 4.0 - ui.s.side_scroll + n as f32 * 56.0, area.w - 8.0, 56.0);

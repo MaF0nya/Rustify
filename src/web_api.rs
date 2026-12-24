@@ -16,8 +16,10 @@ impl std::fmt::Display for ApiError {
         match self {
             ApiError::SignIn => f.write_str(tr!("Нужно снова войти в Spotify: нажми на круг с буквой сверху", "You need to log in to Spotify again: press the circle with a letter at the top")),
             ApiError::Offline => f.write_str(tr!("Нет связи со Spotify", "No connection to Spotify")),
+            ApiError::Quota(wait) if wait.as_secs() > 5400 => f.write_str(&trf!("Лимит запросов Spotify кончился, снова можно через {} ч.", "Spotify's request limit is used up, try again in {} h", wait.as_secs().div_ceil(3600))),
             ApiError::Quota(wait) => f.write_str(&trf!("Лимит запросов Spotify кончился, снова можно через {} мин.", "Spotify's request limit is used up, try again in {} min", wait.as_secs().div_ceil(60))),
             ApiError::Http(404, _) => f.write_str(tr!("Spotify этого не отдаёт", "Spotify doesn't share this")),
+            ApiError::Http(500..=599, _) => f.write_str(tr!("У Spotify сейчас сбой, попробуй чуть позже", "Spotify is having trouble, try again a little later")),
             ApiError::Http(code, words) => f.write_str(&trf!("Spotify ответил {code}: {words}", "Spotify answered {code}: {words}")),
         }
     }
@@ -182,19 +184,29 @@ impl WebApi {
     fn outside<'a>(&'a self, address: &'a str) -> &'a str { if self.base.starts_with("https://api.spotify.com") { address } else { &self.base } }
 
     /// A list that Spotify has made itself, with its first songs as its widget shows them to everybody.
-    fn made(&self, uri: &str) -> Option<List> {
+    fn made(&self, uri: &str, old: Option<&List>) -> Option<List> {
         let begin = Instant::now();
-        let page = self.agent.get(format!("{}/embed/playlist/{}", self.outside("https://open.spotify.com"), uri.rsplit(':').next()?)).header("Accept-Language", tr!("ru", "en")).call().and_then(|mut a| Ok((a.status().as_u16(), a.body_mut().read_to_string()?)));
+        let page = self.agent.get(format!("{}/embed/{}", self.outside("https://open.spotify.com"), uri.strip_prefix("spotify:")?.replace(':', "/"))).header("Accept-Language", tr!("ru", "en")).call().and_then(|mut a| Ok((a.status().as_u16(), a.body_mut().read_to_string()?)));
         let list = page.as_ref().ok().and_then(|p| mixes::widget(&p.1, uri));
         crate::system::log(&format!("widget {} {} songs {} ms", match &page { Ok(page) => page.0.to_string(), Err(error) => error.to_string() }, list.as_ref().map_or(0, |l| l.tracks.len()), begin.elapsed().as_millis()));
         let mut list = list?;
-        // the widget names neither albums nor covers
-        for part in list.tracks.chunks_mut(50) {
-            let ids: Vec<&str> = part.iter().filter_map(|t| t.uri.rsplit(':').next()).collect();
-            let Ok(more) = self.get(&format!("/tracks?ids={}", ids.join(","))) else { break };
-            for (old, new) in part.iter_mut().zip(more["tracks"].as_array().into_iter().flatten()) { if new["uri"].is_string() { *old = Track { uri: old.uri.clone(), ..track(new) }; } }
+        fill(&mut list.tracks, old.into_iter().flat_map(|l| &l.tracks));
+        if mixes::is_made(uri) { self.complete(&mut list.tracks); list.snapshot = mixes::made_at(uri); }
+        if uri.contains(":album:") {
+            list.kind = "Альбом".into();
+            for track in &mut list.tracks { track.album = Named { name: list.name.clone(), uri: uri.into() }; }
         }
         Some(list)
+    }
+
+    /// The widget names neither albums nor covers.
+    fn complete(&self, tracks: &mut [Track]) {
+        let mut bare: Vec<&mut Track> = tracks.iter_mut().filter(|t| t.bare()).collect();
+        for part in bare.chunks_mut(50) {
+            let ids: Vec<&str> = part.iter().filter_map(|t| t.uri.rsplit(':').next()).collect();
+            let Ok(more) = self.get(&format!("/tracks?ids={}", ids.join(","))) else { break };
+            for (old, new) in part.iter_mut().zip(more["tracks"].as_array().into_iter().flatten()) { if new["uri"].is_string() { **old = Track { uri: old.uri.clone(), ..track(new) }; } }
+        }
     }
 
     fn similar(&self, name: &str) -> Option<Vec<String>> { mixes::similar(&self.agent, self.outside("https://api.deezer.com"), name) }
@@ -220,11 +232,10 @@ impl WebApi {
         let day = mixes::today();
         if let Some(old) = old && old.snapshot == day { return Ok(old.clone()); }
         let (name, cover, names) = if uri == NEW { (tr!("Открытия дня", "Discoveries of the day").to_string(), String::new(), self.unheard(&self.top_artists()?)?) } else {
-            let artist = self.get(&format!("/artists/{}", &uri[MIX.len()..]))?;
-            let name = words(&artist["name"]);
+            let Card { name, cover, .. } = self.singer(&uri[MIX.len()..])?;
             let mut names = vec![name.clone()];
             names.extend(self.similar(&name).unwrap_or_default());
-            (trf!("Микс: {}", "{} Mix", name), image(&artist["images"], 140), names)
+            (trf!("Микс: {}", "{} Mix", name), cover, names)
         };
         let seed = uri.bytes().chain(day.bytes()).fold(7u64, |sum, b| sum.wrapping_mul(31).wrapping_add(b as u64));
         let mut dice = crate::order::Dice::new(seed);
@@ -249,6 +260,10 @@ impl WebApi {
         let about: Value = serde_json::from_str(&text).ok()?;
         about["title"].is_string().then(|| Card { uri: uri.into(), name: words(&about["title"]), cover: words(&about["thumbnail_url"]), round: uri.contains(":artist:"), ..Default::default() })
     }
+    /// The covers of songs, from the pages that everybody can see.
+    pub fn covers(&self, uris: &[String]) -> Vec<(String, String)> {
+        mixes::together(uris, |uri| self.public(uri).filter(|c| !c.cover.is_empty()).map(|c| (uri.clone(), c.cover))).into_iter().flatten().collect()
+    }
     /// The mixes that the normal Spotify has shown on this computer, and up to when its files were read. The `known` ones are only asked for again with `renew`: Spotify changes their covers.
     pub fn remembered(&self, user: &str, since: u64, known: &[String], renew: bool) -> (Vec<Card>, u64) {
         let (ids, seen) = mixes::remembered(user, since);
@@ -270,6 +285,14 @@ impl WebApi {
 
     /// A playlist, an album or `liked`. `old` is what is kept on the disk: it is given back while the snapshot is the same.
     pub fn list(&self, uri: &str, old: Option<&List>, me: &str) -> Answer<List> {
+        match self.whole(uri, old, me) {
+            // Spotify answers only so many questions a day: then what is known, or what everybody can see
+            Err(ApiError::Quota(wait)) => old.filter(|l| !l.tracks.is_empty()).cloned().or_else(|| if uri.contains(":playlist:") || uri.contains(":album:") { self.made(uri, None) } else { None }).ok_or(ApiError::Quota(wait)),
+            answer => answer,
+        }
+    }
+
+    fn whole(&self, uri: &str, old: Option<&List>, me: &str) -> Answer<List> {
         let id = uri.rsplit(':').next().unwrap_or("");
         if uri == LIKED {
             let first = self.get("/me/tracks?limit=1")?;
@@ -289,8 +312,13 @@ impl WebApi {
             return Ok(List { uri: uri.into(), name: parent.name, kind: kind.into(), cover, people: named(&album["artists"]), total: tracks.len() as u32, description: words(&album["release_date"]), tracks, ..Default::default() });
         }
         if uri.starts_with(MIX) { return self.mix(uri, old); }
+        if mixes::is_made(uri) && let Some(old) = old.filter(|l| l.snapshot == mixes::made_at(uri) && !l.tracks.is_empty()) {
+            let mut list = old.clone();
+            self.complete(&mut list.tracks);
+            return Ok(list);
+        }
         // of the lists that Spotify has made itself it refuses either everything or only the songs
-        match self.playlist(uri, id, old, me) { Err(ApiError::Http(403 | 404, _)) if let Some(list) = self.made(uri) => Ok(list), list => list }
+        match self.playlist(uri, id, old, me) { Err(ApiError::Http(403 | 404, _)) if let Some(list) = self.made(uri, old) => Ok(list), list => list }
     }
 
     fn playlist(&self, uri: &str, id: &str, old: Option<&List>, me: &str) -> Answer<List> {
@@ -307,10 +335,21 @@ impl WebApi {
             mine: owner.uri == me || about["collaborative"] == true, people, faces: vec![], followers: about["followers"]["total"].as_u64().unwrap_or(0) as u32, snapshot, total: tracks.len() as u32, tracks })
     }
 
+    fn singer(&self, id: &str) -> Answer<Card> {
+        match self.get(&format!("/artists/{id}")) { Err(ApiError::Quota(wait)) => self.public(&format!("spotify:artist:{id}")).ok_or(ApiError::Quota(wait)), about => about.map(|a| card(&a)) }
+    }
+
     pub fn artist(&self, uri: &str) -> Answer<(Card, Vec<Card>)> {
         let id = uri.rsplit(':').next().unwrap_or("");
-        let about = card(&self.get(&format!("/artists/{id}"))?);
-        let albums = self.get(&format!("/artists/{id}/albums?include_groups=album,single&limit=10"))?;
+        let about = self.singer(id)?;
+        let albums = match self.get(&format!("/artists/{id}/albums?include_groups=album,single&limit=10")) {
+            // the search has a limit of its own
+            Err(ApiError::Quota(_)) => {
+                let found = self.get(&format!("/search?q={}&type=album&limit=10", encode(&format!("artist:\"{}\"", about.name))))?;
+                return Ok((about, found["albums"]["items"].as_array().into_iter().flatten().filter(|a| a["artists"].as_array().into_iter().flatten().any(|s| s["uri"] == uri)).map(card).collect()));
+            }
+            albums => albums?,
+        };
         let mut cards: Vec<Card> = albums["items"].as_array().into_iter().flatten().map(card).collect();
         while cards.len() < (albums["total"].as_u64().unwrap_or(0) as usize).min(50) {
             let more = self.get(&format!("/artists/{id}/albums?include_groups=album,single&limit=10&offset={}", cards.len()))?;
@@ -566,6 +605,27 @@ mod tests {
     }
 
     #[test]
+    fn pages_open_also_when_the_limit_is_used_up() {
+        let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) }
+            else if p.contains("oembed") { ok(r#"{"title":"Queen","thumbnail_url":"c"}"#) }
+            else if p.contains("/embed/album/9") { ok(format!(r#"<script id="__NEXT_DATA__" type="application/json">{}</script>"#, json!({ "props": { "pageProps": { "state": { "data": { "entity": { "name": "Opera", "subtitle": "Queen", "visualIdentity": { "image": [{ "url": "c" }] }, "trackList": [{ "uri": "spotify:track:1", "title": "One", "duration": 1000, "entityType": "track" }] } } } } } }))) }
+            else if p.contains("type=album") { ok(r#"{"albums":{"items":[{"uri":"a","name":"Opera","artists":[{"uri":"spotify:artist:7"}]},{"uri":"b","name":"Other","artists":[{"uri":"spotify:artist:8"}]}]}}"#) }
+            else { (429, "Retry-After: 73560\r\n".into(), "{}".into()) });
+        let (about, albums) = api.artist("spotify:artist:7").unwrap();
+        assert_eq!((about.name.as_str(), albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>()), ("Queen", vec!["Opera"]));
+        let album = api.list("spotify:album:9", None, "me").unwrap();
+        assert_eq!((album.kind.as_str(), album.cover.as_str(), album.tracks[0].name.as_str(), album.tracks[0].cover.as_str(), album.snapshot.as_str()), ("Альбом", "c", "One", "c", ""));
+        assert_eq!(api.list("spotify:album:none", Some(&album), "me"), Ok(album));
+        assert!(matches!(api.list(LIKED, None, "me"), Err(ApiError::Quota(_))));
+    }
+
+    #[test]
+    fn covers_come_from_the_public_pages() {
+        let (api, _, _) = server(|p, _| if p.contains("track%2F1") { ok(r#"{"title":"One","thumbnail_url":"c"}"#) } else { (404, String::new(), "{}".into()) });
+        assert_eq!(api.covers(&["spotify:track:1".into(), "spotify:track:2".into()]), [("spotify:track:1".to_string(), "c".to_string())]);
+    }
+
+    #[test]
     fn a_mix_of_spotify_shows_its_songs() {
         for refused in ["/playlists/", "/items"] {
         let (api, _, _) = server(move |p, _| if p.starts_with("POST") { ok(TOKEN) } else if p.contains("/embed/") {
@@ -679,7 +739,7 @@ pub mod real {
         for id in ["37i9dQZF1DXcBWIGoYBM5M", "37i9dQZF1E35inxxG3M2aK", "37i9dQZEVXcJZyENOWUFo7"] {
             let begin = Instant::now();
             let _ = api.agent.get(format!("https://api.spotify.com/v1/playlists/{id}")).call().unwrap().body_mut().read_to_string();
-            let list = api.made(&format!("spotify:playlist:{id}")).expect(id);
+            let list = api.made(&format!("spotify:playlist:{id}"), None).expect(id);
             println!("{id}: {} songs, {} ms", list.tracks.len(), begin.elapsed().as_millis());
         }
     }

@@ -12,7 +12,22 @@ pub struct Track {
     pub ms: u32, pub explicit: bool, pub local: bool, pub playable: bool,
     pub added_by: String, pub added_at: String, #[serde(default)] pub released: String,
 }
-impl Track { pub fn artist_names(&self) -> String { self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ") } }
+impl Track { pub fn artist_names(&self) -> String { self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ") }
+    /// Whether only its name is known, and the cover is the one of the list: so the public page of a mix tells it.
+    pub fn bare(&self) -> bool { !self.local && self.album.uri.is_empty() }
+}
+
+/// The first songs of a list of Spotify's own that still have the cover of the list in the place of their own.
+pub fn coverless(list: &List) -> Vec<String> { list.tracks.iter().filter(|t| t.bare() && t.cover == list.cover && t.uri.contains(":track:")).take(12).map(|t| t.uri.clone()).collect() }
+
+/// Puts what is known of the same songs from elsewhere in the place of bare ones. True if something has changed.
+pub fn fill<'a>(tracks: &mut [Track], known: impl IntoIterator<Item = &'a Track>) -> bool {
+    if !tracks.iter().any(Track::bare) { return false; }
+    let known: HashMap<&str, &Track> = known.into_iter().filter(|t| !t.bare() && !t.cover.is_empty()).map(|t| (t.uri.as_str(), t)).collect();
+    let mut changed = false;
+    for track in tracks.iter_mut().filter(|t| t.bare()) { if let Some(known) = known.get(track.uri.as_str()) { *track = Track { added_at: String::new(), added_by: String::new(), playable: track.playable, ..(*known).clone() }; changed = true; } }
+    changed
+}
 
 /// A playlist, an album or the liked songs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -390,7 +405,7 @@ pub struct State {
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
-    pub busy: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
+    pub busy: bool, pub unfound: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
     pub first: bool, pub no_key: bool, pub unpaired: bool, pub site: bool, pub refused: bool, pub guest: bool, pub hello: Option<f32>, // the first start: what Soloist still needs; a page of Spotify's site was opened for the step; the account is not allowed to use the Spotify app; that app belongs to a friend; how many seconds the greeting has lasted
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
@@ -451,7 +466,7 @@ impl State {
     pub fn in_order(&self, list: &List, sort: impl Into<Sort>, back: bool, count: usize) -> Vec<Track> {
         let sort = sort.into();
         let mixed = !self.mix.is_empty() && self.mix_of.0 == list.uri;
-        if !mixed && (self.now.shuffle || sort.by == Order::Own && !list.tracks.iter().any(|t| t.local && self.can_play(t))) { return vec![]; }
+        if !mixed && (self.now.shuffle || sort.by == Order::Own && !crate::mixes::is_shown_otherwise(&list.uri) && !list.tracks.iter().any(|t| t.local && self.can_play(t))) { return vec![]; }
         let rows = if mixed {
             let places: HashMap<&str, usize> = list.tracks.iter().enumerate().map(|(n, t)| (t.uri.as_str(), n)).collect();
             self.mix.iter().filter_map(|u| places.get(u.as_str()).copied()).collect()
@@ -671,6 +686,30 @@ mod tests {
     #[test]
     fn only_lasting_lists_are_started_again() {
         assert_eq!(["spotify:playlist:a", "spotify:user:me:collection", "", "rustify:local", "rustify:mix:a", "spotify:webapi:38qr", "spotify:station:track:x"].map(can_start), [true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn bare_songs_get_their_covers() {
+        let full = Track { uri: "a".into(), name: "A".into(), album: Named { name: "Album".into(), uri: "album".into() }, cover: "own".into(), added_at: "1".into(), ..Default::default() };
+        let mut tracks = ["a", "b"].map(|uri| Track { uri: uri.into(), cover: "of the mix".into(), ..Default::default() });
+        assert!(fill(&mut tracks, [&full]) && !fill(&mut tracks, [&full]));
+        assert_eq!(tracks.iter().map(|t| (t.cover.as_str(), t.added_at.as_str())).collect::<Vec<_>>(), [("own", ""), ("of the mix", "")]);
+        let mut list = List { cover: "of the mix".into(), tracks: vec![Track { uri: "spotify:track:c".into(), cover: "of the mix".into(), ..Default::default() }], ..Default::default() };
+        assert_eq!(coverless(&list), ["spotify:track:c"]);
+        list.tracks[0].cover = "own".into();
+        assert!(coverless(&list).is_empty());
+    }
+
+    #[test]
+    fn mixes_go_on_as_they_are_shown() {
+        let t = |uri: &str| Track { uri: uri.into(), playable: true, ..Default::default() };
+        let mut state = State { left_at: "c".into(), ..Default::default() };
+        state.now.track = Some(t("c"));
+        for (uri, next, before) in [("spotify:playlist:37i9dQZF1E35inxxG3M2aK", Some("a"), Some("b")), ("rustify:mix:new", Some("a"), Some("b")), ("spotify:playlist:9", None, None)] {
+            let list = List { uri: uri.into(), tracks: ["a", "b", "c"].map(t).into(), ..Default::default() };
+            let go = |back| state.in_order(&list, Order::Own, back, 1).pop().map(|t| t.uri);
+            assert_eq!((go(false).as_deref(), go(true).as_deref()), (next, before), "{uri}");
+        }
     }
 
     #[test]

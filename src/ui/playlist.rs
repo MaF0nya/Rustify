@@ -83,7 +83,7 @@ pub fn visible_rows(scroll: f32, height: f32, count: usize) -> (usize, usize) {
 }
 
 pub fn draw(ui: &Ui) {
-    let Some(list) = ui.s.list() else { return };
+    let Some(list) = ui.s.list() else { return pages::absent(ui) };
     ui.page_height.set(FIRST - TOP + ui.s.rows.len() as f32 * ROW + 24.0);
     let (d, c) = (ui.d, columns(ui.s));
     let bottom = ui.s.height - 8.0;
@@ -101,6 +101,7 @@ pub fn draw(ui: &Ui) {
         for n in from..to { row(ui, &list.tracks[ui.s.rows[n]], n, start + n as f32 * ROW, rows, &table); }
         if let Some(Carry { over: Some(Spot::Row(n)), .. }) = &ui.s.carry { d.bar(rect(c.left, start + *n as f32 * ROW - 1.0, c.right - c.left, 2.0), ui.accent()); }
     };
+    if ui.s.rows.is_empty() && !list.tracks.is_empty() && !ui.s.typed(Field::Find).trim().is_empty() { d.text(tr!("Ничего не нашлось", "Nothing found"), BODY, rect(c.left, start + 12.0, c.right - c.left, 24.0), ui.dim()); }
     if head > TOP { d.clipped(rows, paint) } else { d.faded(rows, 32.0, 0.0, false, paint) }
 }
 
@@ -154,6 +155,7 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
         None => {}
     }
     for (i, artist) in track.artists.iter().enumerate() {
+        if i > 0 && right - x < 32.0 { break; }
         if i > 0 { x += d.text(", ", BODY, rect(x, line - 10.0, 20.0, 20.0), ui.dim().fade(pale)) + 3.4; }
         let area = rect(x, line - 10.0, (right - x).max(0.0), 20.0);
         let action = Action::Open(artist.uri.clone());
@@ -161,6 +163,7 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
         let w = d.text(&artist.name, BODY, area, quiet);
         if line_on > 0.0 { d.fill(rect(x, line + 7.0, w, 0.9), 0.0, ui.text().fade(line_on)); }
         if !artist.uri.is_empty() { ui.hit(rect(x, area.y, w, 20.0).cut(seen), action); }
+        if d.width(&artist.name, BODY) > area.w { break; } // only a part of the name had room
         x += w;
     }
     for (what, x, wide) in &table.cells {
@@ -248,18 +251,23 @@ fn header(ui: &Ui, list: &List, y: f32) {
         ui.button("dots24", (241.9, line), 24.0, 36.0, ui.dim(), Action::ListMenu);
     }
     let icon = c.right - 15.5;
+    let free = if own { 185.0 } else { 262.0 }; // here the buttons on the left end
     ui.button("list16", (icon, line - 0.9), 16.0, 28.0, ui.dim(), Action::OrderMenu);
     if ui.s.focus == Some(Field::Find) || !ui.s.typed(Field::Find).is_empty() {
-        let field = rect(icon - 197.0, line - 16.9, 180.0, 32.0);
+        let left = (icon - 197.0).max(free);
+        let field = rect(left, line - 16.9, icon - 17.0 - left, 32.0);
         d.fill(field, 4.0, ui.text().fade(0.1));
-        ui.button("search16", (icon - 181.15, line - 0.9), 16.0, 32.0, ui.text(), Action::Focus(Field::Find));
+        ui.button("search16", (field.x + 15.85, line - 0.9), 16.0, 32.0, ui.text(), Action::Focus(Field::Find));
         ui.field(Field::Find, rect(field.x + 32.0, field.y, field.w - 40.0, field.h), BODY, tr!("Найти в плейлисте", "Find in playlist"));
     } else {
         let words = ui.s.order.by.words();
         let order = d.width(words, BODY);
-        d.text_at(words, BODY, rect(icon - 217.3, line - 10.4, 200.0, 20.0), ui.lit(&Action::OrderMenu), Align::Right);
-        ui.hit(rect(icon - 16.4 - order, line - 16.0, order + 28.0, 32.0), Action::OrderMenu);
-        ui.button("search16", (icon - 181.15, line - 0.9), 16.0, 32.0, ui.dim(), Action::Focus(Field::Find));
+        let fits = icon - 53.0 - order > free; // in a narrow window only the icon is left
+        if fits {
+            d.text_at(words, BODY, rect(icon - 217.3, line - 10.4, 200.0, 20.0), ui.lit(&Action::OrderMenu), Align::Right);
+            ui.hit(rect(icon - 16.4 - order, line - 16.0, order + 28.0, 32.0), Action::OrderMenu);
+        }
+        ui.button("search16", (if fits { (icon - 181.15).max(free + 16.0) } else { icon - 34.0 }, line - 0.9), 16.0, 32.0, ui.dim(), Action::Focus(Field::Find));
     }
 
     let mut x = c.left;

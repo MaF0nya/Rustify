@@ -22,7 +22,7 @@ pub enum Event {
     /// The file with this number has come to its end, or could not be played.
     FileDone(usize, bool),
     Lyrics(String, Lyrics), Parts(String, Parts, bool), Heard(String), Themes, Update, Idle, Press(Press),
-    Me(Reply<Card>), Playlists(Reply<Vec<Card>>), Recent(Reply<(Vec<Track>, Vec<Card>)>), Shelves(Reply<Shelves>), Fresh(Reply<Vec<Card>>), Mixes(Vec<Card>, u64), List(String, u32, Reply<List>), Artist(String, Reply<(Card, Vec<Card>)>), Found(Reply<Found>),
+    Me(Reply<Card>), Covers(String, Vec<(String, String)>), Playlists(Reply<Vec<Card>>), Recent(Reply<(Vec<Track>, Vec<Card>)>), Shelves(Reply<Shelves>), Fresh(Reply<Vec<Card>>), Mixes(Vec<Card>, u64), List(String, u32, Reply<List>), Artist(String, Reply<(Card, Vec<Card>)>), Found(Reply<Found>),
     Saved(String, Reply<bool>), Devices(Reply<Vec<Device>>), SignedIn(Reply<bool>), Started(Reply<()>), Steered(Command, Reply<()>), There(Box<Playback>),
     /// Files were dropped into the window while this list was open; a picture was chosen for a cover.
     Taken(crate::own::Taken, Option<String>), Cover(String, Option<(String, Vec<u8>)>), // for which file; its address in the net, if it has one
