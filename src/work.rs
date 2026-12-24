@@ -36,6 +36,8 @@ pub enum Event {
     Tops(usize, Reply<Tops>), Followed(Reply<Vec<Card>>),
     /// What the server of the friends has answered, and what it was told.
     Friends(crate::friends::Ask, Option<crate::friends::Told>, Option<serde_json::Value>),
+    /// What it tells by itself; nothing while it cannot be reached.
+    Circle(Option<serde_json::Value>),
 }
 
 /// Sends events to the window from any thread.

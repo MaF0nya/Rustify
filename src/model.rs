@@ -103,10 +103,19 @@ pub fn span_words(n: usize) -> &'static str { tr!(["Месяц", "Полгода
 
 /// Somebody else with Rustify, and the song they play or have played last, since when.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Friend { pub id: String, pub name: String, pub cover: String, pub track: Option<Track>, pub playing: bool, pub at: u64 }
+pub struct Friend { pub id: String, pub name: String, pub cover: String, pub track: Option<Track>, pub playing: bool, pub ms: u32, pub at: u64 }
+impl Friend {
+    /// When the song ends: the next one is told a little after it. Who has closed the program tells nothing more.
+    fn end(&self) -> u64 { self.at + self.track.as_ref().map_or(0, |t| t.ms.saturating_sub(self.ms)) as u64 }
+    pub fn plays(&self, now: u64) -> bool { self.playing && now < self.end() + 10_000 }
+    /// Since when nothing plays.
+    pub fn since(&self) -> u64 { if self.playing { self.end() } else { self.at } }
+}
 /// The friends. `there`: this copy knows their server; `on`: the user wants them; `shown`: they see what plays here; `lost`: the server did not answer; `owner`: the owner of Rustify can be added.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub owner: bool, pub code: String, pub all: Vec<Friend> }
+
+impl Circle { pub fn songs(&self) -> String { self.all.iter().map(|f| format!("{} {}\n", f.id, f.track.as_ref().map_or("", |t| &t.name))).collect() } }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
@@ -598,7 +607,7 @@ pub fn song() -> State {
         state.lists.insert("spotify:playlist:own".into(), List { uri: "spotify:playlist:own".into(), mine: true, tracks: own, ..Default::default() });
         state.find_owned();
     }
-    let friend = |n: usize, name: &str, track: Option<usize>, playing, ago: u64| Friend { id: n.to_string(), name: name.into(), cover: if n % 2 == 0 { state.lists["demo"].tracks[n].cover.clone() } else { String::new() }, track: track.map(|t| state.lists["demo"].tracks[t].clone()), playing, at: sky::now_ms() as u64 - ago * 60_000 };
+    let friend = |n: usize, name: &str, track: Option<usize>, playing, ago: u64| Friend { id: n.to_string(), name: name.into(), cover: if n % 2 == 0 { state.lists["demo"].tracks[n].cover.clone() } else { String::new() }, track: track.map(|t| state.lists["demo"].tracks[t].clone()), playing, ms: 0, at: sky::now_ms() as u64 - ago * 60_000 };
     let all = vec![friend(1, "Лёша", Some(4), true, 0), friend(2, "Аня с очень длинным именем, которое никуда не помещается", Some(8), true, 1), friend(3, "midnight driver", Some(6), false, 12), friend(4, "Кот", Some(9), false, 60 * 30), friend(5, "Новенький", None, false, 0)];
     state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), owner: true, code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }

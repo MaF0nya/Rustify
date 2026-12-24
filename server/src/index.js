@@ -23,15 +23,37 @@ export class Friends extends DurableObject {
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, cover TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', length INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, playing INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS friends (who TEXT NOT NULL, whom TEXT NOT NULL, PRIMARY KEY (who, whom)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS gone (who TEXT NOT NULL, whom TEXT NOT NULL, PRIMARY KEY (who, whom)) WITHOUT ROWID;`);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("?", ".")); // to see that the connection still lives; the server sleeps on
   }
+
+  /// Somebody stays connected: whatever changes for them is told at once.
+  fetch(request) {
+    const id = request.headers.get("id");
+    if (!this.all("SELECT 1 FROM people WHERE id = ?", id).length) return new Response("", { status: 403 });
+    this.hangUp(id);
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [id]);
+    server.send(JSON.stringify(this.news(id)));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  webSocketMessage() {}
+  webSocketClose(socket, code) { try { socket.close(code); } catch {} }
+  hangUp(id) { for (const socket of this.ctx.getWebSockets(id)) socket.close(1000); }
+  tell(ids) {
+    for (const id of ids) for (const socket of this.ctx.getWebSockets(id)) try { socket.send(JSON.stringify(this.news(id))); } catch {} // it is just closing
+  }
+  friendsOf(id) { return this.all("SELECT whom FROM friends WHERE who = ?", id).map((f) => f.whom); }
 
   all(query, ...values) { return this.sql.exec(query, ...values).toArray(); }
 
   answer({ id, code }, body) {
     const now = Date.now();
     if (body.leave) {
+      const left = this.friendsOf(id);
       this.all("DELETE FROM people WHERE id = ?", id);
       for (const table of ["friends", "gone"]) this.all(`DELETE FROM ${table} WHERE who = ? OR whom = ?`, id, id);
+      this.hangUp(id);
+      this.tell(left);
       return {};
     }
     const [name, cover] = [words(body.name, 60), words(body.cover, 200)];
@@ -43,20 +65,29 @@ export class Friends extends DurableObject {
       const { track, length, ms, playing } = body.song;
       this.all("UPDATE people SET track = ?, length = ?, ms = ?, playing = ?, at = ? WHERE id = ?", words(track, 4000), number(length), number(ms), playing ? 1 : 0, now, id);
     }
+    if (body.song !== undefined || (old && (old.name !== name || old.cover !== cover))) this.tell(this.friendsOf(id));
     const wrong = body.add ? this.add(id, clean(body.add === "owner" ? this.env.OWNER : body.add)) : undefined;
     if (body.drop) {
       const whom = words(body.drop, 40);
       if (this.all("DELETE FROM friends WHERE who = ? AND whom = ? RETURNING who", id, whom).length) {
         this.all("DELETE FROM friends WHERE who = ? AND whom = ?", whom, id);
         this.all("INSERT OR IGNORE INTO gone VALUES (?, ?)", id, whom);
+        this.tell([id, whom]);
       }
     }
+    return { ...this.news(id), wrong };
+  }
+
+  /// What a person sees.
+  news(id) {
+    const now = Date.now();
+    const [{ code }] = this.all("SELECT code FROM people WHERE id = ?", id);
     const friends = this.all("SELECT p.* FROM friends f JOIN people p ON p.id = f.whom WHERE f.who = ?", id).map((p) => {
       const end = p.at + Math.max(p.length - p.ms, 0);
       const playing = p.playing === 1 && now < end + LATE;
       return { id: p.id, name: p.name, cover: p.cover, track: p.track, ms: p.ms, playing, ago: Math.max(now - (p.playing === 1 && !playing ? end : p.at), 0) };
     });
-    return { code, friends, wrong, owner: this.offersOwner(id) };
+    return { code, friends, owner: this.offersOwner(id) };
   }
 
   /// Whether the owner of Rustify (their code is a secret of the server) is here and can still be added by this person.
@@ -73,18 +104,26 @@ export class Friends extends DurableObject {
     for (const who of [id, other.id]) if (this.all("SELECT count(*) AS n FROM friends WHERE who = ?", who)[0].n >= MOST) return "full";
     this.all("INSERT OR IGNORE INTO friends VALUES (?, ?), (?, ?)", id, other.id, other.id, id);
     this.all("DELETE FROM gone WHERE who = ? AND whom = ?", id, other.id);
+    this.tell([id, other.id]);
   }
 }
 
+const isKey = (key) => typeof key === "string" && key.length >= 32 && key.length <= 100;
+
 export default {
   async fetch(request, env) {
+    const friends = env.FRIENDS.getByName("all");
+    if (request.headers.get("Upgrade") === "websocket") {
+      const key = request.headers.get("rustify-key");
+      return isKey(key) ? friends.fetch("https://friends/", { headers: { Upgrade: "websocket", id: (await person(key)).id } }) : new Response("", { status: 400 });
+    }
     if (request.method !== "POST") return new Response("Rustify", { status: 405 });
     let body;
     try {
       const text = await request.text();
       body = text.length <= 8000 ? JSON.parse(text) : null;
     } catch {}
-    if (typeof body?.key !== "string" || body.key.length < 32 || body.key.length > 100) return new Response("", { status: 400 });
-    return Response.json(await env.FRIENDS.getByName("all").answer(await person(body.key), body));
+    if (!isKey(body?.key)) return new Response("", { status: 400 });
+    return Response.json(await friends.answer(await person(body.key), body));
   },
 };

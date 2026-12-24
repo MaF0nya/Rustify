@@ -2,6 +2,11 @@
 //! Nothing is sent there until the user turns it on. What comes back was written by others, so only what is known to be harmless is taken.
 use crate::model::*;
 use serde_json::{Value, json};
+use std::io::ErrorKind;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tungstenite::{ClientRequestBuilder, Error, Message, http::Uri};
 
 /// Where the server is; without it there is nothing about friends in the window. A trial copy leaves the real one alone.
 pub fn server() -> Option<String> {
@@ -42,6 +47,48 @@ pub fn ask(agent: &ureq::Agent, server: &str, body: &Value) -> Option<Value> {
     serde_json::from_str(&answer.body_mut().with_config().limit(1 << 20).read_to_string().ok()?).ok()
 }
 
+const ANSWER: Duration = Duration::from_secs(10);
+const SILENCE: Duration = Duration::from_secs(45); // then the server is asked whether it is still there
+
+/// Stays connected to the server and passes on what it tells by itself, or nothing when it cannot be reached. Ends after `stop`.
+pub fn watch(server: &str, key: &str, stop: &AtomicBool, tell: impl Fn(Option<Value>)) {
+    let mut pause = 1;
+    while !stop.load(Ordering::Relaxed) {
+        match connect(server, key) {
+            Some((socket, line)) => { pause = 1; listen(socket, &line, &tell); }
+            None => { pause = (pause * 2).min(60); tell(None); }
+        }
+        if !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_secs(pause)); }
+    }
+}
+
+type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
+
+fn connect(server: &str, key: &str) -> Option<(Socket, TcpStream)> {
+    let address: Uri = server.replacen("http", "ws", 1).parse().ok()?;
+    let port = address.port_u16().unwrap_or(if address.scheme_str() == Some("wss") { 443 } else { 80 });
+    let line = (address.host()?, port).to_socket_addrs().ok()?.find_map(|a| TcpStream::connect_timeout(&a, ANSWER).ok())?;
+    line.set_read_timeout(Some(ANSWER)).ok()?;
+    line.set_write_timeout(Some(ANSWER)).ok()?;
+    let (socket, _) = tungstenite::client_tls(ClientRequestBuilder::new(address).with_header("rustify-key", key), line.try_clone().ok()?).ok()?;
+    Some((socket, line))
+}
+
+/// Until the connection breaks.
+fn listen(mut socket: Socket, line: &TcpStream, tell: &impl Fn(Option<Value>)) {
+    let mut asked = false;
+    loop {
+        let _ = line.set_read_timeout(Some(if asked { ANSWER } else { SILENCE }));
+        match socket.read() {
+            Ok(Message::Text(words)) => { asked = false; if words.as_str() != "." && let Ok(news) = serde_json::from_str(&words) { tell(Some(news)); } }
+            Ok(Message::Close(_)) => return,
+            Ok(_) => asked = false,
+            Err(Error::Io(e)) if !asked && matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => { asked = true; if socket.send(Message::text("?")).is_err() { return; } }
+            Err(_) => return,
+        }
+    }
+}
+
 fn is_picture(address: &str) -> bool { address.strip_prefix("https://").and_then(|a| a.split('/').next()).is_some_and(|host| (host.ends_with(".scdn.co") || host.ends_with(".spotifycdn.com")) && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')) }
 fn is_of(uri: &str, kind: &str) -> bool { uri.strip_prefix("spotify:").and_then(|u| u.strip_prefix(kind)?.strip_prefix(':')).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())) }
 
@@ -59,7 +106,7 @@ pub fn friends(answer: &Value, now_ms: u64) -> Vec<Friend> {
     let mut all: Vec<Friend> = answer["friends"].as_array().into_iter().flatten().map(|f| {
         let track = serde_json::from_str::<Track>(f["track"].as_str().unwrap_or("")).ok().map(harmless).filter(|t| !t.name.is_empty());
         let cover = text(&f["cover"]);
-        Friend { id: text(&f["id"]), name: text(&f["name"]), cover: if is_picture(&cover) { cover } else { String::new() }, playing: track.is_some() && f["playing"] == true, at: now_ms.saturating_sub(f["ago"].as_u64().unwrap_or(0)), track }
+        Friend { id: text(&f["id"]), name: text(&f["name"]), cover: if is_picture(&cover) { cover } else { String::new() }, playing: track.is_some() && f["playing"] == true, ms: f["ms"].as_u64().unwrap_or(0) as u32, at: now_ms.saturating_sub(f["ago"].as_u64().unwrap_or(0)), track }
     }).collect();
     all.sort_by_key(|f| (!f.playing, f.track.is_none(), std::cmp::Reverse(f.at)));
     all
@@ -108,6 +155,31 @@ mod tests {
         assert_eq!(all[1].track.clone().unwrap(), Track { name: "Trap".into(), album: Named { name: "X".into(), uri: String::new() }, ..Default::default() });
         assert_eq!(all[3].cover, "");
         assert!(friends(&json!({ "friends": "none" }), 0).is_empty());
+    }
+
+    #[test]
+    fn a_song_ends_when_nothing_more_is_told() {
+        let friend = Friend { track: Some(Track { ms: 100_000, ..Default::default() }), playing: true, ms: 40_000, at: 1_000_000, ..Default::default() };
+        assert_eq!([1_000_000, 1_069_000, 1_071_000].map(|now| friend.plays(now)), [true, true, false]);
+        assert_eq!(friend.since(), 1_060_000);
+        let paused = Friend { playing: false, ..friend };
+        assert_eq!((paused.plays(1_000_001), paused.since()), (false, 1_000_000));
+    }
+
+    /// The server tells something, then the line breaks: the client comes back by itself, and ends when it is told to.
+    #[test]
+    fn it_stays_connected() {
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", door.local_addr().unwrap());
+        let server = std::thread::spawn(move || for n in 0..2 {
+            let mut socket = tungstenite::accept(door.accept().unwrap().0).unwrap();
+            socket.send(Message::text(format!("{{\"n\":{n}}}"))).unwrap();
+            socket.send(Message::text(".")).unwrap();
+        });
+        let (stop, seen) = (AtomicBool::new(false), std::sync::Mutex::new(vec![]));
+        watch(&address, "key", &stop, |news| { let mut seen = seen.lock().unwrap(); seen.push(news); if seen.len() == 3 { stop.store(true, Ordering::Relaxed); } });
+        server.join().unwrap();
+        assert_eq!(*seen.lock().unwrap(), [Some(json!({ "n": 0 })), Some(json!({ "n": 1 })), None]);
     }
 
     #[test]

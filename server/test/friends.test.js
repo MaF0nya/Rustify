@@ -87,6 +87,46 @@ test("the owner of Rustify is added without a code", async () => {
   assert.ok(!JSON.stringify(await say("l")).includes(OWNER));
 });
 
+/// An open connection: what the server tells by itself, one after the other.
+const watch = async (who) => {
+  const socket = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { "rustify-key": key(who) } });
+  const [came, waiting] = [[], []];
+  socket.onmessage = ({ data }) => { const next = waiting.shift(); next ? next(data) : came.push(data); };
+  const closed = async () => { for (let i = 0; i < 100 && socket.readyState < WebSocket.CLOSING; i++) await new Promise((r) => setTimeout(r, 30)); return socket.readyState >= WebSocket.CLOSING; };
+  const next = () => came.length ? Promise.resolve(came.shift()) : new Promise((done, fail) => { waiting.push(done); setTimeout(() => fail(new Error("nothing came")), 3000).unref(); });
+  return { socket, closed, came, next, news: async () => JSON.parse(await next()) };
+};
+
+test("who is connected sees everything at once", async () => {
+  const { code } = await say("m");
+  await say("n");
+  const n = await watch("n");
+  assert.deepEqual((await n.news()).friends, []);
+  await say("m", { add: (await say("n")).code });
+  assert.equal((await n.news()).friends[0].name, "m", "added by the other");
+  await say("m", { song: song("Live") });
+  const [friend] = (await n.news()).friends;
+  assert.deepEqual([JSON.parse(friend.track).name, friend.playing], ["Live", true]);
+  await say("m", { song: null });
+  assert.equal((await n.news()).friends[0].track, "");
+  await say("n", { drop: friend.id });
+  assert.deepEqual((await n.news()).friends, []);
+  await say("n", { add: code });
+  assert.equal((await n.news()).friends.length, 1);
+  await say("m");
+  n.socket.send("?");
+  assert.equal(await n.next(), ".", "nothing new was not told");
+  await say("m", { leave: true });
+  assert.deepEqual((await n.news()).friends, []);
+  const again = await watch("n");
+  assert.equal((await again.news()).friends.length, 0);
+  assert.ok(await n.closed()); // a new connection takes the place of the old one
+  await say("n", { leave: true });
+  assert.ok(await again.closed());
+});
+
+test("a stranger is not connected", async () => { const o = await watch("nobody"); assert.ok(await o.closed()); assert.deepEqual(o.came, []); });
+
 test("nonsense is refused", async () => {
   for (const body of ["", "{", "null", "[]", '{"key":"short"}', JSON.stringify({ key: key("j"), name: "x".repeat(9000) })]) assert.equal((await raw(body)).status, 400);
   assert.equal((await raw(undefined, "GET")).status, 405);

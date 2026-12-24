@@ -101,6 +101,15 @@ pub fn home(ui: &Ui) {
         let liked = Card { uri: LIKED.into(), ..Default::default() };
         f.head(tr!("Продолжить слушать", "Keep listening"), HEAD);
         f.tiles(&std::iter::once(liked).chain(shelves.heard.iter().filter(|c| c.uri != LIKED).take(7).cloned()).collect::<Vec<_>>());
+        let friends: Vec<&Friend> = ui.s.circle.all.iter().filter(|friend| friend.track.is_some()).collect();
+        if !friends.is_empty() {
+            f.head(tr!("Друзья слушают", "Friends listen to"), HEAD);
+            for friend in friends.iter().take(4) {
+                if f.sees(profile::FRIEND) { profile::row(f, friend); }
+                f.y += profile::FRIEND;
+            }
+            f.y += 28.0;
+        }
         if !shelves.artists.is_empty() {
             f.head(tr!("Миксы для тебя", "Mixes for you"), HEAD);
             let new = Card { uri: mixes::NEW.into(), name: tr!("Открытия дня", "Discoveries of the day").into(), cover: shelves.fresh.first().map_or(String::new(), |c| c.cover.clone()), ..Default::default() };

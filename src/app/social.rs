@@ -3,8 +3,7 @@ use super::*;
 use crate::friends::{self, Ask, Told};
 use serde_json::{Value, json};
 
-const SOON: u32 = 2000; // songs that are only skipped are not told
-const OFTEN: u32 = 15_000; // while the friends are on the screen
+const SOON: u32 = 1000; // songs that are only skipped are not told
 const RARELY: u32 = 60_000; // after a failure
 
 impl App {
@@ -17,6 +16,28 @@ impl App {
         circle.shown = self.settings.friends != Some(false);
         if circle.on { self.friends_key = system::read_secret(&App::friends_name()).unwrap_or_default(); }
         circle.on &= !self.friends_key.is_empty();
+        self.watch_friends();
+    }
+
+    /// What the friends play comes by itself as long as they are on.
+    fn watch_friends(&mut self) {
+        let Some(server) = friends::server().filter(|_| self.state.circle.on && self.watching.is_none()) else { return };
+        let (stop, key, post) = (Arc::new(AtomicBool::new(false)), self.friends_key.clone(), self.post.clone());
+        self.watching = Some(stop.clone());
+        let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || friends::watch(&server, &key, &stop, |news| post.send(Event::Circle(news))));
+    }
+
+    /// It came by itself.
+    pub(super) fn circle_came(&mut self, news: Option<Value>) {
+        if !self.state.circle.on { return; } // they were turned off meanwhile
+        self.state.circle.lost = news.is_none();
+        if let Some(news) = news { self.see_friends(&news); }
+    }
+    fn see_friends(&mut self, news: &Value) {
+        let circle = &mut self.state.circle;
+        circle.owner = news["owner"] == true;
+        circle.code = news["code"].as_str().unwrap_or("").into();
+        circle.all = friends::friends(news, sky::now_ms() as u64);
     }
 
     /// Everything the page of the user shows, as far as it is not here yet.
@@ -35,20 +56,16 @@ impl App {
 
     /// Something may have changed: it is told a little later.
     pub(super) fn tell_friends(&mut self) {
-        if !self.state.circle.on || !self.state.circle.shown || self.telling || Told::news(&self.state.now, self.told.as_ref()).is_none() { return; }
+        if !self.state.circle.on || !self.state.circle.shown || self.telling || self.state.me == Card::default() || Told::news(&self.state.now, self.told.as_ref()).is_none() { return; }
         self.telling = true;
         unsafe { SetTimer(Some(self.window), FRIENDS, SOON, None); }
     }
 
-    fn sees_friends(&self) -> bool { self.state.page == Page::Profile && !unsafe { IsIconic(self.window).as_bool() } }
-
-    /// The timer: there is something to tell, or the friends are on the screen.
+    /// The timer: there is something to tell.
     pub fn friends_time(&mut self) {
         unsafe { let _ = KillTimer(Some(self.window), FRIENDS); }
-        if self.telling || self.sees_friends() { self.ask_friends(Ask::News, Value::Null); }
+        if self.telling { self.ask_friends(Ask::News, Value::Null); }
     }
-    /// The page was opened, or the window is used again.
-    pub(super) fn look_for_friends(&mut self) { if self.state.circle.on && self.sees_friends() { self.ask_friends(Ask::News, Value::Null); } }
 
     fn ask_friends(&mut self, what: Ask, more: Value) {
         let Some(server) = friends::server() else { return };
@@ -65,15 +82,15 @@ impl App {
 
     pub(super) fn friends_came(&mut self, what: Ask, told: Option<Told>, answer: Option<Value>) {
         let circle = &mut self.state.circle;
-        circle.lost = answer.is_none();
         let Some(answer) = answer else {
             if what != Ask::News { self.say(tr!("Сервер друзей не отвечает, попробуй чуть позже", "The friends server doesn't answer, try again a little later")); }
-            if self.state.circle.on { unsafe { SetTimer(Some(self.window), FRIENDS, if self.sees_friends() { OFTEN } else { RARELY }, None); } } else { self.telling = false; }
+            if self.state.circle.on { unsafe { SetTimer(Some(self.window), FRIENDS, RARELY, None); } } else { self.telling = false; }
             return;
         };
         self.telling = false;
         match what {
             Ask::Off => {
+                if let Some(watching) = self.watching.take() { watching.store(true, Ordering::Relaxed); }
                 self.state.circle = Circle { there: true, shown: true, ..Default::default() };
                 (self.told, self.settings.friends) = (None, None);
                 self.friends_key.clear();
@@ -81,7 +98,7 @@ impl App {
                 self.keep_settings();
                 return self.say(tr!("Друзья выключены, на сервере о тебе ничего не осталось", "Friends are off, the server keeps nothing about you"));
             }
-            Ask::On => { circle.on = true; self.settings.friends = Some(circle.shown); self.keep_settings(); }
+            Ask::On => { circle.on = true; self.settings.friends = Some(circle.shown); self.keep_settings(); self.see_friends(&answer); self.watch_friends(); }
             Ask::Hide => { circle.shown = false; self.told = None; self.settings.friends = Some(false); self.keep_settings(); }
             Ask::Add => {
                 let words = match answer["wrong"].as_str() {
@@ -96,10 +113,6 @@ impl App {
             Ask::News | Ask::Drop => {}
         }
         if told.is_some() { self.told = told; }
-        self.state.circle.owner = answer["owner"] == true;
-        self.state.circle.code = answer["code"].as_str().unwrap_or("").into();
-        self.state.circle.all = friends::friends(&answer, sky::now_ms() as u64);
-        if self.sees_friends() { unsafe { SetTimer(Some(self.window), FRIENDS, OFTEN, None); } }
     }
 
     fn friend(&self, id: &str) -> Option<&Friend> { self.state.circle.all.iter().find(|f| f.id == id) }
