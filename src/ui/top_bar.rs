@@ -1,5 +1,46 @@
 use super::*;
 
+const MATE: f32 = 34.0; // from one friend to the next
+
+/// Where home and search begin: they stand in the middle of the window, but not under the buttons on the right.
+fn middle(s: &State) -> (f32, f32) {
+    let wide = (s.width / 2.0).clamp(350.0, 546.0);
+    (((s.width - wide) / 2.0).max(244.41), ((s.width + wide) / 2.0).min(s.width - 227.12))
+}
+
+/// The friends at the left, each with the middle of the circle, and how many more there are than places.
+pub fn mates(s: &State) -> (Vec<(f32, &Friend)>, usize) {
+    if s.mini || s.cinema || s.strip || s.starting() || s.install.is_some() { return (vec![], 0); }
+    let all = s.circle.mates(s.now_ms);
+    let places = ((middle(s).0 - 106.0) / MATE).clamp(1.0, 8.0) as usize; // between the edge and the ring that turns while something loads
+    let shown = if all.len() > places { places - 1 } else { all.len() };
+    let more = all.len() - shown;
+    (all.into_iter().take(shown).enumerate().map(|(n, f)| (30.0 + MATE * n as f32, f)).collect(), more)
+}
+
+/// Their photos, with a green ring while they listen. Tells where the next one would be.
+fn friends(ui: &Ui, line: f32) -> f32 {
+    let (d, (shown, more)) = (ui.d, mates(ui.s));
+    let next = 30.0 + MATE * shown.len() as f32;
+    for (x, friend) in shown {
+        let (at, action) = ((x, line), Action::Mate(friend.id.clone()));
+        let (on, plays) = (ui.on(&action), friend.plays(ui.s.now_ms.max(friend.at)));
+        ui.face(&friend.cover, &friend.name, at, 13.0);
+        if plays { d.border(Rect::around(at, 32.0, 32.0), 16.0, 1.8, profile::GREEN); } else { d.circle(at, 13.0, Color(ui.t.sky_top, 0.5 * (1.0 - on))); }
+        if on > 0.0 && friend.track.is_some() { d.circle(at, 13.0, BLACK.fade(0.6 * on)); d.icon("play16", at, 12.0, WHITE.fade(on)); }
+        ui.hit(Rect::around(at, MATE, 40.0), action);
+    }
+    if more > 0 {
+        let area = Rect::around((next, line), 26.0, 26.0);
+        d.fill(area, 13.0, ui.t.card.into());
+        ui.glass(area, 13.0, &Action::Profile);
+        d.text_at(&format!("+{more}"), SMALL, area.grow(4.0), ui.lit(&Action::Profile), Align::Center);
+        ui.hit(Rect::around((next, line), MATE, 40.0), Action::Profile);
+        return next + MATE;
+    }
+    next
+}
+
 pub fn draw(ui: &Ui) {
     let (d, middle) = (ui.d, 32.0);
     window_buttons(ui);
@@ -7,22 +48,21 @@ pub fn draw(ui: &Ui) {
     if ui.s.install.is_some() { return language(ui, ui.s.width - 118.0); }
     if ui.s.cinema { return; }
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
+    let alone = ui.s.circle.all.is_empty();
+    let next = friends(ui, if ui.s.update { 22.0 } else { middle }); // the news about a version is below them
     if ui.s.update {
-        let (area, words) = (rect(32.73, middle - 16.0, 132.0, 32.0), tr!("Доступно обновление", "Update available"));
+        let (area, words) = (if alone { rect(32.73, middle - 16.0, 132.0, 32.0) } else { rect(16.0, 41.0, 132.0, 20.0) }, tr!("Доступно обновление", "Update available"));
         let [style, small] = [12, 11].map(|size| crate::assets::style(Face::Bold, size)); // Segoe UI is wider than the font of Spotify
-        d.text(words, if d.width(words, style) <= area.w { style } else { small }, area, Color([0xff, 0x4d, 0x4d], 1.0).mix(Color([0xff, 0x8a, 0x8a], 1.0), ui.on(&Action::Update)));
+        d.text(words, if alone && d.width(words, style) <= area.w { style } else { small }, area, Color([0xff, 0x4d, 0x4d], 1.0).mix(Color([0xff, 0x8a, 0x8a], 1.0), ui.on(&Action::Update)));
         ui.hit(area, Action::Update);
     } else if ui.s.busy {
         for i in 0..8 {
             let turn = (i as f32 + (ui.s.now_ms / 125 % 8) as f32) * std::f32::consts::FRAC_PI_4;
-            d.circle((145.1 + 8.0 * turn.cos(), middle + 8.0 * turn.sin()), 0.8 + i as f32 * 0.17, ui.text());
+            d.circle((if alone { 145.1 } else { next + 2.0 } + 8.0 * turn.cos(), middle + 8.0 * turn.sin()), 0.8 + i as f32 * 0.17, ui.text());
         }
     }
 
-    // home and search stand in the middle of the window, but not under the buttons on the right
-    let wide = (ui.s.width / 2.0).clamp(350.0, 546.0);
-    let right = ((ui.s.width + wide) / 2.0).min(ui.s.width - 227.12);
-    let left = ((ui.s.width - wide) / 2.0).max(244.41);
+    let (left, right) = self::middle(ui.s);
     let round = |x, name, size, action: Action| {
         d.circle((x, middle), 24.0, ui.t.card.into());
         ui.button(name, (x, middle), size, 48.0, ui.dim(), action);

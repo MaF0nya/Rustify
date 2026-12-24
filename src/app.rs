@@ -59,6 +59,7 @@ pub const SOFT: usize = 12;
 pub const TAKEN: usize = 13;
 pub const SLOW: usize = 14;
 pub const FRIENDS: usize = 15;
+pub const ENDED: usize = 16;
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
 fn waits() -> &'static str { tr!("Spotify не отдаёт музыку, жду", "Spotify isn't sending the music, waiting") }
 const DRY: Duration = Duration::from_secs(8); // silence for so long is hardly a part of a song
@@ -438,6 +439,7 @@ impl App {
         let ends = (self.page_end(), self.side_end());
         let old = (self.state.scroll, self.state.side_scroll);
         let away = ui::front::away(&self.state);
+        let mate = ui::front::mate(&self.state).map(|f| f.id.clone());
         let push = self.pushing() * time;
         if push != 0.0 { self.scroll_to += push; }
         for (at, to, end) in [(&mut self.state.scroll, &mut self.scroll_to, ends.0), (&mut self.state.side_scroll, &mut self.side_to, ends.1)] {
@@ -451,12 +453,18 @@ impl App {
             let to = under.contains(action) as u8 as f32;
             if *light == to { continue; }
             *light = if to > *light { (*light + time / 0.11).min(1.0) } else { (*light - time / 0.2).max(0.0) };
-            for (n, hit) in self.state.hits.iter().enumerate().filter(|h| h.1.1 == *action) { if n < self.below.0 { parts.push(hit.0.grow(9.0)); } else { self.over = true; } }
+            for (n, hit) in self.state.hits.iter().enumerate().filter(|h| h.1.1 == *action) {
+                if n >= self.below.0 { self.over = true; continue; }
+                parts.push(hit.0.grow(9.0));
+                // what a button lies on is lit by it too: a tile, a row
+                parts.extend(self.state.hits[..n].iter().filter(|under| { let both = under.0.cut(hit.0); both.w > 0.0 && both.h > 0.0 }).map(|under| under.0.grow(9.0)));
+            }
         }
+        self.over |= ui::front::mate(&self.state).map(|f| &f.id) != mate.as_ref();
         if std::mem::take(&mut self.gleam) {
             let (x, y) = self.state.mouse;
             if self.glass[1].iter().any(|g| g.holds(x, y)) { self.over = true; }
-            else if parts.is_empty() { parts.extend(self.glass[0].iter().filter(|g| g.holds(x, y)).map(|g| g.grow(3.0))); }
+            else { for part in self.glass[0].iter().filter(|g| g.holds(x, y)).map(|g| g.grow(3.0)) { if !parts.iter().any(|p| p.cut(part) == part) { parts.push(part); } } }
         }
         let volume = self.state.now.volume as f32;
         if self.state.loudness != volume {
@@ -1791,7 +1799,7 @@ impl App {
             _ => self.press(),
         }
     }
-    pub fn right_click(&mut self) { if self.grab.take().is_some() { return self.chosen(); } match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::CloseMenu) => self.act(Action::CloseMenu), Some(Action::SortBy(_) | Action::Columns) => self.act(Action::Columns),
+    pub fn right_click(&mut self) { if self.grab.take().is_some() { return self.chosen(); } match self.under() { Some(Action::Row(n) | Action::PlayRow(n)) => self.act(Action::RowMenu(n)), Some(Action::Mate(id)) => self.act(Action::FriendMenu(id)), Some(Action::CloseMenu) => self.act(Action::CloseMenu), Some(Action::SortBy(_) | Action::Columns) => self.act(Action::Columns),
         _ if self.state.mouse.0 > ui::columns(&self.state).side && (ui::TOP..340.0).contains(&self.state.mouse.1) => self.act(Action::TrackMenu), _ => {} } }
 
     pub fn wheel(&mut self, steps: f32) {
@@ -1853,7 +1861,7 @@ impl App {
         if menu.is_some() && action == Action::CloseMenu { return; }
         match action {
             Action::Home => self.go(Page::Home),
-            Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
+            Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::Mate(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
             Action::Back => self.history(true),
             Action::Forward => self.history(false),
             Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),

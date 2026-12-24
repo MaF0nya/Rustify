@@ -90,6 +90,29 @@ pub fn away_pill(ui: &Ui, up: bool) {
     ui.hit(area, Action::ShowPlaying);
 }
 
+/// The friend in the top bar who is under the mouse, and what they listen to.
+pub fn mate(state: &State) -> Option<&Friend> {
+    let shown = |id: &str| state.menu.is_none() && !covered(state) && top_bar::mates(state).0.iter().any(|(_, f)| f.id == id);
+    let (id, _) = state.hover.iter().filter(|h| h.1 > 0.5).filter_map(|h| if let Action::Mate(id) = &h.0 { Some((id, h.1)) } else { None }).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    state.circle.all.iter().find(|f| f.id == *id && shown(id))
+}
+pub fn mate_area(state: &State, assets: &Assets, friend: &Friend) -> Rect {
+    let x = top_bar::mates(state).0.iter().find(|(_, f)| f.id == friend.id).map_or(0.0, |m| m.0);
+    let head = assets.width(&friend.name, BODY_BOLD) + 14.0 + assets.width(&profile::when(state, friend), SMALL);
+    let wide = head.max(assets.width(&profile::song(friend), BODY)) + 28.0;
+    rect((x - 16.0).max(12.0), 54.0, wide.min(340.0).min(state.width - 24.0), 58.0)
+}
+pub fn mate_song(ui: &Ui, friend: &Friend) {
+    let (d, area) = (ui.d, mate_area(ui.s, ui.d.assets, friend));
+    d.fill(area, 8.0, ui.t.card.into());
+    d.border(area, 8.0, 1.0, ui.text().fade(0.12));
+    let (left, wide, when) = (area.x + 12.0, area.w - 24.0, profile::when(ui.s, friend));
+    let beside = d.width(&when, SMALL) + 2.0;
+    d.text(&friend.name, BODY_BOLD, rect(left, area.y + 8.0, wide - beside - 10.0, 20.0), ui.text());
+    d.text_at(&when, SMALL, rect(left + wide - beside, area.y + 8.0, beside, 20.0), if friend.plays(ui.s.now_ms.max(friend.at)) { profile::GREEN } else { ui.dim() }, Align::Right);
+    d.text(&profile::song(friend), BODY, rect(left, area.y + 30.0, wide + 2.0, 20.0), ui.dim());
+}
+
 /// The quick search: a field, and what is found in the own lists.
 const FIELD: f32 = 60.0;
 const FOUND_ROW: f32 = 52.0;

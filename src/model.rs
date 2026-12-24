@@ -107,7 +107,9 @@ pub struct Friend { pub id: String, pub name: String, pub cover: String, pub tra
 impl Friend {
     /// When the song ends: the next one is told a little after it. Who has closed the program tells nothing more.
     fn end(&self) -> u64 { self.at + self.track.as_ref().map_or(0, |t| t.ms.saturating_sub(self.ms)) as u64 }
-    pub fn plays(&self, now: u64) -> bool { self.playing && now < self.end() + 10_000 }
+    /// Until when they are believed to listen, if nothing more is heard of them.
+    fn until(&self) -> u64 { self.end() + 10_000 }
+    pub fn plays(&self, now: u64) -> bool { self.playing && now < self.until() }
     /// Since when nothing plays.
     pub fn since(&self) -> u64 { if self.playing { self.end() } else { self.at } }
 }
@@ -115,7 +117,17 @@ impl Friend {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub owner: bool, pub code: String, pub all: Vec<Friend> }
 
-impl Circle { pub fn songs(&self) -> String { self.all.iter().map(|f| format!("{} {}\n", f.id, f.track.as_ref().map_or("", |t| &t.name))).collect() } }
+impl Circle {
+    /// As they stand in the top bar: who listens now is first, and nobody changes the place because of a new song.
+    pub fn mates(&self, now: u64) -> Vec<&Friend> {
+        let mut all: Vec<&Friend> = self.all.iter().collect();
+        all.sort_by_key(|f| (!f.plays(now.max(f.at)), f.name.to_lowercase(), &f.id));
+        all
+    }
+    /// When the next friend is seen to listen no more.
+    pub fn next_end(&self, now: u64) -> Option<u64> { self.all.iter().filter(|f| f.plays(now)).map(Friend::until).min() }
+    pub fn songs(&self) -> String { self.all.iter().map(|f| format!("{} {}\n", f.id, f.track.as_ref().map_or("", |t| &t.name))).collect() }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
@@ -388,7 +400,7 @@ pub enum Action {
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
-    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, AddFriend, AddOwner, PlayFriend(String), FriendMenu(String), DropFriend(String),
+    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, AddFriend, AddOwner, PlayFriend(String), Mate(String), FriendMenu(String), DropFriend(String),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
 }
 
@@ -610,6 +622,7 @@ pub fn song() -> State {
     let friend = |n: usize, name: &str, track: Option<usize>, playing, ago: u64| Friend { id: n.to_string(), name: name.into(), cover: if n % 2 == 0 { state.lists["demo"].tracks[n].cover.clone() } else { String::new() }, track: track.map(|t| state.lists["demo"].tracks[t].clone()), playing, ms: 0, at: sky::now_ms() as u64 - ago * 60_000 };
     let all = vec![friend(1, "Лёша", Some(4), true, 0), friend(2, "Аня с очень длинным именем, которое никуда не помещается", Some(8), true, 1), friend(3, "midnight driver", Some(6), false, 12), friend(4, "Кот", Some(9), false, 60 * 30), friend(5, "Новенький", None, false, 0)];
     state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), owner: true, code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
+    state.update = step("--update");
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
 }
@@ -788,6 +801,17 @@ mod tests {
         assert_eq!(list.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         Change::Edited("new".into(), String::new()).make(&mut list, 0, "me");
         assert_eq!((list.name.as_str(), list.total), ("new", 2));
+    }
+
+    #[test]
+    fn friends_in_the_top_bar() {
+        let friend = |name: &str, playing, at| Friend { id: name.into(), name: name.into(), track: Some(Track { ms: 100_000, ..Default::default() }), playing, at, ..Default::default() };
+        let circle = Circle { all: vec![friend("b", true, 5_000), friend("A", true, 1_000), friend("0", false, 9_000)], ..Default::default() };
+        let names = |now| circle.mates(now).iter().map(|f| f.name.clone()).collect::<String>();
+        assert_eq!(names(10_000), "Ab0"); // who listens is first, then by the name
+        assert_eq!(circle.next_end(10_000), Some(111_000));
+        assert_eq!((names(111_000), circle.next_end(111_000)), ("b0A".into(), Some(115_000))); // nothing more was heard of A
+        assert_eq!((names(115_000), circle.next_end(115_000)), ("0Ab".into(), None));
     }
 
     #[test]

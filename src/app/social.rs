@@ -38,6 +38,14 @@ impl App {
         circle.owner = news["owner"] == true;
         circle.code = news["code"].as_str().unwrap_or("").into();
         circle.all = friends::friends(news, sky::now_ms() as u64);
+        self.friend_ended();
+    }
+    /// The green ring goes out by itself when the song of a friend is over and nothing more was heard of them.
+    pub fn friend_ended(&mut self) {
+        self.state.now_ms = sky::now_ms() as u64;
+        self.dirty = true;
+        let wait = self.state.circle.next_end(self.state.now_ms).map(|end| (end - self.state.now_ms).min(3_600_000) as u32);
+        unsafe { if let Some(wait) = wait { SetTimer(Some(self.window), ENDED, wait, None); } else { let _ = KillTimer(Some(self.window), ENDED); } }
     }
 
     /// Everything the page of the user shows, as far as it is not here yet.
@@ -146,6 +154,7 @@ impl App {
                 items.push((tr!("Убрать из друзей", "Remove from friends"), "trash16", false, Action::DropFriend(friend.id.clone())));
                 self.open_menu(items);
             },
+            Action::Mate(id) => self.act(if self.friend(&id).is_some_and(|f| f.track.is_some()) { Action::PlayFriend(id) } else { Action::Profile }),
             Action::PlayFriend(id) => if let Some(track) = self.friend(&id).and_then(|f| f.track.clone()) {
                 if self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri && !t.uri.is_empty()) { if !self.state.now.playing { self.play_pause(); } }
                 else if track.uri.is_empty() { // a file of theirs: perhaps Spotify has it too

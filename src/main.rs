@@ -129,6 +129,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 if let Ok(cursor) = LoadCursorW(None, shape) { SetCursor(Some(cursor)); }
                 LRESULT(1)
             }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE if cfg!(feature = "demo") && std::env::var_os("RUSTIFY_HOLD").is_some() => DONE, // the real mouse is never over a test copy
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => { with(|app| if app.state.carry.is_none() { app.mouse(-1.0, -1.0) }); DONE }
             WM_LBUTTONDOWN => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.press() }); DONE }
             WM_LBUTTONDBLCLK => { SetCapture(window); with(|app| { app.mouse(at.x as f32, at.y as f32); app.double() }); DONE }
@@ -165,6 +166,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::RETRY => app.retry(),
                     app::LATER => app.later(),
                     app::FRIENDS => app.friends_time(),
+                    app::ENDED => app.friend_ended(),
                     app::CARET => app.blink(),
                     app::SING => app.sing(),
                     app::FADED => app.faded(),

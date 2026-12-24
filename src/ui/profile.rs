@@ -3,7 +3,7 @@ use super::pages::{Flow, HEAD, closed, flow};
 use super::*;
 use crate::friends;
 
-const GREEN: Color = Color([0x1e, 0xd7, 0x60], 1.0);
+pub(super) const GREEN: Color = Color([0x1e, 0xd7, 0x60], 1.0);
 pub(super) const FRIEND: f32 = 60.0; // the height of a row
 
 pub fn draw(ui: &Ui) {
@@ -125,6 +125,14 @@ fn circle(f: &mut Flow) {
     f.y += 52.0;
 }
 
+/// Since when they listen or have listened.
+pub(super) fn when(s: &State, friend: &Friend) -> String {
+    match &friend.track { None => String::new(), _ if friend.plays(s.now_ms.max(friend.at)) => tr!("сейчас", "now").into(), _ if s.now_ms < friend.since() + 60_000 => tr!("только что", "just now").into(), _ => ago(&stamp(friend.since()), s.now_ms.max(friend.since()), true) }
+}
+pub(super) fn song(friend: &Friend) -> String {
+    friend.track.as_ref().map_or(tr!("Пока ничего не играло", "Nothing played yet").to_string(), |t| if t.artists.is_empty() { t.name.clone() } else { format!("{} • {}", t.name, t.artist_names()) })
+}
+
 /// The photo with a green dot while they listen, the name, the song and since when.
 pub(super) fn row(f: &Flow, friend: &Friend) {
     let (ui, d, c) = (f.ui, f.ui.d, columns(f.ui.s));
@@ -140,13 +148,12 @@ pub(super) fn row(f: &Flow, friend: &Friend) {
     }
     let plays = friend.plays(ui.s.now_ms.max(friend.at));
     if plays && on < 1.0 { d.circle((photo.0 + 15.0, photo.1 + 14.0), 6.5, Color(ui.t.sky_bottom, 1.0 - on)); d.circle((photo.0 + 15.0, photo.1 + 14.0), 4.5, GREEN.fade(1.0 - on)); }
-    let when = match (&friend.track, plays) { (None, _) => String::new(), (_, true) => tr!("сейчас", "now").into(), _ if ui.s.now_ms < friend.since() + 60_000 => tr!("только что", "just now").into(), _ => ago(&stamp(friend.since()), ui.s.now_ms.max(friend.since()), true) };
+    let when = when(ui.s, friend);
     let (left, right) = (area.x + 56.0, area.right() - 36.0);
     let beside = d.width(&when, SMALL) + 2.0;
     d.text(&friend.name, NAME, rect(left, area.y + 8.0, right - left - beside - 10.0, 24.0), ui.text());
     d.text_at(&when, SMALL, rect(right - beside, area.y + 8.0, beside, 24.0), if plays { GREEN } else { ui.dim() }, Align::Right);
-    let words = friend.track.as_ref().map_or(tr!("Пока ничего не играло", "Nothing played yet").to_string(), |t| if t.artists.is_empty() { t.name.clone() } else { format!("{} • {}", t.name, t.artist_names()) });
-    d.text(&words, BODY, rect(left, area.y + 31.0, right - left, 20.0), ui.dim().mix(ui.text(), on));
+    d.text(&song(friend), BODY, rect(left, area.y + 31.0, right - left, 20.0), ui.dim().mix(ui.text(), on));
     let dots = (area.right() - 14.0, area.center().1);
     d.icon("dots16", dots, 16.0, ui.lit(&menu).fade(0.5 + 0.5 * on));
     ui.hit(Rect::around(dots, 32.0, 32.0).cut(f.seen), menu);

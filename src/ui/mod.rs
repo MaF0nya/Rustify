@@ -147,9 +147,10 @@ pub fn draw(state: &State, d: &Draw, theme: &Theme) -> Drawn {
 }
 
 /// How many sheets can lie over the window: the message, the two dialogs, the window of a cut, the one of a file, the quick search, what is chosen, the way to the song that plays, the menu.
-pub const SHEETS: usize = 9;
+pub const SHEETS: usize = 10;
 pub const CUT: usize = 3; // the window of a cut is this one
 pub const MENU: usize = 8;
+pub const MATE: usize = 9; // what the friend under the mouse listens to
 pub const FOUND: usize = 8; // rows of the quick search
 
 /// Where a sheet lies while it is open, and whether everything behind it is dark.
@@ -163,6 +164,7 @@ pub fn sheet_area(state: &State, assets: &Assets, n: usize) -> Option<(Rect, boo
         5 => state.finder.as_ref().map(|finder| (front::finder_area(state, finder), true)),
         6 => front::has_bar(state).then(|| (front::bar_area(state), false)),
         7 => front::away(state).map(|_| (front::away_area(state, assets), false)),
+        MATE => front::mate(state).map(|friend| (front::mate_area(state, assets, friend), false)),
         _ => state.menu.as_ref().map(|menu| (front::menu_area(state, assets, menu), false)),
     }
 }
@@ -178,6 +180,7 @@ pub fn sheet(state: &State, d: &Draw, theme: &Theme, n: usize) -> Drawn {
         5 => if let Some(finder) = &state.finder { front::finder(&ui, finder) },
         6 => front::bar(&ui),
         7 => if let Some(up) = front::away(state) { front::away_pill(&ui, up) },
+        MATE => if let Some(friend) = front::mate(state) { front::mate_song(&ui, friend) },
         _ => if let Some(menu) = &state.menu { front::menu(&ui, menu) },
     }
     ui.drawn()
