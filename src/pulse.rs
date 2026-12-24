@@ -2,7 +2,7 @@
 use crate::draw::{AURA, BLACK, Color, Draw, WHITE};
 use crate::listen::{Fourier, RATE, own_sound, read};
 use crate::model::Around;
-use crate::motion::opacity;
+use crate::motion::{ease, fade, opacity};
 use crate::theme::Theme;
 use crate::surface::{draw_on, new_surface};
 use crate::work::BEAT;
@@ -20,38 +20,51 @@ use windows_numerics::Vector2;
 const BANDS: usize = 9; // over a half of the ring, the other half mirrors it
 const WINDOW: usize = 512; // samples that are looked at together: 46 ms
 const STEP: Duration = Duration::from_millis(16);
+const LATE: f32 = 1.0; // seconds
+const GROW: f32 = 0.22; // seconds in which what moves comes near to the size that a new volume gives it
 const THIN: f32 = 0.05; // the ring against its radius: in silence, and what the music adds
 const THICK: f32 = 0.115;
 const OUTER: f32 = 1.01; // the ring against the cover as it was
 const SWELL: f32 = 0.022; // how much the bass blows it up
 const LIGHT: f32 = 0.2; // how far the light of the ring reaches; that of the disc reaches as far as its `AURA`
-const REACH: f32 = 0.4; // how far the light goes out from the edge of the disc, against its radius
+const REACH: f32 = 0.45; // how far the light goes out from the edge of the disc, against its radius
 
 /// How much smaller the cover becomes, so that there is a place for what moves around it.
 pub fn room(around: Around) -> f32 { match around { Around::None => 1.0, Around::Ring => 0.855, Around::Glow => 0.9 } }
 
 /// How strong every part of the sound is just now, 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Beat { pub bands: [f32; BANDS], pub bass: f32, pub turn: f32 }
+pub struct Beat { pub bands: [f32; BANDS], pub bass: f32, pub turn: f32, pub size: f32 } // size: what the volume makes of it around the cover, 0 to 1
 
-impl Beat { fn quiet(&self) -> bool { self.bass < 0.004 && self.bands.iter().all(|b| *b < 0.004) } }
+impl Beat {
+    fn quiet(&self) -> bool { self.bass < 0.004 && self.bands.iter().all(|b| *b < 0.004) }
+    /// As large as the volume makes it.
+    fn sized(&self) -> Beat { Beat { bands: self.bands.map(|b| b * self.size), bass: self.bass * self.size, ..*self } }
+}
 
 /// Follows the sound: every part is measured against its own loudest moments of late, so quiet songs move the ring too.
-struct Follower { peaks: [f32; BANDS + 1], beat: Beat }
+struct Follower { peaks: [f32; BANDS + 1], beat: Beat, volume: f32, late: f32 } // late: for how many seconds the sound may still be louder than the volume says
 
 impl Follower {
-    fn new() -> Follower { Follower { peaks: [0.0; BANDS + 1], beat: Beat::default() } }
+    fn new() -> Follower { Follower { peaks: [0.0; BANDS + 1], beat: Beat::default(), volume: 0.0, late: 0.0 } }
+
+    /// The louder, the larger; a little more than in proportion, so that a low volume can be seen too. `part` is the volume as the slider shows it, 0 to 1.
+    fn grow(&mut self, part: f32, time: f32) { self.beat.size += (part.powf(0.7) - self.beat.size) * (1.0 - (-time / GROW).exp()); }
 
     fn follow(&mut self, spectrum: &[f32], volume: f32, time: f32) -> Beat {
         let hertz = |h: f32| ((h * WINDOW as f32 / RATE as f32).round() as usize).clamp(1, spectrum.len() - 1);
         let strength = |from: f32, to: f32| { let part = &spectrum[hertz(from)..=hertz(to)]; (part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32).sqrt() / volume.max(1e-4) };
+        // the sound becomes quieter a moment after the volume: measured against the new one it would be a peak that hides the music for a minute
+        self.late = if volume < self.volume { LATE } else { (self.late - time).max(0.0) };
+        self.volume = volume;
+        let silent = volume < 1e-4;
         // from 60 Hz to 4 kHz in equal steps for the ear; the last one is the bass alone
         let edge = |n: usize| 60.0 * (4000.0f32 / 60.0).powf(n as f32 / BANDS as f32);
         for n in 0..=BANDS {
             let now = if n == BANDS { strength(40.0, 130.0) } else { strength(edge(n), edge(n + 1)) };
             let peak = &mut self.peaks[n];
-            *peak = now.max(*peak * (-time / 7.0).exp()).max(0.4);
-            let to = ((now / *peak - 0.2) / 0.8).max(0.0).powf(1.3);
+            if !silent { *peak = (*peak * (-time / 7.0).exp()).max(if self.late > 0.0 { 0.0 } else { now }).max(0.4); }
+            let to = if silent { 0.0 } else { ((now / *peak - 0.2) / 0.8).clamp(0.0, 1.0).powf(1.3) };
             let level = if n == BANDS { &mut self.beat.bass } else { &mut self.beat.bands[n] };
             *level += (to - *level) * (1.0 - (-time / if to > *level { 0.028 } else { 0.17 }).exp());
         }
@@ -60,7 +73,7 @@ impl Follower {
     }
 }
 
-struct Shared { on: bool, volume: f32, over: bool, beat: Beat, told: bool }
+struct Shared { on: bool, volume: f32, part: f32, over: bool, beat: Beat, told: bool }
 
 /// The thread that listens. It sleeps while nothing plays or nobody looks.
 pub struct Pulse { shared: Arc<Mutex<Shared>>, thread: std::thread::Thread }
@@ -68,7 +81,7 @@ impl Drop for Pulse { fn drop(&mut self) { self.shared.lock().unwrap().over = tr
 
 impl Pulse {
     pub fn new(window: HWND, demo: bool) -> Option<Pulse> {
-        let shared = Arc::new(Mutex::new(Shared { on: false, volume: 1.0, over: false, beat: Beat::default(), told: false }));
+        let shared = Arc::new(Mutex::new(Shared { on: false, volume: 1.0, part: 1.0, over: false, beat: Beat::default(), told: false }));
         let (mine, window) = (shared.clone(), window.0 as isize);
         let thread = std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
             unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
@@ -77,9 +90,10 @@ impl Pulse {
         Some(Pulse { shared, thread })
     }
 
-    pub fn tell(&self, on: bool, volume: f32) {
+    /// `volume` is how loud the sound is against the full one, `part` where the slider stands.
+    pub fn tell(&self, on: bool, volume: f32, part: f32) {
         let mut shared = self.shared.lock().unwrap();
-        shared.volume = volume;
+        (shared.volume, shared.part) = (volume, part);
         if !std::mem::replace(&mut shared.on, on) && on { self.thread.unpark(); }
     }
 
@@ -92,7 +106,7 @@ fn listen(shared: &Mutex<Shared>, window: isize, demo: bool) -> Result<()> {
     let mut source = None;
     let (mut before, begin) = (Instant::now(), Instant::now());
     loop {
-        let (on, volume, over) = { let s = shared.lock().unwrap(); (s.on, s.volume, s.over) };
+        let (on, volume, part, over) = { let s = shared.lock().unwrap(); (s.on, s.volume, s.part, s.over) };
         if over { return Ok(()); }
         if !on && follower.beat.quiet() { source = None; std::thread::park(); before = Instant::now(); continue; }
         std::thread::sleep(STEP);
@@ -105,6 +119,7 @@ fn listen(shared: &Mutex<Shared>, window: isize, demo: bool) -> Result<()> {
         }
         let time = before.elapsed().as_secs_f32().min(0.1);
         before = Instant::now();
+        follower.grow(part, time);
         let beat = follower.follow(&fourier.spectrum(&sound), volume, time);
         let mut shared = shared.lock().unwrap();
         shared.beat = beat;
@@ -158,7 +173,10 @@ impl Ring {
     pub fn put(&mut self, composition: &IDCompositionDesktopDevice, place: Option<Place>) -> Result<()> {
         if self.place == place { return Ok(()); }
         let same = self.place.zip(place).is_some_and(|(a, b)| (a.radius, a.color, a.around) == (b.radius, b.color, b.around));
+        let other = self.place.zip(place).is_some_and(|(a, b)| a.color != b.color);
         self.place = place;
+        // the light of another cover comes while that cover rolls to its place
+        if other { fade(&self.root, &ease(composition, 0.0, 1.0, 0.75, 0.0)?)?; }
         unsafe {
             let Some(place) = place else { self.surface = None; self.line.SetContent(None)?; return self.light.SetContent(None); };
             let (outer, half) = (place.still(), place.half());
@@ -180,11 +198,12 @@ impl Ring {
     /// Draws the ring as the music is now.
     pub fn show(&mut self, beat: Beat) -> Result<()> {
         self.beat = beat;
+        let beat = beat.sized();
         let (Some(surface), Some(place)) = (&self.surface, &self.place) else { return Ok(()) };
         let mut result: Result<()> = Ok(());
         draw_on(surface, |context| result = paint(context, place, &beat, (place.half(), place.half())))?;
         result?;
-        opacity(&self.light, 0.25 + 0.75 * beat.bass)
+        opacity(&self.light, if place.around == Around::Ring { 0.25 + 0.75 * beat.bass } else { beat.bass })
     }
 }
 
@@ -192,11 +211,11 @@ impl Ring {
 fn paint(context: &ID2D1DeviceContext, place: &Place, beat: &Beat, center: (f32, f32)) -> Result<()> {
     if place.around == Around::Ring { return band(context, place, beat, center); }
     const PARTS: usize = 72; // around the disc: with fewer of them corners are seen
-    // from the disc to the moving line, and how dense the light is there; it begins softly, half a pixel under the edge of the disc, so that nothing is seen between them
-    const STEPS: [(f32, f32); 5] = [(-1.0, 0.0), (0.0, 0.8), (0.33, 0.42), (0.67, 0.12), (1.0, 0.0)];
-    let still = place.still();
-    let ways: [(f32, f32, f32); PARTS] = std::array::from_fn(|n| { let angle = n as f32 / PARTS as f32 * TAU; let (x, y) = angle.sin_cos(); (x, y, line(place.around, beat, still, angle) - still) });
-    let rows = STEPS.map(|(step, _)| ways.map(|(x, y, far)| { let r = if step < 0.0 { still - 1.0 } else { still + far * step }; (center.0 + r * x, center.1 - r * y) }));
+    // from the disc to the moving line, and how dense the light is there; it begins softly at the edge of the disc when its breath makes it smallest, so that nothing is seen between them
+    const STEPS: [(f32, f32); 5] = [(-1.0, 0.0), (0.0, 0.95), (0.33, 0.68), (0.67, 0.28), (1.0, 0.0)];
+    let (still, edge) = (place.still(), place.radius * room(place.around));
+    let ways: [(f32, f32, f32); PARTS] = std::array::from_fn(|n| { let angle = n as f32 / PARTS as f32 * TAU; let (x, y) = angle.sin_cos(); (x, y, line(place.around, beat, still, angle) - edge) });
+    let rows = STEPS.map(|(step, _)| ways.map(|(x, y, far)| { let r = if step < 0.0 { edge - 1.0 } else { edge + far * step }; (center.0 + r * x, center.1 - r * y) }));
     let color = STEPS.map(|(_, light)| place.color.fade(light).d2d());
     let mut patches = Vec::with_capacity(PARTS * (STEPS.len() - 1));
     for n in 1..STEPS.len() {
@@ -256,7 +275,7 @@ fn shine(context: &ID2D1DeviceContext, half: f32, outer: f32, color: Color, inne
 
 /// A small picture of a style for the settings, in units.
 pub fn sample(d: &Draw, center: (f32, f32), radius: f32, around: Around, theme: &Theme) {
-    let beat = Beat { bands: [0.9, 0.5, 0.75, 0.25, 0.6, 0.2, 0.7, 0.35, 0.8], bass: 0.6, turn: 0.5 };
+    let beat = Beat { bands: [0.9, 0.5, 0.75, 0.25, 0.6, 0.2, 0.7, 0.35, 0.8], bass: 0.6, turn: 0.5, size: 1.0 };
     let disc = radius * room(around);
     if around != Around::Ring { d.halo(center, disc, WHITE.fade(0.5)); }
     d.circle(center, disc, Color(theme.card, 1.0).mix(BLACK, 0.25));
@@ -288,8 +307,36 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_is_back_as_soon_as_the_volume_is() {
+        // the sound follows the volume a fifth of a second later
+        let play = |low: f32| -> Vec<Beat> {
+            let (fourier, mut follower) = (Fourier::new(WINDOW), Follower::new());
+            let volume = |n: usize| if (100..160).contains(&n) { low } else { 1.0 };
+            (0..300usize).map(|n| { let sound: Vec<f32> = (0..WINDOW).map(|i| volume(n.saturating_sub(12)) * tune(n as f32 * 0.016 + i as f32 / RATE as f32)).collect(); follower.follow(&fourier.spectrum(&sound), volume(n), 0.016) }).collect()
+        };
+        let steady = play(1.0);
+        for low in [0.0, 0.0003, 0.01, 0.3] {
+            for (n, (a, b)) in play(low).iter().zip(&steady).enumerate().skip(200) {
+                assert!((a.bass - b.bass).abs() < 0.1 && a.bands.iter().zip(&b.bands).all(|(a, b)| (a - b).abs() < 0.1), "{low} at {n}: {a:?} instead of {b:?}");
+            }
+        }
+        assert!(play(0.0)[159].quiet(), "nothing moves without sound");
+    }
+
+    #[test]
+    fn it_grows_smoothly_with_the_volume() {
+        let mut follower = Follower::new();
+        follower.beat.bass = 1.0;
+        let mut go = |part: f32| -> Vec<f32> { (0..120).map(|_| { follower.grow(part, 0.016); follower.beat.sized().bass }).collect() };
+        let (up, half, down) = (go(1.0), go(0.5), go(0.0));
+        assert!(up.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.08) && up[0] < 0.08, "no jump: {up:?}");
+        assert!(half.iter().chain(&down).zip(half.iter().chain(&down).skip(1)).all(|(a, b)| b <= a));
+        assert!(up[119] > 0.99 && (0.55..0.7).contains(&half[119]) && down[119] < 0.01, "{} {} {}", up[119], half[119], down[119]);
+    }
+
+    #[test]
     fn silence_makes_an_even_ring() {
-        let mut follower = Follower { beat: Beat { bands: [1.0; BANDS], bass: 1.0, turn: 1.0 }, ..Follower::new() };
+        let mut follower = Follower { beat: Beat { bands: [1.0; BANDS], bass: 1.0, turn: 1.0, size: 1.0 }, ..Follower::new() };
         for _ in 0..90 { follower.follow(&[0.0; WINDOW / 2], 1.0, 0.016); }
         assert!(follower.beat.quiet());
         assert!((0..100).all(|n| strength(&follower.beat, n as f32) < 0.005));
@@ -298,7 +345,7 @@ mod tests {
 
     #[test]
     fn the_ring_is_smooth_and_closed() {
-        let beat = Beat { bands: [1.0, 0.0, 0.8, 0.1, 0.6, 1.0, 0.0, 0.3, 0.9], bass: 0.5, turn: 2.0 };
+        let beat = Beat { bands: [1.0, 0.0, 0.8, 0.1, 0.6, 1.0, 0.0, 0.3, 0.9], bass: 0.5, turn: 2.0, size: 1.0 };
         let all: Vec<f32> = (0..=720).map(|n| strength(&beat, (n as f32 / 2.0).to_radians())).collect();
         assert!(all.iter().all(|t| (0.0..=1.0).contains(t)));
         assert!(all.windows(2).all(|w| (w[0] - w[1]).abs() < 0.05) && (all[0] - all[720]).abs() < 1e-3);

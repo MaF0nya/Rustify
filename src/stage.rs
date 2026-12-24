@@ -182,7 +182,7 @@ impl Stage {
 
 /// The covers: that of the song in the middle, half of the one before at its left and of the next one at its right. When another song comes, all of them
 /// roll on by one place. The middle one sways a little while the music plays, and its light breathes.
-pub struct Wheel { pub root: IDCompositionVisual2, discs: Vec<Disc>, gone: Vec<(IDCompositionVisual2, f64)>, seat: Seat }
+pub struct Wheel { pub root: IDCompositionVisual2, pub beats: bool, discs: Vec<Disc>, gone: Vec<(IDCompositionVisual2, f64)>, seat: Seat } // beats: the light moves with the music, drawn over the discs
 
 /// What a disc shows: the address of the song and that of its picture.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -199,10 +199,12 @@ pub struct Seat { pub center: (f32, f32), pub gap: f32, pub radius: f32, pub sid
 pub const SMALL: f32 = 0.6; // the discs at the sides against the middle one
 pub const TILT: f32 = 50.0; // degrees: as far as they have rolled
 const ROLL: f32 = 0.75; // seconds
+const CALM: f32 = 0.75; // the light behind the middle disc while the music plays; without music it is 1
+const DIM: f32 = 0.2; // the same when a light that moves with the music lies over it: a strong one would hide it
 
 struct Disc {
-    face: Face, place: i32, side: u32, outer: IDCompositionVisual2, inner: IDCompositionVisual2, whole: IDCompositionVisual2, sides: Vec<IDCompositionVisual2>, glow: Option<IDCompositionVisual2>,
-    x: Glide, y: Glide, seen: Glide, full: Glide, tilt: Swing, size: Swing, light: Swing,
+    face: Face, place: i32, side_of: i32, side: u32, outer: IDCompositionVisual2, inner: IDCompositionVisual2, whole: IDCompositionVisual2, sides: Vec<IDCompositionVisual2>, glow: Option<IDCompositionVisual2>,
+    x: Glide, y: Glide, seen: Glide, full: Glide, tilt: Swing, size: Swing, light: Swing, beats: bool,
 }
 
 impl Seat {
@@ -211,11 +213,15 @@ impl Seat {
 }
 
 impl Disc {
+    /// How strong the light behind the middle disc is.
+    fn shine(&self, playing: bool) -> f32 { if !playing { 1.0 } else if self.beats { DIM } else { CALM } }
+
     /// Sends it to a place; `time` 0 puts it there at once.
     fn go(&mut self, composition: &IDCompositionDesktopDevice, seat: &Seat, place: i32, seen: f32, playing: bool, time: f32) -> Result<()> {
         let middle = place == 0;
         let size = if middle { 1.0 } else { SMALL };
         let time = time.max(1e-3);
+        if place != 0 { self.side_of = place; }
         self.place = place;
         self.x.go(seat.x(place), time, 0.0, 0.0);
         self.y.go(seat.center.1, time, 0.0, 0.0);
@@ -223,7 +229,7 @@ impl Disc {
         self.full.go(if middle { 1.0 } else { 0.0 }, time, 0.0, 0.0);
         self.size.go(size, time, playing && middle);
         self.tilt.go(TILT * place.clamp(-1, 1) as f32, time, playing && middle);
-        self.light.go(if playing && middle { 0.25 } else { 0.0 }, time.max(0.6), playing && middle);
+        self.light.go(if middle { self.shine(playing) } else { 0.0 }, time.max(0.6), playing && middle);
         self.move_on(composition)
     }
 
@@ -231,7 +237,7 @@ impl Disc {
     fn play(&mut self, composition: &IDCompositionDesktopDevice, playing: bool) -> Result<()> {
         self.size.go(1.0, 0.6, playing);
         self.tilt.go(0.0, 0.6, playing);
-        self.light.go(if playing { 0.25 } else { 0.0 }, 0.6, playing);
+        self.light.go(self.shine(playing), 0.6, playing);
         self.move_on(composition)
     }
 
@@ -250,8 +256,9 @@ impl Disc {
             self.inner.SetTransform(&turn)?;
             fade(&self.outer, &self.seen.curve(composition)?)?;
             fade(&self.whole, &self.full.curve(composition)?)?;
-            // under the whole picture lies the faded one of the side to which the disc goes or from which it comes
-            for (n, side) in self.sides.iter().enumerate() { if self.place != 0 { opacity(side, if (n == 0) == (self.place < 0) { 1.0 } else { 0.0 })?; } }
+            // under the whole picture lies the faded one of the side to which the disc goes or from which it comes; it has a light of its own, so it is not there when the disc is in the middle
+            let under = self.full.under(composition)?;
+            for (n, side) in self.sides.iter().enumerate() { if (n == 0) == (self.side_of < 0) { fade(side, &under)?; } else { opacity(side, 0.0)?; } }
             if let Some(glow) = &self.glow { fade(glow, &self.light.curve(composition)?)?; }
         }
         Ok(())
@@ -259,7 +266,7 @@ impl Disc {
 }
 
 impl Wheel {
-    pub fn create(composition: &IDCompositionDesktopDevice) -> Result<Wheel> { Ok(Wheel { root: unsafe { composition.CreateVisual()? }, discs: vec![], gone: vec![], seat: Seat::default() }) }
+    pub fn create(composition: &IDCompositionDesktopDevice) -> Result<Wheel> { Ok(Wheel { root: unsafe { composition.CreateVisual()? }, beats: false, discs: vec![], gone: vec![], seat: Seat::default() }) }
 
     /// The part of the window in which the covers may be seen.
     pub fn frame(&self, place: Option<RECT>) -> Result<()> { unsafe { match place { Some(place) => self.root.SetClip2(&area(place)), None => self.root.SetClip(None) } } }
@@ -280,6 +287,7 @@ impl Wheel {
             let known = (0..old.len()).filter(|n| old[*n].face == *face && old[*n].side == seat.side).min_by_key(|n| (old[*n].place - toward - place).abs());
             if let Some(n) = known {
                 let mut disc = old.remove(n);
+                disc.beats = self.beats;
                 disc.go(composition, &seat, place, seat.seen(place), playing, time)?;
                 self.discs.push(disc);
                 continue;
@@ -327,9 +335,9 @@ impl Wheel {
             opacity(&outer, 0.0)?;
             self.root.AddVisual(&outer, false, None)?;
             let middle = place == 0;
-            Ok(Disc { face: face.clone(), place, side: seat.side, outer, inner, whole, sides, glow: Some(light),
+            Ok(Disc { face: face.clone(), place, side_of: place, beats: self.beats, side: seat.side, outer, inner, whole, sides, glow: Some(light),
                 x: Glide::still(seat.x(place)), y: Glide::still(seat.center.1), seen: Glide::still(0.0), full: Glide::still(if middle { 1.0 } else { 0.0 }),
-                tilt: Swing::still(TILT * place.clamp(-1, 1) as f32, 2.2, 9.0, false), size: Swing::still(if middle { 1.0 } else { SMALL }, BREATH.0, BREATH.1, true), light: Swing::still(0.0, 0.35, BREATH.1, true) })
+                tilt: Swing::still(TILT * place.clamp(-1, 1) as f32, 2.2, 9.0, false), size: Swing::still(if middle { 1.0 } else { SMALL }, BREATH.0, BREATH.1, true), light: Swing::still(0.0, 0.1, BREATH.1, true) })
         }
     }
 
@@ -339,7 +347,7 @@ impl Wheel {
         self.seat = seat;
         for disc in &mut self.discs {
             if moved { let place = disc.place; disc.go(composition, &seat, place, seat.seen(place), playing, 0.0)?; }
-            else if disc.place == 0 && disc.size.on() != playing { disc.play(composition, playing)?; }
+            else if disc.place == 0 && (disc.size.on() != playing || disc.beats != self.beats) { disc.beats = self.beats; disc.play(composition, playing)?; }
         }
         Ok(moved)
     }

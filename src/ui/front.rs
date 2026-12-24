@@ -113,6 +113,34 @@ pub fn mate_song(ui: &Ui, friend: &Friend) {
     d.text(&profile::song(friend), BODY, rect(left, area.y + 30.0, wide + 2.0, 20.0), ui.dim());
 }
 
+/// The little window that waits, whatever page is opened, until the user has found the one that Rustify shall open with. It can be moved.
+pub fn picks(state: &State) -> bool { state.picking && !state.mini && !state.cinema && !covered(state) && state.step().0 == 0 }
+pub fn pick_area(state: &State) -> Rect {
+    let (room, high) = (columns(state).side - 16.0, 116.0);
+    let wide = 380.0f32.min(room - 32.0);
+    let (x, y) = state.pick_at.unwrap_or(((room - wide) / 2.0 + 8.0, state.height - high - 76.0));
+    rect(x.min(state.width - wide - 8.0).max(8.0), y.min(state.height - high - 8.0).max(TOP), wide, high)
+}
+pub fn pick(ui: &Ui) {
+    let (d, area) = (ui.d, pick_area(ui.s));
+    d.fill(area, 12.0, ui.t.card.into());
+    d.border(area, 12.0, 1.0, ui.accent().fade(0.6));
+    ui.hit(area, Action::MovePick);
+    let (x, wide, y, right) = (area.x + 20.0, area.w - 40.0, area.bottom() - 52.0, area.right() - 12.0);
+    let ready = ui.s.page != Page::Setup;
+    d.text(tr!("Открывать при запуске", "Open at start"), SMALL, rect(x, area.y + 12.0, wide, 18.0), ui.dim());
+    let name = if !ready { tr!("Зайди на нужную страницу", "Go to the page you want") } else { Some(ui.s.page_name()).filter(|n| !n.is_empty()).unwrap_or(tr!("Эта страница", "This page")) };
+    d.text(name, NAME, rect(x, area.y + 32.0, wide, 24.0), ui.text());
+    let words = tr!("Выбрать", "Choose");
+    let next = if ready { pill(ui, words, right, y, true, Action::KeepStart) } else {
+        let off = rect(right - d.width(words, BODY_BOLD) - 40.0, y, d.width(words, BODY_BOLD) + 40.0, 40.0);
+        d.fill(off, 20.0, ui.text().fade(0.1));
+        d.text_at(words, BODY_BOLD, off, ui.dim(), Align::Center);
+        off.x - 8.0
+    };
+    pill(ui, tr!("Отмена", "Cancel"), next, y, false, Action::DropStart);
+}
+
 /// The quick search: a field, and what is found in the own lists.
 const FIELD: f32 = 60.0;
 const FOUND_ROW: f32 = 52.0;
@@ -315,4 +343,26 @@ pub fn welcome(ui: &Ui) {
     let parts = if ui.s.site { [Part::Wanted(Field::Client, tr!("Жду, пока ты скопируешь Client ID", "Waiting for you to copy the Client ID")), Part::Big(tr!("Открыть сайт ещё раз", "Open the site again"), Action::Dashboard)] }
         else { [Part::Big(tr!("Открыть сайт", "Open the site"), Action::Dashboard), Part::Small(tr!("Client ID уже есть", "I have a Client ID"), Action::HaveIt)] };
     step(ui, 2, title, &lines, &parts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_choice_of_the_first_page_stays_in_the_window_on_every_page() {
+        let mut s = State { width: 876.0, height: 942.0, signed_in: true, ..Default::default() };
+        assert!(!picks(&s));
+        s.picking = true;
+        for page in [Page::Home, Page::Search, Page::Profile, Page::Setup, Page::List("spotify:album:a".into()), Page::Artist("spotify:artist:b".into())] { s.leave(page); assert!(picks(&s)); }
+        for at in [None, Some((-500.0, -500.0)), Some((5000.0, 5000.0)), Some((100.0, 300.0))] {
+            s.pick_at = at;
+            let area = pick_area(&s);
+            assert!(area.x >= 0.0 && area.y >= TOP && area.right() <= s.width && area.bottom() <= s.height, "{at:?}");
+        }
+        assert_eq!((pick_area(&s).x, pick_area(&s).y), (100.0, 300.0));
+        // the name is known before the list has come
+        s.cards = vec![Card { uri: "spotify:playlist:p".into(), name: "Mine".into(), ..Default::default() }];
+        assert_eq!([LIKED, "spotify:playlist:p", "spotify:playlist:q"].map(|uri| s.name_of(&Page::List(uri.into())).is_empty()), [false, false, true]);
+    }
 }

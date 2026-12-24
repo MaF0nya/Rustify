@@ -122,6 +122,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     // the buttons of the window have an arrow everywhere in Windows, a row is played by a double click
                     None | Some(Action::Nothing | Action::CloseMenu | Action::Behind | Action::Row(_) | Action::Columns | Action::Minimize | Action::Maximize | Action::Close) => IDC_ARROW,
                     Some(Action::Focus(_)) => IDC_IBEAM,
+                    Some(Action::MovePick) => IDC_SIZEALL,
                     Some(Action::Wave) if with(|app| { app.mouse(at.x as f32, at.y as f32); app.near_end() }).flatten().is_some() => IDC_SIZEWE,
                     Some(Action::Open(uri)) if uri.is_empty() => IDC_ARROW,
                     _ => IDC_HAND,
@@ -178,7 +179,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                 DONE
             }
             WM_HOTKEY => { with(|app| app.hotkey(a.0)); DONE }
-            WM_CAPTURECHANGED => { with(|app| app.put_back()); DONE }
+            WM_CAPTURECHANGED => { with(|app| { app.grip = None; app.put_back() }); DONE }
             work::WAKE => { with(|app| app.events()); DONE }
             work::BEAT => { with(|app| app.beat()); DONE }
             WM_CLIPBOARDUPDATE => { with(|app| app.take_copied(true)); DONE }

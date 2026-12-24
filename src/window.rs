@@ -169,7 +169,7 @@ pub fn draw_in(surface: &IDCompositionSurface, area: RECT, whole: bool, paint: i
 }
 
 /// The pictures of a cover, cut out as a disc of `size` pixels, with a ring of light around it that is `ring` pixels wide. Without a picture it is a
-/// plate with a note, and without `halo` the one in the middle has no light. For the places beside the middle one it fades out between `fade` pixels from its middle, away from the middle one.
+/// plate with a note, and without `halo` the one in the middle has no light; else its light is a picture of its own, which can breathe. For the places beside the middle one it fades out between `fade` pixels from its middle, away from the middle one.
 #[allow(clippy::too_many_arguments)]
 pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f32, size: u32, ring: u32, pixels: Option<&[u8]>, light: Color, plate: Color, fade: Option<(f32, f32)>, halo: bool) -> Result<Skin> {
     let face = |fade: Option<(f32, f32, f32)>| paint(composition, size + 2 * ring, |context| unsafe {
@@ -196,7 +196,7 @@ pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f3
         }
         let d = Draw::new(context, assets, scale)?;
         if pixels.is_none() { d.circle(center, half / scale, plate); d.icon("note24", center, half / scale * 0.6, light.fade(0.7)); }
-        if halo || fade.is_some() { d.halo(center, half / scale, light); }
+        if fade.is_some() { d.halo(center, half / scale, light); }
         d.finish();
         if fade.is_some() { context.PopLayer(); }
         Ok(())
@@ -209,7 +209,7 @@ pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f3
 fn glow(composition: &IDCompositionDesktopDevice, side: u32, radius: f32, light: Color) -> Result<IDCompositionSurface> {
     paint(composition, side, |context| unsafe {
         let (middle, reach) = (side as f32 / 2.0, side as f32 / 2.0);
-        let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12).map(|i| { let t = i as f32 / 12.0; D2D1_GRADIENT_STOP { position: (radius + (reach - radius) * t) / reach, color: light.fade(0.8 * (1.0 - t) * (1.0 - t)).d2d() } }).collect();
+        let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12).map(|i| { let t = i as f32 / 12.0; D2D1_GRADIENT_STOP { position: (radius + (reach - radius) * t) / reach, color: light.fade(0.9 * (1.0 - t) * (1.0 - t)).d2d() } }).collect();
         let stops = context.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
         let center = windows_numerics::Vector2 { X: middle, Y: middle };
         let brush = context.CreateRadialGradientBrush(&D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center, radiusX: reach, radiusY: reach, ..Default::default() }, None, &stops)?;
