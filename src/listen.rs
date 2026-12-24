@@ -5,7 +5,7 @@ use crate::model::{Parts, Position};
 use crate::work::{Event, Post};
 use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
-use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::Audio::{*, Endpoints::IAudioMeterInformation};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::{GetCurrentProcessId, SetEvent, CreateEventW, WaitForSingleObject};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -103,6 +103,31 @@ pub fn own_sound() -> Result<(IAudioClient, IAudioCaptureClient)> {
         let capture = client.GetService()?;
         client.Start()?;
         Ok((client, capture))
+    }
+}
+
+/// Seconds since the first question, for the demonstration.
+#[cfg(feature = "demo")]
+fn seconds() -> f32 { static BEGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); BEGIN.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
+
+/// How loud Soloist is at this moment, 0 to 1. Nothing if that cannot be told: it plays on another device or is muted in the mixer of Windows.
+pub fn loud() -> Option<f32> {
+    #[cfg(feature = "demo")]
+    if std::env::args().any(|a| a == "--sing") { let at = seconds(); return Some(if std::env::args().any(|a| a == "--stuck") && (4.0..22.0).contains(&at) { 0.0 } else { 0.5 }); }
+    unsafe {
+        let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let sessions = list.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()?.GetSessionEnumerator().ok()?;
+        let own = crate::soloist::process();
+        let mut loudest = None;
+        for n in 0..sessions.GetCount().ok()? {
+            let Ok(session) = sessions.GetSession(n) else { continue };
+            if own == 0 || session.cast::<IAudioSessionControl2>().and_then(|s| s.GetProcessId()).ok() != Some(own) || session.GetState().ok() != Some(AudioSessionStateActive) { continue; }
+            let volume: ISimpleAudioVolume = session.cast().ok()?;
+            if volume.GetMute().ok()?.as_bool() || volume.GetMasterVolume().ok()? == 0.0 { return None; }
+            let peak = session.cast::<IAudioMeterInformation>().ok()?.GetPeakValue().ok()?;
+            loudest = Some(peak.max(loudest.unwrap_or(0.0)));
+        }
+        loudest
     }
 }
 
@@ -272,6 +297,44 @@ fn parts(notes: &[Option<Note>]) -> Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plays a tone, then silence, then the tone muted in the mixer; quiet, but it needs a device.
+    #[test]
+    #[ignore]
+    fn tells_sound_from_silence() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            crate::soloist::set_process(GetCurrentProcessId());
+            let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let device = list.GetDefaultAudioEndpoint(eRender, eMultimedia).unwrap();
+            let volume = device.Activate::<IAudioSessionManager>(CLSCTX_ALL, None).unwrap().GetSimpleAudioVolume(None, 0).unwrap();
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 1, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 32, cbSize: 0 };
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 20_000_000, 0, &format, None).unwrap();
+            let out: IAudioRenderClient = client.GetService().unwrap();
+            assert_eq!(loud(), None);
+            let put = |strength: f32| { // half a second
+                let sound = std::slice::from_raw_parts_mut(out.GetBuffer(RATE / 2).unwrap().cast::<f32>(), RATE as usize / 2);
+                for (n, s) in sound.iter_mut().enumerate() { *s = strength * (n as f32 * 0.1).sin(); }
+                out.ReleaseBuffer(RATE / 2, 0).unwrap();
+            };
+            let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            put(0.005); put(0.0); put(0.005);
+            client.Start().unwrap();
+            wait(300);
+            let begin = std::time::Instant::now();
+            let tone = loud();
+            println!("asked in {:?}", begin.elapsed());
+            wait(500);
+            let silence = loud();
+            volume.SetMute(true, std::ptr::null()).unwrap();
+            wait(400);
+            let muted = loud();
+            volume.SetMute(false, std::ptr::null()).unwrap();
+            println!("{tone:?} {silence:?} {muted:?}");
+            assert!(tone.unwrap() > 0.0 && silence == Some(0.0) && muted.is_none());
+        }
+    }
 
     #[test]
     fn the_fine_curve_knows_what_was_heard() {

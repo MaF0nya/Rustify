@@ -348,6 +348,12 @@ impl Job {
 }
 impl Drop for Job { fn drop(&mut self) { unsafe { let _ = windows::Win32::Foundation::CloseHandle(self.0); } } }
 
+static PROCESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The number of the process that plays, 0 before there is one.
+pub fn process() -> u32 { PROCESS.load(std::sync::atomic::Ordering::Relaxed) }
+
+pub fn set_process(number: u32) { PROCESS.store(number, std::sync::atomic::Ordering::Relaxed) }
+
 fn launch(folder: &Path, quality: u8) -> Option<(Child, Job, WebSocket<std::net::TcpStream>)> {
     use std::os::windows::{io::AsRawHandle, process::CommandExt};
     let data = folder.join("data");
@@ -375,7 +381,7 @@ fn launch(folder: &Path, quality: u8) -> Option<(Child, Job, WebSocket<std::net:
         let Some(port) = std::fs::read_to_string(data.join("ws.port")).ok().and_then(|p| p.trim().parse::<u16>().ok()) else { continue };
         let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else { continue };
         let _ = stream.set_nodelay(true);
-        if let Ok((socket, _)) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream) { job.only(child.id()); return Some((child, job, socket)); }
+        if let Ok((socket, _)) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream) { job.only(child.id()); set_process(child.id()); return Some((child, job, socket)); }
     }
     let _ = child.kill();
     None

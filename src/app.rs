@@ -59,6 +59,8 @@ pub const TAKEN: usize = 13;
 pub const SLOW: usize = 14;
 const ROLLED: f32 = 18.0; // units: the ring of light around the cover
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
+fn waits() -> &'static str { tr!("Spotify не отдаёт музыку, жду", "Spotify isn't sending the music, waiting") }
+const DRY: Duration = Duration::from_secs(8); // silence for so long is hardly a part of a song
 fn no_file() -> &'static str { tr!("Файла этого трека нет в папках «Музыка» и «Загрузки»", "This track's file is not in your Music or Downloads folder") }
 const WHEEL: f32 = 91.0; // units for one step of the wheel, as in Chromium
 
@@ -72,7 +74,7 @@ pub struct App {
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
-    full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, resume: Option<(String, u32)>,
+    full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
     panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
     file: Option<FileSound>, file_number: usize, faded: bool,
     glass: [Vec<Rect>; 2], gleam: bool, // where the light follows the mouse, in the window and on the sheets; whether the mouse has moved there
@@ -108,7 +110,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
@@ -559,6 +561,37 @@ impl App {
         if let Some(pulse) = &self.pulse { pulse.tell(on, if self.demo.is_some() { 1.0 } else { crate::disk::loudness(self.state.now.volume) as f32 }); }
     }
 
+    /// Spotify can fail to send the music. In the beginning of a song Soloist says that it waits, later it goes on counting in silence.
+    fn watch_sound(&mut self) {
+        let here = self.state.now.playing && (self.active || self.demo.is_some()) && self.state.away.is_none() && self.file.is_none() && self.start_uri.is_none() && self.fade.is_none() && self.state.now.volume > 0;
+        if !here { return self.sounds(); }
+        if self.measured.elapsed() < Duration::from_secs(1) { return; }
+        self.measured = Instant::now();
+        let position = self.state.now.position;
+        self.frozen.take_if(|f| f.1 != position); // another song or another moment of it
+        let silent = crate::listen::loud().map_or(!position.moving && self.frozen.is_none(), |l| l == 0.0);
+        if !silent {
+            if let Some((counted, _)) = self.frozen { self.state.now.position = counted; } // Soloist has counted on
+            return self.sounds();
+        }
+        let since = self.still.get_or_insert_with(Instant::now).elapsed();
+        if since < if position.moving { DRY } else { DRY / 2 } { return; }
+        if position.moving {
+            // back to where the sound broke off
+            let ms = self.state.position().saturating_sub(since.as_millis() as u32).max(position.ms);
+            self.state.now.position = Position { ms, at: 0, moving: false };
+            self.frozen = Some((position, self.state.now.position));
+        }
+        if std::mem::replace(&mut self.waits, true) { return; }
+        self.say(waits());
+        unsafe { let _ = KillTimer(Some(self.window), MESSAGE); } // it stays as long as this lasts
+    }
+
+    fn sounds(&mut self) {
+        (self.still, self.frozen) = (None, None);
+        if std::mem::take(&mut self.waits) && self.state.message == waits() { self.hush(); }
+    }
+
     /// Whether the cover is not behind another window.
     fn in_sight(&self) -> bool {
         let ((x, y), radius) = player::seat(&self.state);
@@ -623,6 +656,7 @@ impl App {
         }
         self.second = at / 1000;
         self.watch_beat();
+        self.watch_sound();
         // Spotify plays another song than the one that was asked for: then that one is shown
         if self.start_uri.is_some() && self.started.elapsed() > Duration::from_secs(10) && let Some(heard) = self.ignored.take() { self.start_uri = None; self.heard(Heard::Playback(heard)); }
         let Some(track) = self.state.now.track.clone() else { return };
@@ -1078,6 +1112,7 @@ impl App {
     }
 
     fn set_playing(&mut self, playing: bool) {
+        if !playing { self.sounds(); }
         if !playing && self.state.now.position.moving { self.state.now_ms = sky::now_ms() as u64; self.state.now.position = Position { ms: self.state.position(), at: 0, moving: false }; }
         if self.state.now.playing == playing { return; }
         self.state.now.playing = playing;
@@ -1459,7 +1494,7 @@ impl App {
     /// Listens to a song that was not heard to its end yet, to find its parts.
     fn hear(&mut self, track: &Track) {
         if self.demo.is_some() { return; }
-        let playing = self.state.now.playing && (self.active || self.file.is_some()) && self.start_uri.is_none();
+        let playing = self.state.now.playing && (self.active || self.file.is_some()) && self.start_uri.is_none() && self.frozen.is_none();
         let now = || listen::Now { uri: track.uri.clone(), length: track.ms, position: self.state.now.position, playing, volume: if self.fade.is_some() { 0 } else { self.state.now.volume }, cut: self.state.cuts.iter().map(|c| c.1 - c.0).sum(), known: self.parts_known, wave: self.state.wave.clone() };
         if self.parts_known && self.wave_known { self.ear = None; return; }
         if let Some(ear) = self.ear.as_ref().filter(|e| e.hears(&track.uri)) { ear.tell(now()); }
