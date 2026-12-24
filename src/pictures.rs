@@ -26,36 +26,48 @@ pub fn cut(file: &[u8], piece: [i32; 4], width: u32, height: u32) -> Result<Vec<
     }
 }
 
-/// The colour of the light around a round cover, from its square of pixels: the hue that covers most of the disc, and strong colours count more than pale ones.
-/// It is made bright enough for a dark window. A cover without colours has a grey light; without pixels there is none.
+/// The colour of the light around a round cover, from its square of pixels. A strong hue that covers a good part of the disc gives its colour to the light;
+/// the less there is of it and the paler it is, the more the light has the mean colour of the whole cover, so that a red word on a white cover does not make it red.
+/// It is made bright enough for a dark window. Without pixels there is none.
 pub fn light(pixels: &[u8]) -> Option<Color> {
     const HUES: usize = 24;
     let side = (pixels.len() as f32 / 4.0).sqrt() as usize;
     if side == 0 { return None; }
     let (step, half) = ((side / 64).max(1), side as f32 / 2.0);
-    let (mut hues, mut grey, mut seen) = ([[0f32; 4]; HUES], 0.0, 0.0); // red, green and blue, and how much they weigh
+    let (mut hues, mut all, mut seen, mut bright) = ([[0f32; 5]; HUES], [0f32; 3], 0.0, 0.0); // of a hue: red, green and blue, how much they weigh, and how much of the cover has it
+    let rise = |v: f32, from: f32, to: f32| { let t = ((v - from) / (to - from)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
     for y in (0..side).step_by(step) { for x in (0..side).step_by(step) {
         if (x as f32 + 0.5 - half).hypot(y as f32 + 0.5 - half) > half { continue; }
         let at = (y * side + x) * 4;
         let [b, g, r] = [0, 1, 2].map(|i| pixels[at + i] as f32);
         let (max, min) = (r.max(g).max(b), r.min(g).min(b));
         let strong = max - min;
-        (grey, seen) = (grey + (r + g + b) / 3.0, seen + 1.0);
+        for (sum, c) in all.iter_mut().zip([r, g, b]) { *sum += c; }
+        (seen, bright) = (seen + 1.0, bright + max);
         if strong < 1.0 { continue; }
         let hue = if max == r { ((g - b) / strong).rem_euclid(6.0) } else if max == g { (b - r) / strong + 2.0 } else { (r - g) / strong + 4.0 };
         let sum = &mut hues[(hue / 6.0 * HUES as f32 + 0.5) as usize % HUES]; // pure red is in the middle of the first one
-        for (sum, c) in sum.iter_mut().zip([r, g, b, 1.0]) { *sum += c * strong * strong / max; }
+        let weight = strong * strong / max;
+        for (sum, v) in sum.iter_mut().zip([r * weight, g * weight, b * weight, weight, max * ((strong / max - 0.2) / 0.3).clamp(0.0, 1.0)]) { *sum += v; }
     } }
     // the ones beside a hue help it to win, but do not change its colour
-    let near = |n: usize| hues[(n + HUES - 1) % HUES][3] / 2.0 + hues[n][3] + hues[(n + 1) % HUES][3] / 2.0;
-    let best = hues[(0..HUES).max_by(|a, b| near(*a).total_cmp(&near(*b)))?];
-    let color = if best[3] / seen < 4.0 { [grey / seen; 3] } else { [0, 1, 2].map(|i| best[i] / best[3]) };
-    let max = color.iter().fold(1.0, |a: f32, b| a.max(*b));
-    let color = if max < 2.0 { [200.0; 3] } else { color.map(|c| c * (200.0 / max).max(1.0)) };
+    let beside = |n: usize| [hues[(n + HUES - 1) % HUES], hues[(n + 1) % HUES]];
+    let near = |n: usize| hues[n][3] + beside(n).iter().map(|h| h[3] / 2.0).sum::<f32>();
+    let n = (0..HUES).max_by(|a, b| near(*a).total_cmp(&near(*b)))?;
+    let grey = all.iter().sum::<f32>() / 3.0;
+    let (best, mean) = (hues[n], all.map(|c| (c + grey) / 2.0 / seen)); // a mean colour is only a tint
+    let hue = if best[3] > 0.0 { [0, 1, 2].map(|i| best[i] / best[3]) } else { mean };
+    let top = |c: [f32; 3]| c[0].max(c[1]).max(c[2]).max(1.0);
+    // the colours of skin and wood are only for the light when they are really strong
+    let (pale, full) = if n == 1 || n == 2 { (0.5, 0.8) } else { (0.25, 0.55) };
+    let part = rise((best[4] + beside(n).iter().map(|h| h[4]).sum::<f32>()) / f32::max(bright, 1.0), 0.15, 0.5) * rise(1.0 - hue[0].min(hue[1]).min(hue[2]) / top(hue), pale, full);
+    // both are as bright before they are mixed, else a bright one would hide the other
+    let lift = |c: [f32; 3], to: f32| if top(c) < 2.0 { [to; 3] } else { c.map(|v| v * (to / top(c)).max(1.0)) };
+    let (mean, hue) = (lift(mean, 180.0), lift(hue, 200.0));
+    let color: [f32; 3] = std::array::from_fn(|i| mean[i] + (hue[i] - mean[i]) * part);
     let shine = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]; // blue looks darker than it is
     Some(Color(color.map(|c| c.round() as u8), 1.0).mix(WHITE, ((55.0 - shine) / (255.0 - shine).max(1.0)).max(0.0)))
 }
-
 /// A cover to keep: the middle square of a picture as a JPEG, at most 640 pixels wide.
 pub fn cover(bytes: &[u8]) -> Result<Vec<u8>> {
     unsafe {
@@ -119,9 +131,13 @@ mod tests {
         let of = |part, a, b| light(&cover(part, a, b)).unwrap().0;
         let [r, g, b] = of(70, [12, 10, 90], [120, 150, 170]); // dark red with some beige
         assert!(r >= 195 && g < 40 && b < 40, "{r} {g} {b}");
-        let [r, g, b] = of(70, [250, 250, 250], [200, 60, 10]); // white with some blue
-        assert!(b >= 195 && r < 60 && g < 100, "{r} {g} {b}");
-        for grey in [0, 90, 255] { let [r, g, b] = of(50, [grey; 3], [grey; 3]); assert!(r >= 199 && r == g && g == b, "{r} {g} {b}"); }
+        let [r, g, b] = of(30, [250, 250, 250], [200, 60, 10]); // mostly blue
+        assert!(b >= 180 && r < 90 && g < 120, "{r} {g} {b}");
+        let [r, g, b] = of(88, [240, 240, 240], [20, 20, 230]); // a red word on white does not make the light red
+        assert!(r >= 200 && g >= 180 && b >= 180, "{r} {g} {b}");
+        let [r, g, b] = of(55, [110, 134, 206], [30, 30, 30]); // pale skin in the dark stays pale
+        assert!(r >= 170 && r - b < 50 && g > b, "{r} {g} {b}");
+        for grey in [0, 90, 255] { let [r, g, b] = of(50, [grey; 3], [grey; 3]); assert!(r >= 179 && r == g && g == b, "{r} {g} {b}"); }
         assert!(light(&[]).is_none());
     }
 
