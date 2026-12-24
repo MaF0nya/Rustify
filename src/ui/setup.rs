@@ -161,6 +161,17 @@ fn program(page: &mut Page) {
     let english = crate::words::english();
     for (words, chosen) in [("Русский", !english), ("English", english)] { page.choice(words, chosen, if chosen { Action::Nothing } else { Action::Language }); }
     page.y += 24.0;
+    page.head(tr!("При запуске открывать", "Open at start"));
+    let start = &page.ui.s.setup.start;
+    page.choice(tr!("Главную", "Home page"), *start == Start::Home, Action::StartWith(Start::Home));
+    page.choice(tr!("Последний открытый плейлист или альбом", "The last open playlist or album"), *start == Start::Last, Action::StartWith(Start::Last));
+    if let Start::At(at, name) = start {
+        let name = Some(page.ui.s.name_of(at)).filter(|n| !n.is_empty()).unwrap_or(name); // as it is called now, or as it was when it was chosen
+        page.choice(&if name.is_empty() { tr!("Свою страницу", "Your own page").to_string() } else { trf!("Свою страницу: {name}", "Your own page: {name}") }, true, Action::Nothing);
+    }
+    page.y += 8.0;
+    page.button(tr!("Выбрать страницу вручную", "Choose a page yourself"), Action::PickStart);
+    page.y += 28.0;
     page.switch(tr!("Запускать вместе с Windows", "Start with Windows"), page.ui.s.setup.autostart, Action::Autostart);
     for (words, icon, action) in [(tr!("Папка с кэшем музыки", "Music cache folder"), "folder16", Action::CacheFolder), (tr!("Выйти из программы", "Quit"), "cross16", Action::Quit)] {
         let area = page.row(words, 42.0, action);

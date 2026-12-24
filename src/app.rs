@@ -81,7 +81,7 @@ pub struct App {
     file: Option<FileSound>, file_number: usize, faded: bool,
     glass: [Vec<Rect>; 2], gleam: bool, // where the light follows the mouse, in the window and on the sheets; whether the mouse has moved there
     fields: Vec<ui::Written>, selecting: bool, doubled: Option<Instant>, caret: Option<(Field, Input)>, in_front: bool,
-    before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool, wave_known: bool, trail: Vec<Track>, own: Own,
+    before: Option<u32>, trial: Option<Cut>, grab: Option<Grab>, pub grip: Option<(f32, f32)>, marked: Option<u32>, ear: Option<listen::Ear>, parts_known: bool, wave_known: bool, trail: Vec<Track>, own: Own,
     below: (usize, usize), over: bool, view: (bool, bool), awake: bool, fade: Option<soft::Fade>, past: Vec<String>, anchor: Option<usize>, held: Option<((f32, f32), Action)>, done: Vec<edit::Done>, pending: Option<edit::Removal>, pulse: Option<Pulse>, looked: Option<(Instant, bool)>, // how much of what can be pressed is not on a sheet; whether only the sheets have to be drawn; which view was seen; whether something moved in the picture before
 }
 
@@ -112,7 +112,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
@@ -146,8 +146,7 @@ impl App {
             self.state.now.position = Position { ms, at: 0, moving: false };
             self.set_track(track);
         }
-        let page = self.settings.page.clone();
-        self.show(if page.is_empty() { Page::Home } else { Page::List(page) });
+        self.show(self.settings.first_page());
         if self.state.signed_in { self.account(); }
         let post = self.post.clone();
         self.sound = Some(Sound::start(self.folder.join("soloist"), self.settings.quality, move |heard| post.send(Event::Sound(heard))));
@@ -1567,6 +1566,7 @@ impl App {
     pub fn mouse(&mut self, x: f32, y: f32) {
         self.state.mouse = (x / self.scale(), y / self.scale());
         if let Some(bar) = self.drag { return self.slide(bar); }
+        if let Some((x, y)) = self.grip { self.state.pick_at = Some((self.state.mouse.0 - x, self.state.mouse.1 - y)); self.over = true; return; }
         if self.grab.is_some() { return self.pull(); }
         if self.carry() { return; }
         if self.selecting && let Some(field) = self.state.focus { return self.point_at(field, true); }
@@ -1738,6 +1738,7 @@ impl App {
     pub fn press(&mut self) {
         self.pressed = self.under();
         if self.state.setup.waits.is_some() && !matches!(self.pressed, Some(Action::Rebind(_))) { self.rebind(None); }
+        if self.pressed == Some(Action::MovePick) { let area = ui::front::pick_area(&self.state); (self.pressed, self.grip) = (None, Some((self.state.mouse.0 - area.x, self.state.mouse.1 - area.y))); return; }
         let row = ui::under(&self.state).into_iter().find(|a| matches!(a, Action::Row(_) | Action::QueueRow(_)));
         let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
         if let Some(Action::Row(n)) = row && (down(VK_CONTROL) || down(VK_SHIFT)) { self.pressed = None; return self.choose_row(n, down(VK_CONTROL), down(VK_SHIFT)); }
@@ -1776,7 +1777,7 @@ impl App {
     pub fn leave(&mut self) { self.in_front = false; self.selecting = false; self.dirty |= self.state.focus.is_some(); }
 
     pub fn release(&mut self) {
-        if std::mem::take(&mut self.selecting) || self.let_go() { return; }
+        if self.grip.take().is_some() || std::mem::take(&mut self.selecting) || self.let_go() { return; }
         if let Some(grab) = self.grab.take() { if let Grab::Click(ms) = grab { self.click_wave(ms); } return; }
         if let Some(bar) = self.drag.take() { match bar { Bar::Progress => { let ms = self.state.now.position.ms; self.seek(ms); } Bar::Fade => self.keep_settings(), _ => {} } return; }
         if let Some(action) = self.pressed.take() && action != Action::Columns && self.under().as_ref() == Some(&action) {
@@ -2042,6 +2043,18 @@ impl App {
                 if let Some(sound) = &self.sound { sound.quality(quality); }
                 self.say(tr!("Перезапускаю звук с новым качеством", "Restarting the sound with the new quality"));
             },
+            Action::StartWith(start) => self.start_with(start),
+            Action::PickStart => (self.state.picking, self.state.pick_at) = (true, None),
+            Action::DropStart => self.state.picking = false,
+            Action::KeepStart => {
+                let start = Start::at(self.state.page.clone(), self.state.page_name());
+                self.state.picking = false;
+                self.start_with(start);
+                let name = self.state.page_name();
+                let words = if name.is_empty() { tr!("При запуске откроется эта страница", "This page will open at start").to_string() } else { trf!("При запуске откроется: {name}", "Will open at start: {name}") };
+                self.say(&words);
+            }
+            Action::MovePick => {}
             Action::DiscordAll(all) => { (self.settings.discord_all, self.state.setup.discord_all) = (all, all); self.keep_settings(); }
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
             Action::CacheFolder => system::open(&crate::soloist::cache(&self.folder.join("soloist")).to_string_lossy()),
@@ -2246,6 +2259,7 @@ impl App {
 
     // ---------- the end ----------
 
+    fn start_with(&mut self, start: Start) { (self.settings.start, self.state.setup.start) = (start.clone(), start); self.keep_settings(); }
     fn keep_settings(&mut self) { if self.state.install.is_some() { return; } self.state.people = self.settings.people.clone(); self.store.keep_settings(&self.settings); }
 
     /// Remembers everything and gives the sound back, to be ended outside of the window's work.
