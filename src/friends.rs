@@ -3,12 +3,9 @@
 use crate::model::*;
 use serde_json::{Value, json};
 
-/// Where the server is; without it there is nothing about friends in the window.
-const SERVER: &str = "";
+/// Where the server is; without it there is nothing about friends in the window. A trial copy leaves the real one alone.
 pub fn server() -> Option<String> {
-    #[cfg(feature = "demo")]
-    if let Ok(address) = std::env::var("RUSTIFY_FRIENDS") { return Some(address); }
-    (!SERVER.is_empty()).then(|| SERVER.into())
+    if cfg!(feature = "demo") { std::env::var("RUSTIFY_FRIENDS").ok() } else { Some("https://rustify-friends.rustify-friends.workers.dev/".into()) }
 }
 
 /// What is wanted beside the news.
