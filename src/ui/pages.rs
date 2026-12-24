@@ -97,7 +97,10 @@ fn flow(ui: &Ui, fill: impl FnOnce(&mut Flow)) {
 pub fn home(ui: &Ui) {
     let shelves = &ui.s.shelves;
     flow(ui, |f| {
-        if !shelves.heard.is_empty() { f.head(tr!("Продолжить слушать", "Keep listening"), HEAD); f.tiles(&shelves.heard); }
+        // the liked songs are always the first, also when something else was played last
+        let liked = Card { uri: LIKED.into(), ..Default::default() };
+        f.head(tr!("Продолжить слушать", "Keep listening"), HEAD);
+        f.tiles(&std::iter::once(liked).chain(shelves.heard.iter().filter(|c| c.uri != LIKED).take(7).cloned()).collect::<Vec<_>>());
         if !shelves.artists.is_empty() {
             f.head(tr!("Миксы для тебя", "Mixes for you"), HEAD);
             let new = Card { uri: mixes::NEW.into(), name: tr!("Открытия дня", "Discoveries of the day").into(), cover: shelves.fresh.first().map_or(String::new(), |c| c.cover.clone()), ..Default::default() };
