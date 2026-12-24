@@ -159,6 +159,7 @@ fn built(file: &Path) -> Option<SystemTime> { std::fs::metadata(file).and_then(|
 
 /// Fetches the present build of Soloist into the folder `new`, if it is a newer one and really from Spotify.
 pub fn fetch(folder: &Path) -> std::result::Result<bool, String> {
+    use std::os::windows::process::CommandExt;
     let (zip, part, new) = (folder.join("new.zip"), folder.join("new.part"), folder.join("new"));
     if new.join("soloist.exe").exists() { return Ok(true); }
     let mut answer = crate::web_api::agent().get(BUILD).config().timeout_global(Some(Duration::from_secs(600))).build().call().map_err(|e| e.to_string())?;
@@ -168,7 +169,7 @@ pub fn fetch(folder: &Path) -> std::result::Result<bool, String> {
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
     let windows = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
-    let unpacked = Program::new(format!("{windows}\\System32\\tar.exe")).arg("-xf").arg(&zip).arg("-C").arg(&part).status().is_ok_and(|s| s.success());
+    let unpacked = Program::new(format!("{windows}\\System32\\tar.exe")).arg("-xf").arg(&zip).arg("-C").arg(&part).creation_flags(0x0800_0000 /* no window */).status().is_ok_and(|s| s.success());
     let _ = std::fs::remove_file(&zip);
     let program = part.join("soloist.exe");
     let result = if !unpacked || !program.exists() { Err("the archive is broken".into()) }

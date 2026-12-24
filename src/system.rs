@@ -245,6 +245,24 @@ pub fn forget(key: &str) { unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &H
 mod tests {
     use super::*;
 
+    /// A console program that a window program starts without the flag opens a black window. Only Rustify itself and the explorer have none.
+    #[test]
+    fn no_program_opens_a_black_window() {
+        let mut starts = 0;
+        for file in ["src", "src/app"].iter().flat_map(|f| std::fs::read_dir(f).unwrap()).map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for word in ["Command::", "Program::"] {
+                for start in text.split(&format!("{word}new(")).skip(1) {
+                    let start = start.split(';').next().unwrap();
+                    let window = ["exe)", "&program)", "\"explorer.exe\")"].iter().any(|own| start.starts_with(own));
+                    assert!(window || start.contains("creation_flags("), "{}: {start}", file.display());
+                    starts += 1;
+                }
+            }
+        }
+        assert!(starts > 8, "{starts}");
+    }
+
     #[test]
     fn the_page_of_a_copy_is_read_with_one_and_two_bytes() {
         assert_eq!(address(b"https://a.b/c\0rest"), "https://a.b/c");
