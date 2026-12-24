@@ -1,0 +1,79 @@
+"""A phone that is not there: tries how the client shows and steers another device, without an account.
+
+    cargo build --profile quick --features demo
+    python tools/phone.py [folder for the pictures]
+"""
+import json, os, subprocess, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()
+asked, gone, volume = [], False, 40
+
+
+class Spotify(BaseHTTPRequestHandler):
+    def answer(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        path, code, out = self.path, 204, b""
+        if path == "/api/token": code, out = 200, json.dumps({"access_token": "a", "expires_in": 3600}).encode()
+        elif path == "/me/player/devices": code, out = 200, json.dumps({"devices": [{"id": "pc", "name": "Rustify", "type": "Computer", "is_active": False, "supports_volume": True, "volume_percent": 100}, {"id": "ph", "name": "iPhone", "type": "Smartphone", "is_active": not gone, "supports_volume": volume is not None, "volume_percent": volume}]}).encode()
+        elif path.startswith("/me/player"):
+            asked.append(f"{self.command} {path.split('device_id=')[0]}{'HERE' if 'device_id=' in path else ''} {body}".strip())
+            if gone and "device_id=" not in path: code = 404
+        self.send_response(code); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+    do_GET = do_PUT = do_POST = do_DELETE = answer
+    def log_message(self, *a): pass
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+env = dict(os.environ, RUSTIFY_NAME="RustifyTest", RUSTIFY_API=f"http://127.0.0.1:{server.server_port}")
+news = os.path.join(tempfile.mkdtemp(), "news.txt")
+
+
+def tell(kind, **more):
+    with open(news, "a", encoding="utf-8") as f: f.write(json.dumps({"type": kind, **more}) + "\n")
+    time.sleep(0.4)
+
+
+def plays(n, ms, playing=True, active=False):
+    tell("playback_state", status="playing" if playing else "paused", item={"uri": f"demo:{n}", "decorations": {"identity": {"name": f"Song {n}"}, "playback": {"duration_ms": 200000}}}, context={"uri": "demo"},
+         position={"position_ms": ms, "timestamp_ms": time.time() * 1000, "speed": 1.0 if playing else 0.0}, volume=100, is_active=active, options={"shuffle": False, "repeat": "off"})
+
+
+def press(*steps): subprocess.run([sys.executable, os.path.join(ROOT, "tools/press.py"), *steps], env=env, check=True); time.sleep(0.5)
+
+
+failed = 0
+def expect(what, wanted):
+    global failed
+    good = asked == wanted
+    failed += not good
+    print("ok  " if good else "BAD ", what, "" if good else f"\n     wanted {wanted}\n     got    {asked}")
+    asked.clear()
+
+
+app = subprocess.Popen([os.path.join(ROOT, "target/quick/rustify.exe"), "--sing", "--hear", news], env=env)
+try:
+    time.sleep(1.5)
+    plays(3, 60000, playing=False); expect("a phone that is still changes nothing", [])
+    press(f"shot:{OUT}/1.png")
+    plays(5, 60000); time.sleep(0.6)
+    press(f"shot:{OUT}/2.png"); expect("the phone plays", [])
+    press("click:690,370"); expect("pause", ["PUT /me/player/pause"])
+    plays(5, 61000, playing=False); press("click:690,370"); expect("play", ["PUT /me/player/play"])
+    plays(5, 61000); press("click:738,370"); expect("next", ["POST /me/player/next"])
+    plays(6, 1000); press("click:643,370"); expect("back", ["POST /me/player/previous"])
+    plays(6, 50000); press("click:643,370"); expect("to the beginning", ["PUT /me/player/seek?position_ms=0"])
+    press("click:602,370"); expect("shuffle", ["PUT /me/player/shuffle?state=true"])
+    press("drag:680,417,700,417"); press("wait:0.5"); expect("volume, once", ["PUT /me/player/volume?volume_percent=53"])
+    press("double:200,726"); expect("a song of the list starts on the phone", ['PUT /me/player/play {"context_uri":"demo","offset":{"uri":"demo:2"},"position_ms":0}'])
+    plays(2, 0); press("click:690,441", "wait:0.6", f"shot:{OUT}/3.png"); press("click:530,418"); press("click:530,418", "wait:1", f"shot:{OUT}/4.png"); press("click:32,32", "wait:0.6")
+    volume = None; tell("device_changed", is_active=False); time.sleep(0.5); asked.clear()
+    press("drag:680,417,660,417", "wait:0.5"); expect("the iPhone keeps its volume", [])
+    gone = True; plays(7, 61000, playing=False); press("click:690,370"); time.sleep(0.6)
+    expect("the phone is gone: it plays here", ["PUT /me/player/play", 'PUT /me/player/play?HERE {"context_uri":"demo","offset":{"uri":"demo:7"},"position_ms":61000}'])
+    plays(7, 61000, active=True); time.sleep(0.6); press(f"shot:{OUT}/5.png")
+finally:
+    app.kill(); app.wait()
+print("failed:", failed); sys.exit(failed > 0)

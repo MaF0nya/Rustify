@@ -1,5 +1,6 @@
 //! Spotify's Web API: the playlists, the search, the liked songs and starting a track in its playlist.
 use crate::model::*;
+use crate::soloist::Command;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -39,6 +40,8 @@ pub struct WebApi { agent: Agent, base: String, accounts: String, access: Mutex<
 impl WebApi {
     /// `keep` stores the refresh token whenever Spotify gives a new one.
     pub fn new(client: &str, refresh: &str, keep: impl Fn(&str) + Send + Sync + 'static) -> WebApi {
+        #[cfg(feature = "demo")]
+        if let Ok(base) = std::env::var("RUSTIFY_API") { return WebApi::at(&base, &base, client, "demo", keep); } // a made-up Spotify, see tools/phone.py
         WebApi::at("https://api.spotify.com/v1", "https://accounts.spotify.com", client, refresh, keep)
     }
     fn at(base: &str, accounts: &str, client: &str, refresh: &str, keep: impl Fn(&str) + Send + Sync + 'static) -> WebApi {
@@ -216,16 +219,33 @@ impl WebApi {
     /// Starts the track inside of its playlist; without a track, the playlist from its beginning.
     pub fn play(&self, context: &str, uri: Option<&str>, ms: u32, device: &str) -> Answer<()> {
         let body = match uri { Some(uri) => json!({ "context_uri": context, "offset": { "uri": uri }, "position_ms": ms }), None => json!({ "context_uri": context }) };
-        self.call("PUT", &format!("/me/player/play?device_id={device}"), Some(body)).map(|_| ())
+        self.call("PUT", &play_at(device), Some(body)).map(|_| ())
     }
     pub fn play_tracks(&self, uris: &[String], ms: u32, device: &str) -> Answer<()> {
-        self.call("PUT", &format!("/me/player/play?device_id={device}"), Some(json!({ "uris": uris, "position_ms": ms }))).map(|_| ())
+        self.call("PUT", &play_at(device), Some(json!({ "uris": uris, "position_ms": ms }))).map(|_| ())
     }
     /// The id, the name and the kind of every device that can play.
     pub fn devices(&self) -> Answer<Vec<Device>> {
-        Ok(self.get("/me/player/devices")?["devices"].as_array().into_iter().flatten().map(|d| Device { id: words(&d["id"]), name: words(&d["name"]), kind: words(&d["type"]), active: d["is_active"] == true }).collect())
+        Ok(self.get("/me/player/devices")?["devices"].as_array().into_iter().flatten().map(|d| Device { id: words(&d["id"]), name: words(&d["name"]), kind: words(&d["type"]), active: d["is_active"] == true, volume: d["volume_percent"].as_u64().filter(|_| d["supports_volume"] != false).map(|v| v as u8) }).collect())
     }
     pub fn move_to(&self, device: &str) -> Answer<()> { self.call("PUT", "/me/player", Some(json!({ "device_ids": [device] }))).map(|_| ()) }
+
+    /// Does it on the device that plays now, wherever that is.
+    pub fn steer(&self, command: &Command) -> Answer<()> {
+        let (method, path) = match command {
+            Command::Play(_) => ("PUT", "play".to_string()),
+            Command::Pause => ("PUT", "pause".to_string()),
+            Command::Next => ("POST", "next".to_string()),
+            Command::Previous => ("POST", "previous".to_string()),
+            Command::Seek(ms) => ("PUT", format!("seek?position_ms={ms}")),
+            Command::Volume(volume) => ("PUT", format!("volume?volume_percent={volume}")),
+            Command::Shuffle(on) => ("PUT", format!("shuffle?state={on}")),
+            Command::Repeat(mode) => ("PUT", format!("repeat?state={}", match mode { Repeat::Off => "off", Repeat::Context => "context", Repeat::Track => "track" })),
+            Command::Queue(uri) => ("POST", format!("queue?uri={}", encode(uri))),
+            Command::GetQueue => return Ok(()),
+        };
+        self.call(method, &format!("/me/player/{path}"), None).map(|_| ())
+    }
 
     pub fn is_saved(&self, uri: &str) -> Answer<bool> { Ok(self.get(&format!("/me/library/contains?uris={}", encode(uri)))?[0] == true) }
     pub fn save(&self, uris: &[String], on: bool) -> Answer<()> { uris.chunks(40).try_for_each(|part| self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(&part.join(","))), None).map(|_| ())) }
@@ -245,6 +265,8 @@ impl WebApi {
     }
 }
 
+/// Without a device it is the one that plays now.
+fn play_at(device: &str) -> String { if device.is_empty() { "/me/player/play".into() } else { format!("/me/player/play?device_id={device}") } }
 fn items(playlist: &str) -> String { format!("/playlists/{}/items", playlist.rsplit(':').next().unwrap()) }
 fn words(value: &Value) -> String { value.as_str().unwrap_or("").to_string() }
 fn named(list: &Value) -> Vec<Named> { list.as_array().into_iter().flatten().map(|a| Named { name: words(&a["name"]), uri: words(&a["uri"]) }).filter(|a| !a.name.is_empty()).collect() }
@@ -397,6 +419,21 @@ mod tests {
 
     #[test]
     fn no_net_is_offline() { assert_eq!(WebApi::at("http://127.0.0.1:9", "http://127.0.0.1:9", "c", "r", |_| ()).me(), Err(ApiError::Offline)); }
+
+    #[test]
+    fn steers_the_device_that_plays() {
+        let (api, log, _) = server(|p, _| if p.starts_with("POST /api/token") { ok(TOKEN) } else { (204, String::new(), String::new()) });
+        for command in [Command::Play(None), Command::Pause, Command::Next, Command::Previous, Command::Seek(7), Command::Volume(40), Command::Shuffle(true), Command::Repeat(Repeat::Context), Command::Queue("spotify:track:t".into())] { api.steer(&command).unwrap(); }
+        api.play("spotify:playlist:p", None, 0, "").unwrap();
+        assert_eq!(log.lock().unwrap()[1..].iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["PUT /me/player/play", "PUT /me/player/pause", "POST /me/player/next", "POST /me/player/previous", "PUT /me/player/seek?position_ms=7", "PUT /me/player/volume?volume_percent=40",
+            "PUT /me/player/shuffle?state=true", "PUT /me/player/repeat?state=context", "POST /me/player/queue?uri=spotify%3Atrack%3At", r#"PUT /me/player/play {"context_uri":"spotify:playlist:p"}"#]);
+    }
+
+    #[test]
+    fn a_device_without_a_volume() {
+        let (api, _, _) = server(|p, _| ok(if p.starts_with("POST") { TOKEN.to_string() } else { r#"{"devices":[{"id":"a","name":"iPhone","type":"Smartphone","is_active":true,"supports_volume":false,"volume_percent":100},{"id":"b","name":"PC","type":"Computer","is_active":false,"supports_volume":true,"volume_percent":30}]}"#.to_string() }));
+        assert_eq!(api.devices().unwrap().iter().map(|d| (d.name.as_str(), d.active, d.volume)).collect::<Vec<_>>(), [("iPhone", true, None), ("PC", false, Some(30))]);
+    }
 
     #[test]
     fn starts_by_the_link_of_the_track() {

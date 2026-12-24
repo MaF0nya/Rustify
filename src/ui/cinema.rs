@@ -33,6 +33,8 @@ pub fn draw(ui: &Ui) {
     d.text_at(&track.artist_names(), NAME, rect(plan.title.x, plan.title.y + 32.0, plan.title.w, 22.0), WHITE.fade(0.7), side);
     player::times(ui, plan.progress);
     player::buttons(ui, plan.progress.center().0, plan.buttons);
+    let (x, line) = if plan.center { (plan.progress.center().0, plan.buttons + 38.0) } else { (plan.title.x, 158.0) };
+    if line < ui.s.height - 12.0 { player::away(ui, x, line, plan.center); }
     ui.button("cross16", (32.7, 32.0), 16.0, 40.0, WHITE, Action::Cinema);
     lyrics(ui);
 }

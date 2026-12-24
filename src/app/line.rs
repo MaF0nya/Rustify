@@ -44,6 +44,7 @@ impl App {
         let songs: Vec<Track> = uris.iter().filter_map(|uri| self.known(uri).cloned()).filter(|t| self.state.can_play(t)).collect();
         if songs.is_empty() { return self.say(tr!("Этот трек сейчас не играет", "This track isn't playing right now")); }
         self.say(&if songs.len() == 1 { tr!("Добавлено в очередь", "Added to queue").to_string() } else { trf!("В очереди ещё {}", "Added {} to the queue", tracks(songs.len() as u32)) });
+        if self.state.away.is_some() { return songs.into_iter().filter(|t| !t.local).for_each(|t| self.send(Command::Queue(t.uri))); }
         self.state.line.extend(songs);
         self.find_next();
     }
@@ -59,13 +60,16 @@ impl App {
             for _ in 0..=self.state.queue.iter().filter(|q| Some(&q.0.uri) != self.stale.as_ref()).position(|q| q.1 && q.0.uri == track.uri).unwrap_or(n) { self.send(Command::Next); }
             return;
         }
-        let before = (n - foreign.min(n)).min(self.state.line.len());
-        self.state.line.drain(..before);
+        if self.state.away.is_none() {
+            let before = (n - foreign.min(n)).min(self.state.line.len());
+            self.state.line.drain(..before);
+        }
         self.start(self.state.now.context.clone(), Some(track.uri), 0);
     }
 
     /// Puts songs from elsewhere to a place of the panel.
     pub(super) fn insert_next(&mut self, songs: Vec<Track>, to: usize) {
+        if self.state.away.is_some() { return self.enqueue(&songs.into_iter().map(|t| t.uri).collect::<Vec<_>>()); }
         let at = to.saturating_sub(self.foreign()).min(self.state.line.len());
         let songs: Vec<Track> = songs.into_iter().filter(|t| self.state.can_play(t)).collect();
         self.state.line.splice(at..at, songs);
@@ -74,6 +78,7 @@ impl App {
 
     /// Moves a row of the panel before another one.
     pub(super) fn move_next(&mut self, from: usize, to: usize) {
+        if self.state.away.is_some() { return self.say(tr!("Сейчас играет другое устройство, порядок очереди меняется только на нём", "Another device is playing, its queue can only be reordered there")); }
         let foreign = self.foreign();
         if from < foreign { return self.say(tr!("Этот трек поставлен в очередь с другого устройства, подвинуть его нельзя", "This track was queued from another device and can't be moved")); }
         let Some((track, _)) = self.state.upcoming.get(from).cloned() else { return };

@@ -31,6 +31,7 @@ pub fn draw(ui: &Ui) {
     times(ui, progress(ui.s));
     buttons(ui, 690.56 + shift, 370.33);
 
+    away(ui, 690.56 + shift, 441.5, true);
     let line = 417.93;
     for (name, x, side, action) in [("microphone16", 530.8, None, Action::ShowLyrics), ("queue16", 563.23, Some(crate::model::Side::Queue), Action::ShowQueue), ("devices16", 595.67, Some(crate::model::Side::Devices), Action::ShowDevices)] {
         let open = side == Some(ui.s.side);
@@ -54,6 +55,19 @@ pub fn times(ui: &Ui, area: Rect) {
     let (_, top) = seconds(area);
     d.text(&clock(ms + 500), SMALL.even(), rect(area.right() + 7.74, top, 52.7, 18.0), ui.dim());
     cut::bar(ui, area);
+}
+
+/// Which other device plays, if one does. A press opens the choice of the devices.
+pub fn away(ui: &Ui, x: f32, line: f32, center: bool) {
+    let Some(name) = &ui.s.away else { return };
+    let kind = ui.s.devices.iter().find(|d| d.active).map_or("Smartphone", |d| &d.kind);
+    let icon = match kind { "Smartphone" => "phone16", "Speaker" => "speaker16", _ => "computer16" };
+    let words = if name.is_empty() { tr!("Играет на другом устройстве", "Playing on another device").to_string() } else { trf!("Играет на {}", "Playing on {}", name) };
+    let wide = ui.d.width(&words, SMALL).min(270.0);
+    let left = if center { x - (wide + 22.0) / 2.0 } else { x };
+    ui.d.icon(icon, (left + 8.0, line), 16.0, ui.accent());
+    ui.d.text(&words, SMALL, rect(left + 22.0, line - 9.0, 270.0, 18.0), ui.accent());
+    ui.hit(rect(left - 4.0, line - 11.0, wide + 30.0, 22.0), Action::ShowDevices);
 }
 
 /// Shuffle, back, play, on, and remove or repeat.

@@ -35,6 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyStat
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
+mod away;
 mod edit;
 mod install;
 mod line;
@@ -63,7 +64,7 @@ type Reply<T> = std::result::Result<T, ApiError>;
 
 pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
-    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
+    inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
@@ -101,12 +102,14 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
+        #[cfg(feature = "demo")]
+        if !live && let Some(file) = std::env::args().skip_while(|a| a != "--hear").nth(1) { app.hear_file(file); }
         app.state.loudness = app.state.now.volume as f32;
         Ok(app)
     }
@@ -653,7 +656,7 @@ impl App {
     // ---------- Spotify's Web API ----------
 
     fn ask<T: 'static>(&mut self, run: impl FnOnce(&WebApi) -> T + Send + 'static, then: impl FnOnce(T) -> Event + Send + 'static) {
-        if self.demo.is_some() { return; }
+        if self.demo.is_some() && (!cfg!(feature = "demo") || std::env::var_os("RUSTIFY_API").is_none()) { return; }
         self.asked += 1;
         self.state.busy = true;
         let (api, post) = (self.api.clone(), self.post.clone());
@@ -729,7 +732,7 @@ impl App {
                     if let (Lyrics::Timed(lines), false) = (&words, self.parts_known) { self.state.parts.marks = cuts::by_lyrics(lines); }
                     self.state.lyrics = words; self.state.side_scroll = 0.0; self.side_to = 0.0; },
                 Event::Saved(uri, Ok(on)) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; },
-                Event::Devices(Ok(devices)) => self.state.devices = devices,
+                Event::Devices(Ok(devices)) => self.devices(devices),
                 Event::Changed(uri, Ok(()), change) => {
                     self.say(change.words());
                     let Some(list) = self.state.lists.get_mut(&uri) else { continue };
@@ -755,7 +758,8 @@ impl App {
                     self.say(&e.to_string());
                 }
                 Event::Started(Err(e)) => { self.start_uri = None; self.state.now.playing = false; self.say(&if matches!(e, ApiError::Http(404, _)) { tr!("Звук ещё не подключился к Spotify, попробуй через пару секунд", "The sound is still connecting to Spotify, try again in a few seconds").to_string() } else { e.to_string() }); }
-                Event::Started(Ok(())) => {}
+                Event::Steered(command, Err(e)) => self.unsteered(command, e),
+                Event::Started(Ok(())) | Event::Steered(_, Ok(())) => {}
             }
         }
     }
@@ -891,7 +895,7 @@ impl App {
         }
     }
 
-    fn send(&self, command: Command) { if let Some(sound) = &self.sound { sound.send(command); } }
+    fn send(&self, command: Command) { if self.state.away.is_some() && command != Command::GetQueue { return self.steer(command); } if let Some(sound) = &self.sound { sound.send(command); } }
 
     fn known(&self, uri: &str) -> Option<&Track> { self.state.lists.values().flat_map(|l| &l.tracks).chain(&self.state.found.tracks).chain(&self.state.recent).find(|t| t.uri == uri && (t.local || !t.cover.is_empty())) }
 
@@ -907,6 +911,7 @@ impl App {
                     if self.started.elapsed() < Duration::from_secs(5) { return self.send(Command::Pause); } // a song that was asked for just before
                     self.file = None; // it was switched on from the phone
                 }
+                Heard::Playback(p) if p.playing && p.track.is_some() && !self.state.now.playing => self.file = None, // it stands still here, and the phone plays
                 Heard::Active(active) => return self.set_active(*active),
                 Heard::Stopped => { self.active = false; return; }
                 Heard::GaveUp => { self.active = false; self.gave_up = true; return; }
@@ -928,12 +933,13 @@ impl App {
                 // right after the start Soloist is not signed in for a second
                 unsafe { if signed_in { let _ = KillTimer(Some(self.window), JOIN); } else if !self.state.first { SetTimer(Some(self.window), JOIN, 10_000, None); } }
             }
-            Heard::Active(active) => { self.set_active(active); if !active { self.stop_clock(); } }
+            Heard::Active(active) => { self.set_active(active); if self.state.away.is_some() { self.find_devices(); } else if !active { self.stop_clock(); } }
             Heard::Playback(p) => {
                 self.set_active(p.active);
                 self.state.tier = p.tier.clone();
                 let Some(track) = p.track else { if self.start_uri.is_none() && !p.playing { self.stop_clock(); } return };
-                if !p.active { return; }
+                if !p.active && p.playing && self.start_uri.is_none() { self.follow(); }
+                if !self.follows() { return; }
                 if self.start_uri.as_ref().is_some_and(|u| *u != track.uri) { self.ignored = Some(Box::new(Playback { track: Some(track), ..*p })); return; } // still the song before the one that was asked for
                 // Spotify has a name of its own for the liked songs
                 if self.start_uri.take().is_some() && self.state.now.context.ends_with(":collection") { self.liked_name = p.context.clone(); }
@@ -943,14 +949,14 @@ impl App {
                 self.set_track(track);
                 self.set_playing(p.playing);
             }
-            Heard::Track(track) if self.start_uri.is_none() && self.stale.take_if(|s| *s == track.uri).is_some() => {
+            Heard::Track(track) if self.active && self.start_uri.is_none() && self.stale.take_if(|s| *s == track.uri).is_some() => {
                 if let Some(ours) = self.ours.clone() { self.expect(ours); }
                 self.send(Command::Next);
             }
-            Heard::Track(track) => if self.active && self.start_uri.as_ref().is_none_or(|u| *u == track.uri) { self.set_track(*track); },
-            Heard::Context(context) => if self.active && self.start_uri.is_none() { self.set_context(context); },
-            Heard::Playing(playing) => if self.active && self.start_uri.is_none() { self.set_playing(playing); },
-            Heard::Position(position) => if self.active && self.start_uri.is_none() && self.drag != Some(Bar::Progress) { self.state.now.position = self.settled(position); },
+            Heard::Track(track) => if self.follows() && self.start_uri.as_ref().is_none_or(|u| *u == track.uri) { self.set_track(*track); },
+            Heard::Context(context) => if self.follows() && self.start_uri.is_none() { self.set_context(context); },
+            Heard::Playing(playing) => if self.follows() && self.start_uri.is_none() { self.set_playing(playing); },
+            Heard::Position(position) => if self.follows() && self.start_uri.is_none() && self.drag != Some(Bar::Progress) { self.state.now.position = self.settled(position); },
             Heard::Options(shuffle, repeat) => { (self.state.now.shuffle, self.state.now.repeat) = (shuffle, repeat); self.find_next(); }
             Heard::Volume(volume) => if self.active && self.fade.is_none() && self.drag != Some(Bar::Volume) && self.loud.elapsed() > Duration::from_secs(2) { self.state.now.volume = volume; self.settings.volume = volume; },
             Heard::Queue(queue) => {
@@ -961,14 +967,15 @@ impl App {
             }
             Heard::Error(_) => {}
             Heard::Stopped => {
-                if self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
+                if self.state.away.is_none() && self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
+                self.here();
                 self.active = false;
                 self.stop_clock();
                 self.say(tr!("Звук прервался, запускаю заново", "The sound stopped, restarting it"));
             }
             Heard::Key(Ok(())) => { self.state.no_key = false; self.state.inputs.remove(&Field::Key); }
             Heard::Key(Err(words)) => self.say(&words),
-            Heard::GaveUp => { self.gave_up = true; self.active = false; self.stop_clock(); self.say(tr!("Звук не запускается. Нажми «играть», чтобы попробовать ещё раз", "The sound won't start. Press play to try again")); }
+            Heard::GaveUp => { self.here(); self.gave_up = true; self.active = false; self.stop_clock(); self.say(tr!("Звук не запускается. Нажми «играть», чтобы попробовать ещё раз", "The sound won't start. Press play to try again")); }
         }
     }
 
@@ -981,6 +988,7 @@ impl App {
 
     /// The volume is the one that was set here, whatever Spotify remembers.
     fn set_active(&mut self, active: bool) {
+        if active { self.here(); }
         if active && !self.active { self.fade = None; self.send(Command::Volume(self.settings.volume)); self.loud = Instant::now(); }
         self.active = active;
     }
@@ -1092,20 +1100,30 @@ impl App {
     }
 
     fn find_next(&mut self) {
+        if self.state.away.is_some() { // the other device has its own order
+            self.state.upcoming = self.state.queue.clone();
+            self.state.prev = self.trail.last().cloned();
+            self.state.next = if self.state.now.repeat == Repeat::Track { self.state.now.track.clone() } else { self.state.queue.first().map(|q| q.0.clone()) };
+            return self.fetch_next();
+        }
         self.mix_up();
         // while a file plays, Spotify's own order stands still
         let queue: Vec<(Track, bool)> = self.state.queue.iter().filter(|q| q.1 || self.file.is_none()).cloned().collect();
         self.state.upcoming = upcoming(&queue, [self.ours.as_deref(), self.stale.as_deref()], &self.state.line, self.in_order(false, 50));
         self.state.prev = self.next_in_order(true).or_else(|| self.trail.last().cloned());
         self.state.next = if self.state.now.repeat == Repeat::Track { self.state.now.track.clone() } else { self.queued_by_user().cloned().or_else(|| self.next_ours()).or_else(|| queue.first().map(|q| q.0.clone())) };
-        // its cover comes from the net in time, so that it can roll in at once
+        self.fetch_next();
+    }
+
+    /// The next cover comes from the net in time, so that it can roll in at once.
+    fn fetch_next(&self) {
         if let Some(address) = self.state.next.as_ref().map(|t| t.cover_large.clone()).filter(|a| a.starts_with("http") && self.store.bytes("pictures", a).is_none()) {
             let (agent, store) = (self.agent.clone(), self.store.clone());
             self.files.run(move || { picture(&agent, &store, &address); });
         }
     }
 
-    /// Starts a song in its list on this computer.
+    /// Starts a song in its list, on the device that plays now or else on this computer.
     fn start(&mut self, mut context: String, uri: Option<String>, ms: u32) {
         // songs that were started by hand are in a list that lives only as long as they play: then a playlist with this song goes on
         if !can_start(&context) && let Some(uri) = &uri { context = self.state.lists.values().find(|l| l.mine && l.tracks.iter().any(|t| t.uri == *uri)).map_or(String::new(), |l| context_of(&l.uri, &self.state.me.uri)); }
@@ -1130,14 +1148,14 @@ impl App {
             self.resume = uri.map(|uri| (uri, ms));
             return self.send(Command::GetQueue); // any command makes it try again
         }
-        let device = self.device.clone();
-        self.play(move |api| match &uri { Some(uri) if context.is_empty() => api.play_tracks(std::slice::from_ref(uri), ms, &device), uri => api.play(&context, uri.as_deref(), ms, &device) });
+        self.play(move |api, device| match &uri { Some(uri) if context.is_empty() => api.play_tracks(std::slice::from_ref(uri), ms, device), uri => api.play(&context, uri.as_deref(), ms, device) });
     }
 
     fn play_file(&mut self, file: &std::path::Path, ms: u32) {
         self.wish.fetch_add(1, Ordering::Relaxed); // a song of Spotify that has not started yet is not wanted any more
         (self.start_uri, self.ignored) = (None, None);
-        if self.active { self.send(Command::Pause); }
+        if self.follows() { self.send(Command::Pause); }
+        self.here();
         self.unfade();
         self.file_number += 1;
         let (post, number) = (self.post.clone(), self.file_number);
@@ -1153,14 +1171,15 @@ impl App {
     }
 
     /// Asks Spotify to play, one wish after the other. Only the last one counts. A device that has just
-    /// started needs a moment until Spotify knows it.
-    fn play(&mut self, run: impl Fn(&WebApi) -> Reply<()> + Send + 'static) {
+    /// started needs a moment until Spotify knows it. If the other device that was playing is gone, it plays here.
+    fn play(&mut self, run: impl Fn(&WebApi, &str) -> Reply<()> + Send + 'static) {
         let number = self.wish.fetch_add(1, Ordering::Relaxed) + 1;
         let (api, post, wish) = (self.api.clone(), self.post.clone(), self.wish.clone());
+        let (own, mut there) = (self.device.clone(), self.state.away.is_some());
         self.player.run(move || {
             for turn in 0.. {
                 if wish.load(Ordering::Relaxed) != number { return; }
-                match run(&api) { Err(ApiError::Http(404 | 500..=504, _)) if turn < 7 => std::thread::sleep(Duration::from_secs(1)), answer => return post.send(Event::Started(answer)) }
+                match run(&api, if there { "" } else { &own }) { Err(ApiError::Http(404, _)) if there => there = false, Err(ApiError::Http(404 | 500..=504, _)) if turn < 7 => std::thread::sleep(Duration::from_secs(1)), answer => return post.send(Event::Started(answer)) }
             }
         });
     }
@@ -1183,8 +1202,7 @@ impl App {
         self.state.now.context = String::new();
         self.state.now.position = Position::default();
         self.set_playing(true);
-        let device = self.device.clone();
-        self.play(move |api| api.play_tracks(&uris, 0, &device));
+        self.play(move |api, device| api.play_tracks(&uris, 0, device));
     }
 
     /// Starts a list: a random song with the shuffle, else the first one that is shown.
@@ -1212,6 +1230,10 @@ impl App {
             self.soften(true);
             return self.set_playing(true);
         }
+        if self.state.away.is_some() {
+            if self.state.now.playing { self.send(Command::Pause); self.stop_clock(); } else { self.send(Command::Play(None)); self.set_playing(true); }
+            return;
+        }
         if self.state.now.playing { if self.active && self.start_uri.is_none() { self.soften(false); } else { self.send(Command::Pause); } self.stop_clock(); }
         else if self.active && self.start_uri.is_none() && self.state.now.track.as_ref().is_none_or(|t| !t.local) { self.soften(true); self.send(Command::Play(None)); self.set_playing(true); }
         else if let Some(track) = &self.state.now.track { self.start(self.state.now.context.clone(), Some(track.uri.clone()), self.state.position()); }
@@ -1220,12 +1242,17 @@ impl App {
 
     fn skip(&mut self, back: bool) {
         #[cfg(feature = "demo")]
-        if self.demo.is_some() {
+        if self.demo.is_some() && self.state.away.is_none() {
             // the next row of the page, to look at the change of the song
             let at = self.state.playing_row.filter(|n| *n < 10).unwrap_or(1);
             self.toward = if back { -1.0 } else { 1.0 };
             if let Some(track) = self.state.track_at(if back { at.saturating_sub(1) } else { at + 1 }).cloned() { self.set_track(Track { cover_large: track.cover.clone(), ..track }); self.state.now.position = Position { ms: 0, at: sky::now_ms() as u64, moving: true }; self.dirty = true; }
             return;
+        }
+        if self.state.away.is_some() {
+            if back && self.state.position() > 3000 { return self.seek(0); }
+            self.toward = if back { -1.0 } else { 1.0 };
+            return self.send(if back { Command::Previous } else { Command::Next });
         }
         if !self.active && self.file.is_none() { return; }
         self.unsoften();
@@ -1247,13 +1274,14 @@ impl App {
     fn seek(&mut self, ms: u32) {
         self.before = (ms >= 1000).then_some(ms); // from the very beginning a cut there counts again
         self.state.now.position = Position { ms, at: sky::now_ms() as u64, moving: self.state.now.playing };
-        if let Some(file) = &self.file { file.seek(ms); } else if self.active { self.send(Command::Seek(ms)); }
+        if let Some(file) = &self.file { file.seek(ms); } else if self.follows() { self.send(Command::Seek(ms)); }
         self.touched = None;
         self.dirty = true;
     }
 
     fn volume(&mut self, volume: u8) {
         if self.state.now.volume == volume { return; }
+        if self.state.away.is_some() { return self.volume_there(volume); }
         self.state.now.volume = volume;
         self.settings.volume = volume;
         self.dirty = true;
@@ -1740,7 +1768,7 @@ impl App {
             Action::Mix => if let Page::List(uri) = self.state.page.clone() { self.state.now.shuffle = true; self.send(Command::Shuffle(true)); self.play_list(&uri); },
             Action::Previous => self.skip(true),
             Action::Next => self.skip(false),
-            Action::Before => if self.demo.is_some() { self.skip(true) } else if let Some(track) = self.state.prev.clone() { self.start(self.state.now.context.clone(), Some(track.uri), 0) },
+            Action::Before => if self.state.away.is_some() { self.toward = -1.0; self.send(Command::Previous) } else if self.demo.is_some() { self.skip(true) } else if let Some(track) = self.state.prev.clone() { self.start(self.state.now.context.clone(), Some(track.uri), 0) },
             Action::Shuffle => { let on = !self.state.now.shuffle; self.state.now.shuffle = on; self.send(Command::Shuffle(on)); self.state.mix.clear(); self.find_next(); }
             Action::Repeat => {
                 let mode = match self.state.now.repeat { Repeat::Off => Repeat::Context, Repeat::Context => Repeat::Track, Repeat::Track => Repeat::Off };
@@ -1775,7 +1803,7 @@ impl App {
             Action::Cinema => self.cinema(!self.state.cinema),
             Action::ShowLyrics => { self.show_side(Side::Lyrics); self.state.lyrics_folded = false; self.settings.folded = false; }
             Action::ShowQueue => { self.show_side(if self.state.side == Side::Queue { Side::Lyrics } else { Side::Queue }); self.send(Command::GetQueue); }
-            Action::ShowDevices => { self.show_side(if self.state.side == Side::Devices { Side::Lyrics } else { Side::Devices }); self.ask(|api| api.devices(), Event::Devices); }
+            Action::ShowDevices => { if self.state.cinema { self.cinema(false); } self.show_side(if self.state.side == Side::Devices { Side::Lyrics } else { Side::Devices }); self.ask(|api| api.devices(), Event::Devices); }
             Action::QueueRow(n) => self.play_next(n),
             Action::Device(id) => {
                 let name = self.state.devices.iter().find(|d| d.id == id).map_or(String::new(), |d| d.name.clone());
@@ -1790,7 +1818,7 @@ impl App {
                 self.settings.quality = quality;
                 self.fill_setup();
                 self.keep_settings();
-                if self.file.is_none() {
+                if self.file.is_none() && self.state.away.is_none() {
                     if self.state.now.playing && let Some(track) = &self.state.now.track { self.resume = Some((track.uri.clone(), self.state.position())); }
                     self.stop_clock();
                 }

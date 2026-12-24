@@ -68,7 +68,7 @@ pub struct Card { pub uri: String, pub name: String, pub below: String, pub cove
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Device { pub id: String, pub name: String, pub kind: String, pub active: bool }
+pub struct Device { pub id: String, pub name: String, pub kind: String, pub active: bool, pub volume: Option<u8> } // no volume: it cannot be changed from here
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Order { #[default] Own, Name, Artist, Album, Added, Length, By, Released }
@@ -362,7 +362,8 @@ pub struct State {
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
     pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
-    pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub tier: String,
+    pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub away: Option<String>, pub tier: String,
+    // away: another device plays what is shown; its name, empty until it is known
     pub line: Vec<Track>, // what the user has put in between here
     pub mix: Vec<String>, pub mix_of: (String, bool), // another order of the list that plays, by chance or by hand; of which list, and whether by chance
     pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
