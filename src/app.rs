@@ -528,6 +528,7 @@ impl App {
         self.ring()?;
         let new = Disc { faces, side: seat.side, view: (cinema, self.state.mini), around: self.state.around };
         let Layers { composition, wheel, .. } = &mut self.layers;
+        wheel.beats = self.state.around == Around::Glow && (self.active || self.file.is_some() || self.demo.is_some()); // the sound of another device is not heard here
         if self.disc == new {
             if wheel.keep(composition, seat, playing)? { wheel.frame(Some(pixels(way, scale)))?; }
             return Ok(());
