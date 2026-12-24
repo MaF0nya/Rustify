@@ -34,6 +34,7 @@ impl Color {
 }
 pub const WHITE: Color = Color([255; 3], 1.0);
 pub const BLACK: Color = Color([0; 3], 1.0);
+pub const AURA: f32 = 0.45; // how far the light around a round cover reaches, against its radius
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shown { Yes, Waiting, Missing }
@@ -251,15 +252,13 @@ impl<'a> Draw<'a> {
         }
     }
 
-    /// The white ring of light around the round cover: `box-shadow: 0 0 5px 5px`, seen only outside of the circle.
+    /// The light around the round cover, seen only outside of the circle: strongest at its edge, from there it fades to nothing.
     pub fn halo(&self, center: (f32, f32), radius: f32, color: Color) {
-        let reach = radius + 18.0;
+        let reach = radius * (1.0 + AURA);
         let stop = |r: f32, a: f32| D2D1_GRADIENT_STOP { position: r / reach, color: Color(color.0, color.1 * a).d2d() };
-        // a disc 5 units larger than the cover, blurred with a sigma of 2.5: half of an error function at its edge
-        let blurred = |r: f32| { let x = (r - radius - 5.0) / 2.5; 1.0 / (1.0 + (1.702 * x).exp()) };
         let thin = 0.5 / self.scale;
-        let mut stops = vec![stop(0.0, 0.0), stop(radius - thin, 0.0), stop(radius + thin, blurred(radius + thin))];
-        stops.extend((1..=36).map(|i| radius + i as f32 / 2.0).map(|r| stop(r, blurred(r) * (1.0 - ((r - radius - 14.0) / 4.0).clamp(0.0, 1.0)))));
+        let mut stops = vec![stop(0.0, 0.0), stop(radius - thin, 0.0)];
+        stops.extend((0..=32).map(|i| { let t = i as f32 / 32.0; stop(radius + thin + (reach - radius - thin) * t, 0.9 * (1.0 - t) * (1.0 - t)) }));
         unsafe {
             let made = self.context.cast::<ID2D1RenderTarget>().and_then(|t| t.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)).and_then(|stops|
                 self.context.CreateRadialGradientBrush(&D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2 { X: center.0, Y: center.1 }, radiusX: reach, radiusY: reach, ..Default::default() }, None, &stops));

@@ -4,7 +4,7 @@ use crate::backdrop;
 use crate::cuts::{self, Cut, Cutter};
 use crate::discord::Discord;
 use crate::disk::FileSound;
-use crate::draw::{Draw, Rect, rect};
+use crate::draw::{Color, Draw, Rect, rect};
 use crate::listen;
 use crate::lyrics;
 use crate::mixes;
@@ -59,7 +59,6 @@ pub const SOFT: usize = 12;
 pub const TAKEN: usize = 13;
 pub const SLOW: usize = 14;
 pub const FRIENDS: usize = 15;
-const ROLLED: f32 = 18.0; // units: the ring of light around the cover
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
 fn waits() -> &'static str { tr!("Spotify не отдаёт музыку, жду", "Spotify isn't sending the music, waiting") }
 const DRY: Duration = Duration::from_secs(8); // silence for so long is hardly a part of a song
@@ -74,7 +73,7 @@ pub struct App {
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
-    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
+    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<RECT>, before_mini: Option<RECT>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
@@ -112,7 +111,7 @@ impl App {
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
-            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
+            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
@@ -505,8 +504,8 @@ impl App {
     fn turn(&mut self) -> Result<()> {
         let ((x, y), radius) = player::cover(&self.state);
         let scale = self.scale();
-        self.ring()?;
-        let (size, ring) = ((radius * 2.0 * scale).round() as u32, (ROLLED * scale).ceil() as u32);
+        let size = (radius * 2.0 * scale).round() as u32;
+        let ring = (size as f32 / 2.0 * crate::draw::AURA).ceil() as u32; // the light around the cover
         // they are seen in the right column, or in the left part of the large view
         let (panes, cinema) = (ui::panes(&self.state), self.state.cinema);
         let way = if cinema { rect(0.0, 0.0, panes[0].w.min(panes[4].w), self.state.height) } else { rect(panes[2].x, 0.0, panes[2].w, panes[2].bottom() + 40.0) }; // the light reaches behind the title
@@ -521,7 +520,12 @@ impl App {
         self.assets.pictures.borrow_mut().retain(|key, entry| entry.1 < u64::MAX / 2 || faces.iter().flatten().any(|f| f.picture == key.0) && [size, backdrop::SIDE].contains(&key.1));
         let found = covers(&self.assets.pictures, &self.assets.wanted, &mut faces, size, |face| self.layers.wheel.has(face, seat.side));
         self.fetch();
-        let Some(found) = found else { return Ok(()) };
+        let Some(found) = found else { return self.ring() };
+        // the light has the colour of the cover: it is kept as long as the cover is on a disc
+        for (face, pixels) in &found { if let Some(color) = crate::pictures::light(pixels) { self.lights.insert(face.picture.clone(), color); } }
+        self.lights.retain(|picture, _| faces.iter().flatten().any(|f| f.picture == *picture));
+        self.light = faces[1].as_ref().and_then(|f| self.lights.get(&f.picture).copied());
+        self.ring()?;
         let new = Disc { faces, side: seat.side, view: (cinema, self.state.mini), around: self.state.around };
         let Layers { composition, wheel, .. } = &mut self.layers;
         if self.disc == new {
@@ -533,6 +537,7 @@ impl App {
         for face in new.faces.iter().flatten() {
             if wheel.has(face, seat.side) || skins.iter().any(|s: &(Face, _)| s.0 == *face) { continue; }
             let bytes = found.iter().find(|f| f.0 == *face).map(|f| f.1.as_slice()).filter(|b| !b.is_empty());
+            let light = self.lights.get(&face.picture).copied().unwrap_or(light);
             let fade = (!cinema).then(|| (-0.4 * seat.radius, (edge - seat.gap) / stage::SMALL));
             skins.push((face.clone(), window::disc(composition, &self.assets, scale, size, ring, bytes, light, self.theme.card.into(), fade, self.state.around != Around::Ring)?));
         }
@@ -540,8 +545,7 @@ impl App {
         let (same, first, view) = (song(&self.disc) == song(&new), song(&self.disc).is_none(), self.disc.side != new.side || self.disc.view != new.view || self.disc.around != new.around);
         let toward = if same || first || view { 0 } else { std::mem::replace(&mut self.toward, 1.0) as i32 };
         wheel.frame(if view { None } else { Some(pixels(way, scale)) })?;
-        let glow = window::glow(composition, seat.side, seat.radius, if self.state.around == Around::Ring { light.fade(0.0) } else { light })?;
-        wheel.put(composition, &new.faces, &mut skins, &glow, seat, toward, playing)?;
+        wheel.put(composition, &new.faces, &mut skins, seat, toward, playing)?;
         self.disc = new;
         Ok(())
     }
@@ -550,7 +554,8 @@ impl App {
     fn ring(&mut self) -> Result<()> {
         let (s, scale) = (&self.state, self.scale());
         let ((x, y), radius) = player::seat(s);
-        let place = (s.around != Around::None && s.now.track.is_some() && !s.starting()).then(|| pulse::Place { center: (x * scale, y * scale), radius: radius * scale, color: pulse::color(s.around, s.cinema, &self.theme), around: s.around });
+        let color = self.light.filter(|_| s.around == Around::Glow).unwrap_or(pulse::color(s.around, s.cinema, &self.theme));
+        let place = (s.around != Around::None && s.now.track.is_some() && !s.starting()).then(|| pulse::Place { center: (x * scale, y * scale), radius: radius * scale, color, around: s.around });
         self.layers.ring.put(&self.layers.composition, place)?;
         self.watch_beat();
         Ok(())

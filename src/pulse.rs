@@ -1,5 +1,5 @@
 //! The ring around the cover and the stars that move with the music: a thread listens to the sound of this program sixty times a second, the window draws the ring.
-use crate::draw::{BLACK, Color, Draw, WHITE};
+use crate::draw::{AURA, BLACK, Color, Draw, WHITE};
 use crate::listen::{Fourier, RATE, own_sound, read};
 use crate::model::Around;
 use crate::motion::opacity;
@@ -24,8 +24,8 @@ const THIN: f32 = 0.05; // the ring against its radius: in silence, and what the
 const THICK: f32 = 0.115;
 const OUTER: f32 = 1.01; // the ring against the cover as it was
 const SWELL: f32 = 0.022; // how much the bass blows it up
-const LIGHT: f32 = 0.2; // how far its light reaches
-const REACH: f32 = 0.27; // how far the light goes out from the edge of the disc, against its radius
+const LIGHT: f32 = 0.2; // how far the light of the ring reaches; that of the disc reaches as far as its `AURA`
+const REACH: f32 = 0.4; // how far the light goes out from the edge of the disc, against its radius
 
 /// How much smaller the cover becomes, so that there is a place for what moves around it.
 pub fn room(around: Around) -> f32 { match around { Around::None => 1.0, Around::Ring => 0.855, Around::Glow => 0.9 } }
@@ -162,7 +162,7 @@ impl Ring {
         unsafe {
             let Some(place) = place else { self.surface = None; self.line.SetContent(None)?; return self.light.SetContent(None); };
             let (outer, half) = (place.still(), place.half());
-            let far = (outer * (1.0 + LIGHT)).ceil();
+            let far = (outer * (1.0 + if place.around == Around::Ring { LIGHT } else { AURA })).ceil();
             for (visual, half) in [(&self.line, half), (&self.light, far)] { visual.SetOffsetX2((place.center.0 - half).round())?; visual.SetOffsetY2((place.center.1 - half).round())?; }
             if same { return Ok(()); }
             let light = new_surface(composition, far as i32 * 2, far as i32 * 2)?;
@@ -193,7 +193,7 @@ fn paint(context: &ID2D1DeviceContext, place: &Place, beat: &Beat, center: (f32,
     if place.around == Around::Ring { return band(context, place, beat, center); }
     const PARTS: usize = 72; // around the disc: with fewer of them corners are seen
     // from the disc to the moving line, and how dense the light is there; it begins softly, half a pixel under the edge of the disc, so that nothing is seen between them
-    const STEPS: [(f32, f32); 4] = [(-1.0, 0.0), (0.0, 0.92), (0.5, 0.69), (1.0, 0.0)];
+    const STEPS: [(f32, f32); 5] = [(-1.0, 0.0), (0.0, 0.8), (0.33, 0.42), (0.67, 0.12), (1.0, 0.0)];
     let still = place.still();
     let ways: [(f32, f32, f32); PARTS] = std::array::from_fn(|n| { let angle = n as f32 / PARTS as f32 * TAU; let (x, y) = angle.sin_cos(); (x, y, line(place.around, beat, still, angle) - still) });
     let rows = STEPS.map(|(step, _)| ways.map(|(x, y, far)| { let r = if step < 0.0 { still - 1.0 } else { still + far * step }; (center.0 + r * x, center.1 - r * y) }));
@@ -264,7 +264,7 @@ pub fn sample(d: &Draw, center: (f32, f32), radius: f32, around: Around, theme: 
     if around != Around::None { let place = Place { center, radius, color: color(around, false, theme), around }; let _ = paint(d.context, &place, &beat, center); }
 }
 
-/// The ring has the colour of the buttons, the light the one of the light that the discs have anyway.
+/// The ring has the colour of the buttons. The light has the one of the cover; this one is for a song without a cover.
 pub fn color(around: Around, large: bool, theme: &Theme) -> Color { if large { WHITE } else if around == Around::Ring { theme.button.into() } else { theme.text.into() } }
 
 #[cfg(test)]

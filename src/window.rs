@@ -202,11 +202,11 @@ pub fn disc(composition: &IDCompositionDesktopDevice, assets: &Assets, scale: f3
         Ok(())
     });
     let sides = match fade { Some((from, to)) => Some([face(Some((from, to, 180.0 + TILT)))?, face(Some((from, to, -TILT)))?]), None => None };
-    Ok(Skin { whole: face(None)?, sides })
+    Ok(Skin { whole: face(None)?, sides, glow: glow(composition, size + 2 * ring, size as f32 / 2.0, if halo { light } else { light.fade(0.0) })? })
 }
 
 /// The light that breathes behind the cover: as large as the picture of the disc.
-pub fn glow(composition: &IDCompositionDesktopDevice, side: u32, radius: f32, light: Color) -> Result<IDCompositionSurface> {
+fn glow(composition: &IDCompositionDesktopDevice, side: u32, radius: f32, light: Color) -> Result<IDCompositionSurface> {
     paint(composition, side, |context| unsafe {
         let (middle, reach) = (side as f32 / 2.0, side as f32 / 2.0);
         let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12).map(|i| { let t = i as f32 / 12.0; D2D1_GRADIENT_STOP { position: (radius + (reach - radius) * t) / reach, color: light.fade(0.8 * (1.0 - t) * (1.0 - t)).d2d() } }).collect();

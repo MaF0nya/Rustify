@@ -188,9 +188,9 @@ pub struct Wheel { pub root: IDCompositionVisual2, discs: Vec<Disc>, gone: Vec<(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Face { pub song: String, pub picture: String }
 
-/// The pictures of a disc: whole, and faded out for its places at the left and at the right.
+/// The pictures of a disc: whole, and faded out for its places at the left and at the right; and the light behind it while it is in the middle.
 #[derive(Clone)]
-pub struct Skin { pub whole: IDCompositionSurface, pub sides: Option<[IDCompositionSurface; 2]> }
+pub struct Skin { pub whole: IDCompositionSurface, pub sides: Option<[IDCompositionSurface; 2]>, pub glow: IDCompositionSurface }
 
 /// Where the discs are, in pixels: the middle, how far the others are from it, the radius, the side of the pictures.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -267,9 +267,8 @@ impl Wheel {
     pub fn has(&self, face: &Face, side: u32) -> bool { self.discs.iter().any(|d| d.face == *face && d.side == side) }
 
     /// Shows the covers before, of now and after. `toward` 1: they roll to the left, -1: to the right, 0: nothing rolls. `skins` are the pictures of
-    /// the ones that are new here, `glow` the light behind the middle one.
-    #[allow(clippy::too_many_arguments)]
-    pub fn put(&mut self, composition: &IDCompositionDesktopDevice, faces: &[Option<Face>; 3], skins: &mut Vec<(Face, Skin)>, glow: &IDCompositionSurface, seat: Seat, toward: i32, playing: bool) -> Result<()> {
+    /// the ones that are new here.
+    pub fn put(&mut self, composition: &IDCompositionDesktopDevice, faces: &[Option<Face>; 3], skins: &mut Vec<(Face, Skin)>, seat: Seat, toward: i32, playing: bool) -> Result<()> {
         let now = motion::now();
         let grown = self.seat.side != seat.side && !self.discs.is_empty(); // the same covers in another view
         let mut old = std::mem::take(&mut self.discs);
@@ -288,7 +287,7 @@ impl Wheel {
             let Some(n) = skins.iter().position(|s| s.0 == *face) else { continue };
             // the same song twice needs its pictures twice
             let skin = if faces.iter().flatten().filter(|f| *f == face).count() > 1 { skins[n].1.clone() } else { skins.remove(n).1 };
-            let mut disc = self.make(composition, face, skin, glow, &seat, place + toward)?;
+            let mut disc = self.make(composition, face, skin, &seat, place + toward)?;
             if let Some((_, x, y, size)) = from.as_ref().filter(|f| grown && place == 0 && f.0 == face.song) {
                 // it goes from its old place in the window to the new one
                 (disc.x, disc.y, disc.seen, disc.full) = (Glide::still(*x), Glide::still(*y), Glide::still(1.0), Glide::still(1.0));
@@ -309,7 +308,7 @@ impl Wheel {
         Ok(())
     }
 
-    fn make(&self, composition: &IDCompositionDesktopDevice, face: &Face, skin: Skin, glow: &IDCompositionSurface, seat: &Seat, place: i32) -> Result<Disc> {
+    fn make(&self, composition: &IDCompositionDesktopDevice, face: &Face, skin: Skin, seat: &Seat, place: i32) -> Result<Disc> {
         unsafe {
             let new = |content: &IDCompositionSurface, into: &IDCompositionVisual2| -> Result<IDCompositionVisual2> {
                 let visual = composition.CreateVisual()?;
@@ -319,7 +318,7 @@ impl Wheel {
                 Ok(visual)
             };
             let (outer, inner) = (composition.CreateVisual()?, composition.CreateVisual()?);
-            let light = new(glow, &outer)?;
+            let light = new(&skin.glow, &outer)?;
             opacity(&light, 0.0)?;
             outer.AddVisual(&inner, false, None)?;
             let sides = skin.sides.iter().flatten().map(|s| new(s, &inner)).collect::<Result<Vec<_>>>()?;
