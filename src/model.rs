@@ -65,17 +65,18 @@ pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate
 pub struct Card { pub uri: String, pub name: String, pub below: String, pub cover: String, pub year: String, pub round: bool, pub mine: String }
 
 /// What the home page shows besides the playlists and the last songs. `heard`: the lists that were played last, on any device, also the ones that Spotify makes for the user.
-/// `mixes`: the ones Spotify has made for the user, as far as they were seen here; `fresh`: artists the user may like, found on `day`.
+/// `mixes`: the ones Spotify has made for the user, as far as they were seen here; `fresh`: artists the user may like, found on `day`; `seen`: up to when the files of the normal Spotify were looked through.
 /// `closed`: the sign-in is an older one and does not allow to see the artists and songs that are played most.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shelves { pub heard: Vec<Card>, pub artists: Vec<Card>, pub albums: Vec<Card>, pub top: Vec<Track>, pub closed: bool,
-    #[serde(default)] pub mixes: Vec<Card>, #[serde(default)] pub fresh: Vec<Card>, #[serde(default)] pub day: String }
+    #[serde(default)] pub mixes: Vec<Card>, #[serde(default)] pub fresh: Vec<Card>, #[serde(default)] pub day: String, #[serde(default)] pub seen: u64 }
 impl Shelves {
     /// Keeps a mix that Spotify has made for the user, so that it is found again when it was not played for long.
     pub fn keep_mix(&mut self, card: &Card) {
-        if !crate::mixes::is_made(&card.uri) || card.name.is_empty() { return; }
+        if !crate::mixes::is_made(&card.uri) || card.name.is_empty() || ["Top ", "Viral ", "Топ", "Лучшие"].iter().any(|chart| card.name.starts_with(chart)) { return; }
         match self.mixes.iter_mut().find(|m| m.uri == card.uri) { Some(old) => *old = card.clone(), None => self.mixes.push(card.clone()) }
-        if self.mixes.len() > 24 { self.mixes.remove(0); }
+        self.mixes.sort_by_cached_key(|m| (crate::mixes::rank(&m.uri), m.name.clone()));
+        self.mixes.truncate(24);
     }
 }
 
@@ -347,7 +348,7 @@ pub enum Action {
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
     RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
-    SaveKey, ForgetKey, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, CopyRedirect, Update, InstallUpdate,
+    SaveKey, ForgetKey, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
@@ -527,8 +528,11 @@ pub fn song() -> State {
     let albums = ["Маяк", "Paper Planets", "Снег", "Slow Motion", "Дом у воды", "Neon"].iter().enumerate().map(|(n, name)| card(n + 2, name, false)).collect();
     state.shelves = Shelves { heard, artists, albums, top: state.lists["demo"].tracks[2..7].to_vec(), closed: std::env::args().any(|a| a == "--closed"),
         mixes: ["Daily Mix 1", "Daily Mix 2", "Discover Weekly", "Радар новинок"].iter().enumerate().map(|(n, name)| card(n + 3, name, false)).collect(),
-        fresh: ["Second Moon", "Снег", "Neon", "Маяк"].iter().enumerate().map(|(n, name)| card(n + 4, name, true)).collect(), day: String::new() };
+        fresh: ["Second Moon", "Снег", "Neon", "Маяк"].iter().enumerate().map(|(n, name)| card(n + 4, name, true)).collect(), day: String::new(), seen: 0 };
     state.recent = state.lists["demo"].tracks[7..9].to_vec();
+    // the first steps, to look at them
+    let step = |word: &str| std::env::args().any(|a| a == word);
+    if step("--key") { (state.first, state.no_key) = (true, true); } else if step("--client") { (state.first, state.signed_in) = (true, false); }
     state
 }
 

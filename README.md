@@ -17,7 +17,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 - Edit your playlists: drag and drop, multi-select, duplicate search, undo with Ctrl+Z
 - Your own files: drop music into the window, change its title and cover
 - When a phone or another device plays, Rustify shows its song and controls it, and the skipped parts are jumped over there too
-- Home page: what you listened to lately on any device (Spotify's own mixes too), your playlists, top artists and songs, saved albums, and mixes made for you every day from similar music (the names of your top artists are looked up in Deezer's open catalogue, without any account)
+- Home page: what you listened to lately on any device (Spotify's own mixes too), your playlists, top artists and songs, saved albums, and mixes made for you every day from similar music (the names of your top artists are looked up in Deezer's open catalogue, without any account). Spotify's personal mixes (Daily Mix, Discover Weekly) are found automatically if the regular Spotify is on this computer: only the addresses of the mixes are read from its files
 - "Listening to Rustify" status in Discord, for your own files only or for all music
 - Hotkeys that work over games, pause with a fade, a narrow always-on-top player
 - English and Russian, switched with one button at the top
@@ -31,14 +31,15 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 
 - Windows 10 or 11, 64-bit
 - Spotify Premium
-- Your own Spotify Soloist key and your own app on the [Spotify developer site](https://developer.spotify.com/dashboard). Both are free, and you only create them once
+- Your own Spotify Soloist key from the [Spotify developer site](https://developer.spotify.com/dashboard/soloist), and your own app there or an invitation from a friend who already has Rustify. All of it is free and needed only once
 - The regular Spotify app, if possible: Rustify takes its fonts and icons from there. Without it, built-in replacements are used
 
 ## Installation
 
 1. Download [Rustify-Setup.exe](https://github.com/Midasikkk/Rustify/releases/latest/download/Rustify-Setup.exe) and run it. The program is not signed, so Windows may show a warning: "More info" → "Run anyway". The install window lets you choose the program folder, where cached music is kept, a desktop shortcut and starting with Windows
-2. Paste your Soloist key. It stays on your computer
-3. Create an app on the Spotify site: any name without the word Spotify, redirect URI `http://127.0.0.1:8989/login`, Web API checked. Paste its Client ID and sign in
+2. Press "Open the site", create a Soloist key, copy it and come back: Rustify fills it in by itself. The key stays on your computer
+3. If a friend sent you an invitation, copy the message, come back to Rustify and press "Log in". If not, press "Open the site" and create an app: any name without the word Spotify, redirect URI `http://127.0.0.1:8989/login` (already copied), Web API checked. Copy its Client ID and come back, the login starts by itself
+   You can invite a friend in the settings, on the "App" tab. Spotify allows up to five people for one app
 4. Open Spotify on this computer or on a phone in the same network, press the devices icon and choose Rustify. You only do this once: this is how Spotify lets Rustify play music
 
 When a new version is out, a red line "Update available" appears at the top. Click it and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".

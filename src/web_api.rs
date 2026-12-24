@@ -179,7 +179,7 @@ impl WebApi {
     /// A list that Spotify has made itself, with its first songs as its widget shows them to everybody.
     fn made(&self, uri: &str) -> Option<List> {
         let begin = Instant::now();
-        let page = self.agent.get(format!("{}/embed/playlist/{}", self.outside("https://open.spotify.com"), uri.rsplit(':').next()?)).call().and_then(|mut a| Ok((a.status().as_u16(), a.body_mut().read_to_string()?)));
+        let page = self.agent.get(format!("{}/embed/playlist/{}", self.outside("https://open.spotify.com"), uri.rsplit(':').next()?)).header("Accept-Language", tr!("ru", "en")).call().and_then(|mut a| Ok((a.status().as_u16(), a.body_mut().read_to_string()?)));
         let list = page.as_ref().ok().and_then(|p| mixes::widget(&p.1, uri));
         crate::system::log(&format!("widget {} {} songs {} ms", match &page { Ok(page) => page.0.to_string(), Err(error) => error.to_string() }, list.as_ref().map_or(0, |l| l.tracks.len()), begin.elapsed().as_millis()));
         let mut list = list?;
@@ -240,9 +240,19 @@ impl WebApi {
     fn public(&self, uri: &str) -> Option<Card> {
         let open = self.outside("https://open.spotify.com");
         let page = format!("https://open.spotify.com/{}", uri.trim_start_matches("spotify:").replace(':', "/"));
-        let text = self.agent.get(format!("{open}/oembed?url={}", encode(&page))).call().ok()?.body_mut().read_to_string().ok()?;
+        let text = self.agent.get(format!("{open}/oembed?url={}", encode(&page))).header("Accept-Language", tr!("ru", "en")).call().ok()?.body_mut().read_to_string().ok()?;
         let about: Value = serde_json::from_str(&text).ok()?;
         about["title"].is_string().then(|| Card { uri: uri.into(), name: words(&about["title"]), cover: words(&about["thumbnail_url"]), round: uri.contains(":artist:"), ..Default::default() })
+    }
+    /// The mixes that the normal Spotify has shown on this computer, without the `known` ones, and up to when its files were read.
+    pub fn remembered(&self, user: &str, since: u64, known: &[String]) -> (Vec<Card>, u64) {
+        let (ids, seen) = mixes::remembered(user, since);
+        let mut new: Vec<String> = ids.into_iter().map(|id| format!("spotify:playlist:{id}")).filter(|uri| !known.contains(uri)).collect();
+        new.sort_by_key(|uri| mixes::rank(uri));
+        new.truncate(36); // more are not shown anyway
+        let cards: Vec<Card> = mixes::together(&new, |uri| self.public(uri)).into_iter().flatten().collect();
+        let seen = if cards.is_empty() && !new.is_empty() { since } else { seen }; // no connection: once more the next time
+        (cards, seen)
     }
     /// The artists and songs of the last weeks, and the saved albums.
     pub fn shelves(&self) -> Answer<Shelves> {
@@ -628,6 +638,19 @@ pub mod real {
         made["uri"].as_str().unwrap().into()
     }
     pub fn gone(api: &WebApi, uri: &str) { api.call("DELETE", &format!("/me/library?uris={}", encode(uri)), None).unwrap(); }
+
+    /// Without the account: what the home page shows on this computer after the normal Spotify was used here.
+    #[test]
+    #[ignore]
+    fn mixes_come_from_the_normal_spotify() {
+        let me: Card = serde_json::from_slice(&std::fs::read("data/lists/me").unwrap()).unwrap();
+        let api = WebApi::at("https://api.spotify.com/v1", "https://accounts.spotify.com", "", "", |_| ());
+        let begin = Instant::now();
+        let (cards, _) = api.remembered(&me.uri, 0, &[]);
+        let mut shelves = Shelves::default();
+        for card in &cards { shelves.keep_mix(card); }
+        println!("{} with a name in {} ms, shown: {:?}, without a cover: {}", cards.len(), begin.elapsed().as_millis(), shelves.mixes.iter().map(|m| &m.name).collect::<Vec<_>>(), shelves.mixes.iter().filter(|m| m.cover.is_empty()).count());
+    }
 
     /// Without the account: only the public page.
     #[test]

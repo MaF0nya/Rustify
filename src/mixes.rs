@@ -10,6 +10,39 @@ pub const NEW: &str = "rustify:mix:new";
 /// Whether Spotify has made this list for one listener: the daily mixes, the radios, Discover Weekly.
 pub fn is_made(uri: &str) -> bool { ["spotify:playlist:37i9dQZF1E", "spotify:playlist:37i9dQZEVX"].iter().any(|start| uri.starts_with(start)) }
 
+/// The ones that Spotify's home page offers, in the order in which they are shown here: the daily mixes, daylist, Discover Weekly and Release Radar, the repeated songs, the moods, the genres.
+const OFFERED: [&str; 6] = ["37i9dQZF1E3", "37i9dQZF1EP", "37i9dQZEVX", "37i9dQZF1Ep", "37i9dQZF1EV", "37i9dQZF1EQ"];
+/// The radios stand before the genres: they are only here if they were played or pasted.
+pub fn rank(uri: &str) -> usize { let id = uri.rsplit(':').next().unwrap_or(""); OFFERED.iter().position(|start| id.starts_with(start)).map_or(9, |n| n * 2) }
+
+/// The addresses of the offered mixes in the bytes of a file.
+fn offered(bytes: &[u8]) -> Vec<String> {
+    let mut ids: Vec<String> = bytes.windows(22).filter(|w| w.starts_with(b"37i9dQZ") && w.iter().all(u8::is_ascii_alphanumeric)).filter_map(|w| std::str::from_utf8(w).ok())
+        .filter(|id| OFFERED.iter().any(|start| id.starts_with(start))).map(str::to_string).collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// The mixes that the normal Spotify has shown this user on this computer: it remembers them in its own files, of which only these addresses are read.
+/// Only files that are newer than `since` (seconds) are looked through; gives back also the time of the newest one.
+pub fn remembered(user: &str, since: u64) -> (Vec<String>, u64) {
+    let (mut ids, mut newest) = (Vec::new(), since);
+    if user.contains(['/', '\\', '.']) { return (ids, newest); }
+    for (variable, place) in [("LOCALAPPDATA", "Spotify"), ("APPDATA", "Spotify"), ("LOCALAPPDATA", "Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/LocalState/Spotify")] {
+        let folder = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_default()).join(place).join("Users").join(format!("{user}-user")).join("primary.ldb");
+        for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Some(time) = file.metadata().ok().and_then(|m| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs()).filter(|t| *t > since) else { continue };
+            let Ok(bytes) = std::fs::read(file.path()) else { continue };
+            newest = newest.max(time);
+            ids.extend(offered(&bytes));
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    (ids, newest)
+}
+
 /// The address of a list or an artist that was copied in Spotify: https://open.spotify.com/intl-ru/playlist/ID?si=… or spotify:playlist:ID.
 pub fn from_link(words: &str) -> Option<String> {
     let words = words.trim();
@@ -79,6 +112,27 @@ mod tests {
         for link in [format!("https://open.spotify.com/playlist/{id}?si=abc"), format!(" https://open.spotify.com/intl-ru/playlist/{id} "), format!("spotify:playlist:{id}")] { assert_eq!(from_link(&link), list); }
         for other in ["daft punk", "https://open.spotify.com/track/37i9dQZF1E35inxxG3M2aK", "https://open.spotify.com/playlist/../me", "spotify:"] { assert_eq!(from_link(other), None); }
         assert!(is_made(&list.unwrap()) && !is_made("spotify:playlist:6QGekVBdjNUsEBMd6qrxdV"));
+    }
+
+    #[test]
+    fn mixes_are_found_in_files() {
+        let bytes = b"\x00spotify:playlist:37i9dQZF1E35inxxG3M2aK\x01x37i9dQZEVXcJZyENOWUFo7\xff37i9dQZF1E4oJSdHZrVjxD 37i9dQZF1E35inxxG3M2aK 37i9dQZF1E3short";
+        assert_eq!(offered(bytes), ["37i9dQZEVXcJZyENOWUFo7", "37i9dQZF1E35inxxG3M2aK"]);
+        let mut shelves = Shelves::default();
+        for (id, name) in [("37i9dQZF1EQx", "Trap Mix"), ("37i9dQZF1E4x", "A Radio"), ("37i9dQZEVXbx", "Top 50 - Global"), ("37i9dQZF1E3b", "Daily Mix 2"), ("37i9dQZF1E3a", "Daily Mix 1"), ("37i9dQZF1EPx", "daylist")] { shelves.keep_mix(&Card { uri: format!("spotify:playlist:{id}"), name: name.into(), ..Default::default() }); }
+        assert_eq!(shelves.mixes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Daily Mix 1", "Daily Mix 2", "daylist", "A Radio", "Trap Mix"]);
+    }
+
+    /// Reads what the normal Spotify remembers here: cargo test -- --ignored --nocapture spotify_remembers
+    #[test]
+    #[ignore]
+    fn spotify_remembers() {
+        let me: Card = serde_json::from_slice(&std::fs::read("data/lists/me").unwrap()).unwrap();
+        let begin = std::time::Instant::now();
+        let (ids, newest) = remembered(&me.uri, 0);
+        println!("{} mixes in {} ms", ids.len(), begin.elapsed().as_millis());
+        let begin = std::time::Instant::now();
+        println!("again: {} in {} ms", remembered(&me.uri, newest).0.len(), begin.elapsed().as_millis());
     }
 
     #[test]

@@ -114,7 +114,12 @@ pub fn copy(text: &str) {
     }
 }
 
+/// Whether a password manager has copied it.
+pub fn copied_secretly() -> bool { unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))).is_ok() } }
+
 pub fn paste() -> String {
+    #[cfg(feature = "demo")]
+    if let Ok(words) = std::env::var("RUSTIFY_COPIED") { return words; } // the trials leave the real clipboard alone
     unsafe {
         if OpenClipboard(None).is_err() { return String::new(); }
         let text = GetClipboardData(TEXT).ok().map(|data| {

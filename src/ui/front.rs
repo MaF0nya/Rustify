@@ -213,7 +213,7 @@ fn step(ui: &Ui, number: u8, title: &str, words: &str) -> f32 {
 /// Soloist has no key yet.
 pub fn key(ui: &Ui) {
     let c = columns(ui.s);
-    let y = step(ui, 1, tr!("Ключ для звука", "A key for the sound"), tr!("Музыку играет движок самого Spotify. Ему нужен твой личный ключ, а аккаунту Premium. Открой сайт Spotify для разработчиков, войди, выбери Spotify Soloist API Key, создай ключ и вставь его сюда. Никому его не показывай.", "The music is played by Spotify's own engine. It needs your personal key and a Premium account. Open the Spotify developer site, log in, choose Spotify Soloist API Key, create a key and paste it here. Don't show it to anyone."));
+    let y = step(ui, 1, tr!("Ключ для звука", "A key for the sound"), tr!("Музыку играет движок самого Spotify. Ему нужен твой личный ключ, а аккаунту Premium. Нажми «Открыть сайт», войди в свой Spotify, создай ключ, скопируй его и вернись сюда: Rustify подставит его сам. Никому его не показывай.", "The music is played by Spotify's own engine. It needs your personal key and a Premium account. Press \"Open the site\", log in to your Spotify, create a key, copy it and come back: Rustify fills it in by itself. Don't show it to anyone."));
     field(ui, Field::Key, rect(c.left, y + 20.0, c.right - c.left, 44.0), tr!("Ключ Soloist", "Soloist key"));
     let next = pill(ui, tr!("Дальше", "Next"), c.right, y + 80.0, true, Action::SaveKey);
     pill(ui, tr!("Открыть сайт", "Open the site"), next, y + 80.0, false, Action::Dashboard);
@@ -235,9 +235,10 @@ pub fn pair(ui: &Ui) {
 pub fn welcome(ui: &Ui) {
     let c = columns(ui.s);
     let wide = c.right - c.left;
-    let y = step(ui, 2, tr!("Вход в Spotify", "Log in to Spotify"), tr!("Плейлисты и поиск Rustify берёт через твоё личное приложение Spotify. Создай его на сайте Spotify для разработчиков: имя любое без слова Spotify, адрес возврата (Redirect URI) http://127.0.0.1:8989/login, галочка Web API. Потом вставь сюда его Client ID и нажми «Войти», откроется браузер.", "Rustify gets playlists and search through your own Spotify app. Create it on the Spotify developer site: any name without the word Spotify, Redirect URI http://127.0.0.1:8989/login, Web API checked. Then paste its Client ID here and press \"Log in\", the browser will open."));
+    let words = if ui.s.typed(Field::Client).trim().len() == 32 { tr!("Client ID уже на месте. Осталось нажать «Войти»: откроется браузер, согласись там и вернись сюда.", "The Client ID is already here. Just press \"Log in\": the browser opens, agree there and come back.") }
+        else { tr!("Плейлисты и поиск Rustify берёт через личное приложение Spotify. Если друг прислал приглашение, скопируй его сообщение и вернись сюда. Если нет, нажми «Открыть сайт»: имя впиши любое без слова Spotify, в Redirect URI вставь адрес, он уже скопирован, и поставь галочку Web API. Потом скопируй Client ID и вернись, вход начнётся сам.", "Rustify gets playlists and search through a personal Spotify app. If a friend sent you an invitation, copy the message and come back. If not, press \"Open the site\": enter any name without the word Spotify, paste the address into Redirect URI, it is already copied, and check Web API. Then copy the Client ID and come back, the login starts by itself.") };
+    let y = step(ui, 2, tr!("Вход в Spotify", "Log in to Spotify"), words);
     field(ui, Field::Client, rect(c.left, y + 20.0, wide, 44.0), "Client ID");
     let next = pill(ui, tr!("Войти", "Log in"), c.right, y + 80.0, true, Action::SignIn);
-    let next = pill(ui, tr!("Открыть сайт", "Open the site"), next, y + 80.0, false, Action::Dashboard);
-    pill(ui, tr!("Скопировать адрес", "Copy address"), next, y + 80.0, false, Action::CopyRedirect);
+    pill(ui, tr!("Открыть сайт", "Open the site"), next, y + 80.0, false, Action::Dashboard);
 }

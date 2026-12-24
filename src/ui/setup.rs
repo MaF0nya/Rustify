@@ -174,5 +174,9 @@ fn program(page: &mut Page) {
     page.y += 6.0;
     page.note(if all { tr!("Чтобы статус был один, открой в настройках Discord подключённый Spotify и выключи его показ в статусе", "To have just one status, open the connected Spotify in Discord's settings and turn off showing it as your status") } else { tr!("Остальную музыку показывает сам Spotify, если он подключён к Discord", "Spotify itself shows the other music if it is connected to Discord") });
     page.y += 12.0;
+    page.head(tr!("Друзья", "Friends"));
+    page.note(tr!("По приглашению другу не нужно создавать своё приложение Spotify. Так можно позвать до пяти человек", "With an invitation a friend doesn't have to create a Spotify app. You can invite up to five people"));
+    page.button(tr!("Пригласить друга", "Invite a friend"), Action::Invite);
+    page.y += 16.0;
     page.note(&format!("Rustify {}", crate::update::MINE));
 }
