@@ -273,6 +273,18 @@ impl Line {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Page { #[default] Home, Search, List(String), Artist(String), Setup, Profile }
 
+/// What Rustify opens with: the home page, the last playlist, or a page that the user has chosen, with its name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Start { #[default] Home, Last, At(Page, String) }
+impl Start {
+    pub fn at(page: Page, name: &str) -> Start { if page == Page::Home { Start::Home } else { Start::At(page, name.split(|c: char| c.is_control() || c == ' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")) } }
+    pub fn key(&self) -> &str { match self { Start::Last => "last", Start::At(Page::List(uri) | Page::Artist(uri), _) => uri, Start::At(Page::Search, _) => "search", Start::At(Page::Profile, _) => "profile", _ => "home" } }
+    pub fn parse(key: &str) -> Start {
+        let page = match key { "last" => return Start::Last, "search" => Page::Search, "profile" => Page::Profile, _ if key.contains(":artist:") => Page::Artist(key.into()), _ if key == LIKED || key.contains(':') => Page::List(key.into()), _ => return Start::Home };
+        Start::At(page, String::new())
+    }
+}
+
 /// What moves around the cover with the music: nothing, a ring as in the videos of NCS, or a light from the edge of the disc.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Around { None, Ring, #[default] Glow }
@@ -308,7 +320,7 @@ pub const FADE: u16 = 3000; // the longest pause that fades, in milliseconds
 /// What the page with the settings shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Setup {
-    pub tab: Tab, pub quality: u8, pub fade: u16, pub theme: String, pub themes: Vec<(String, crate::theme::Theme)>, pub autostart: bool, pub discord_all: bool,
+    pub tab: Tab, pub quality: u8, pub fade: u16, pub theme: String, pub themes: Vec<(String, crate::theme::Theme)>, pub autostart: bool, pub discord_all: bool, pub start: Start,
     pub keys: [Option<Combo>; 6], pub taken: [bool; 6], pub waits: Option<usize>, // which of them another program has; for which one new keys are awaited
 }
 
@@ -384,7 +396,7 @@ pub enum Action {
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
-    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
+    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, StartWith(Start), PickStart, KeepStart, DropStart, MovePick, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
@@ -431,6 +443,7 @@ pub struct State {
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
     pub busy: bool, pub unfound: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
+    pub picking: bool, pub pick_at: Option<(f32, f32)>, // the user looks for the page that Rustify shall open with; where the little window for it was moved to
     pub first: bool, pub no_key: bool, pub unpaired: bool, pub site: bool, pub refused: bool, pub guest: bool, pub hello: Option<f32>, // the first start: what Soloist still needs; a page of Spotify's site was opened for the step; the account is not allowed to use the Spotify app; that app belongs to a friend; how many seconds the greeting has lasted
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
     pub install: Option<Install>, // the window is the one of the installation
@@ -451,6 +464,18 @@ impl State {
     /// The steps of the first start have the whole window for themselves.
     pub fn starting(&self) -> bool { self.first && (self.no_key || !self.signed_in || self.unpaired) && !self.mini && !self.cinema }
     pub fn list(&self) -> Option<&List> { if let Page::List(uri) = &self.page { self.lists.get(uri) } else { None } }
+    /// What the open page is called; empty while it is not known yet.
+    pub fn page_name(&self) -> &str { self.name_of(&self.page) }
+    pub fn name_of<'a>(&'a self, page: &Page) -> &'a str {
+        let card = |uri: &str| self.cards.iter().chain(&self.shelves.heard).chain(&self.shelves.albums).chain(&self.shelves.artists).find(|c| c.uri == uri).map_or("", |c| c.name.as_str());
+        match page {
+            Page::Home => tr!("Главная", "Home"), Page::Search => tr!("Поиск", "Search"), Page::Setup => tr!("Настройки", "Settings"), Page::Profile => tr!("Профиль", "Profile"),
+            Page::List(uri) if uri == LIKED => tr!("Любимые треки", "Liked Songs"),
+            Page::List(uri) if uri == crate::own::OWN => tr!("Локальные треки", "Local tracks"),
+            Page::List(uri) => self.lists.get(uri).map(|l| l.title()).filter(|n| !n.is_empty()).unwrap_or_else(|| card(uri)),
+            Page::Artist(uri) => self.artists.get(uri).map(|a| a.0.name.as_str()).filter(|n| !n.is_empty()).unwrap_or_else(|| card(uri)),
+        }
+    }
     /// The name of somebody who has added a song.
     pub fn person(&self, id: &str) -> &str {
         let named = self.people.get(id).map(String::as_str).or_else(|| self.lists.values().flat_map(|l| &l.people).find(|p| p.uri == id).map(|p| p.name.as_str()));
