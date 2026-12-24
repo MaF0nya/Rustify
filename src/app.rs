@@ -563,7 +563,7 @@ impl App {
 
     /// Spotify can fail to send the music. In the beginning of a song Soloist says that it waits, later it goes on counting in silence.
     fn watch_sound(&mut self) {
-        let here = self.state.now.playing && (self.active || self.demo.is_some()) && self.state.away.is_none() && self.file.is_none() && self.start_uri.is_none() && self.fade.is_none() && self.state.now.volume > 0;
+        let here = self.state.now.playing && (self.active || self.demo.is_some()) && self.state.away.is_none() && self.file.is_none() && self.fade.is_none() && self.state.now.volume > 0;
         if !here { return self.sounds(); }
         if self.measured.elapsed() < Duration::from_secs(1) { return; }
         self.measured = Instant::now();
