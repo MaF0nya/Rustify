@@ -1753,7 +1753,7 @@ impl App {
     pub fn press(&mut self) {
         self.pressed = self.under();
         if self.state.setup.waits.is_some() && !matches!(self.pressed, Some(Action::Rebind(_))) { self.rebind(None); }
-        if self.pressed == Some(Action::MovePick) { let area = ui::front::pick_area(&self.state); (self.pressed, self.grip) = (None, Some((self.state.mouse.0 - area.x, self.state.mouse.1 - area.y))); return; }
+        if self.pressed == Some(Action::MovePick) { let area = ui::front::pick_area(&self.state, &self.assets); (self.pressed, self.grip) = (None, Some((self.state.mouse.0 - area.center().0, self.state.mouse.1 - area.y))); return; }
         let row = ui::under(&self.state).into_iter().find(|a| matches!(a, Action::Row(_) | Action::QueueRow(_)));
         let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
         if let Some(Action::Row(n)) = row && (down(VK_CONTROL) || down(VK_SHIFT)) { self.pressed = None; return self.choose_row(n, down(VK_CONTROL), down(VK_SHIFT)); }
