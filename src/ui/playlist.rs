@@ -104,6 +104,9 @@ pub fn draw(ui: &Ui) {
     if head > TOP { d.clipped(rows, paint) } else { d.faded(rows, 32.0, 0.0, false, paint) }
 }
 
+/// The number that is shown at a row: the home page has two lists of songs, and each begins with 1.
+fn number_of(state: &State, n: usize) -> usize { let top = state.shelves.top.len(); if state.page == Page::Home && n >= top { n - top + 1 } else { n + 1 } }
+
 pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) {
     let (d, c) = (ui.d, columns(ui.s));
     let area = rect(c.left, y, c.right - c.left, ROW);
@@ -123,7 +126,7 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
         ui.hit(Rect::around(number, 28.0, 28.0).cut(seen), Action::PlayRow(n));
     }
     if playing && ui.s.now.playing { if button < 0.5 { ui.bars.set(Some((number, seen))); } }
-    else if button < 1.0 { d.text_at(&(n + 1).to_string(), NAME.even(), rect(c.left - 10.0, y, 39.6, 53.9), if playing { ui.accent() } else { ui.dim() }.fade(1.0 - button), Align::Right); }
+    else if button < 1.0 { d.text_at(&(number_of(ui.s, n)).to_string(), NAME.even(), rect(c.left - 10.0, y, 39.6, 53.9), if playing { ui.accent() } else { ui.dim() }.fade(1.0 - button), Align::Right); }
     let quiet = ui.dim().mix(ui.text(), on).fade(pale); // brighter on the lit row
     let cover = rect(82.16, y + 8.0, 40.0, 40.0);
     ui.cover(&track.cover, cover, 4.0);

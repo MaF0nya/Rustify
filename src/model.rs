@@ -64,6 +64,11 @@ pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card { pub uri: String, pub name: String, pub below: String, pub cover: String, pub year: String, pub round: bool, pub mine: String }
 
+/// What the home page shows besides the playlists and the last songs. `heard`: the lists that were played last, on any device, also the ones that Spotify makes for the user.
+/// `closed`: the sign-in is an older one and does not allow to see the artists and songs that are played most.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shelves { pub heard: Vec<Card>, pub artists: Vec<Card>, pub albums: Vec<Card>, pub top: Vec<Track>, pub closed: bool }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
 
@@ -361,7 +366,7 @@ pub struct State {
     pub width: f32, pub height: f32, pub mini: bool, pub cinema: bool, // the window in units
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
     pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>,
-    pub cards: Vec<Card>, pub recent: Vec<Track>, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
+    pub cards: Vec<Card>, pub recent: Vec<Track>, pub shelves: Shelves, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
     pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub away: Option<String>, pub tier: String,
     // away: another device plays what is shown; its name, empty until it is known
     pub line: Vec<Track>, // what the user has put in between here
@@ -395,7 +400,7 @@ impl State {
     pub fn typed(&self, field: Field) -> &str { self.inputs.get(&field).map_or("", |i| i.text.as_str()) }
     /// The track in the `n`-th row of the page.
     pub fn track_at(&self, n: usize) -> Option<&Track> {
-        match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home => self.recent.get(n), Page::Artist(_) | Page::Setup => None }
+        match &self.page { Page::List(_) => self.list()?.tracks.get(*self.rows.get(n)?), Page::Search => self.found.tracks.get(n), Page::Home => self.shelves.top.iter().chain(&self.recent).nth(n), Page::Artist(_) | Page::Setup => None }
     }
     /// Whether the right column shows where the carried songs can be put.
     pub fn takes(&self) -> bool { self.side != Side::Queue && self.carry.as_ref().is_some_and(|c| c.from.is_none()) }
@@ -506,6 +511,12 @@ pub fn song() -> State {
     state.busy = false;
     state.parts = Parts { marks: vec![14_000, 31_000, 52_000, 68_500, 90_000, 111_000], loud: (0..129).map(|s| (120.0 + 60.0 * ((s / 17 % 2) as f32) + 50.0 * (s as f32 * 1.7).sin()) as u8).collect() };
     state.cuts = vec![(68_500, 90_000)];
+    let card = |n: usize, name: &str, round: bool| { let track = &state.lists["demo"].tracks[n]; Card { uri: format!("demo:card{n}{round}"), name: name.into(), below: if round { String::new() } else { track.artist_names() }, cover: track.cover.clone(), round, ..Default::default() } };
+    let heard = [(0, "Открытия недели"), (2, "Микс дня 1"), (3, "Paper Planets, радио"), (4, "Ночная дорога"), (5, "Для пробежки"), (6, "Тихий час")].iter().map(|(n, name)| card(*n, name, false)).chain([Card { uri: LIKED.into(), ..Default::default() }]).collect();
+    let artists = ["Северный ветер", "Low Tide", "Тихий час", "Mira", "Second Moon"].iter().enumerate().map(|(n, name)| card(n + 2, name, true)).collect();
+    let albums = ["Маяк", "Paper Planets", "Снег", "Slow Motion", "Дом у воды", "Neon"].iter().enumerate().map(|(n, name)| card(n + 2, name, false)).collect();
+    state.shelves = Shelves { heard, artists, albums, top: state.lists["demo"].tracks[2..7].to_vec(), closed: std::env::args().any(|a| a == "--closed") };
+    state.recent = state.lists["demo"].tracks[7..9].to_vec();
     state
 }
 

@@ -64,18 +64,24 @@ impl App {
             std::thread::sleep(Duration::from_millis(*wait));
             if checks.load(Ordering::Relaxed) != number { return; }
             let Ok(there) = api.player(&own) else { return };
-            if there.track.as_ref().is_some_and(|t| n + 1 == waits.len() || !left.contains(&t.uri)) { return post.send(Event::There(Box::new(there))); }
+            if there.track.as_ref().is_some_and(|t| !left.contains(&t.uri)) || n + 1 == waits.len() { return post.send(Event::There(Box::new(there))); }
         });
     }
 
     pub(super) fn there(&mut self, mut there: Box<Playback>) {
         if self.state.away.is_none() || there.active { return; }
+        // the other device has taken the song and stays silent, as a Spotify that was closed a moment ago: then it plays here
+        if self.begun && !there.playing {
+            self.begun = false;
+            self.here();
+            return self.start(self.state.now.context.clone(), self.start_uri.clone(), 0);
+        }
         there.tier = self.state.tier.clone();
         let mut left = std::mem::take(&mut self.left);
         left.retain(|uri| there.track.as_ref().is_some_and(|t| t.uri != *uri));
         self.heard(Heard::Playback(there));
         self.left = left; // Soloist can still be behind
-        self.sure = Some(Instant::now());
+        self.sure = self.state.now.track.is_some().then(Instant::now);
     }
 
     /// Asks for the devices. Spotify's list can be a moment behind: then once more.

@@ -8,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()
-asked, gone, volume, there, at = [], False, 40, None, None  # at: when its song has begun; there: the song that Spotify itself names
+last = (None, False, 0)  # what was told last: its number, whether it plays, and where
+asked, gone, volume, there, at, silent = [], False, 40, None, None, False  # silent: takes everything and plays nothing; at: when its song has begun; there: the song that Spotify itself names
 
 
 def song(n): return {"uri": f"demo:{n}", "name": f"Song {n}", "duration_ms": 200000}
@@ -21,7 +22,8 @@ class Spotify(BaseHTTPRequestHandler):
         if path == "/api/token": code, out = 200, json.dumps({"access_token": "a", "expires_in": 3600}).encode()
         elif path == "/me/player/devices": code, out = 200, json.dumps({"devices": [{"id": "pc", "name": "Rustify", "type": "Computer", "is_active": False, "supports_volume": True, "volume_percent": 100}, {"id": "ph", "name": "iPhone", "type": "Smartphone", "is_active": not gone, "supports_volume": volume is not None, "volume_percent": volume}]}).encode()
         elif path == "/me/player":
-            if there is not None: code, out = 200, json.dumps({"device": {"id": "ph"}, "is_playing": True, "progress_ms": 30000 if at is None else int((time.time() - at) * 1000), "item": song(there), "context": {"uri": "demo"}}).encode()
+            now = there if there is not None else last[0]
+            if now is not None and not silent: code, out = 200, json.dumps({"device": {"id": "ph"}, "is_playing": there is not None or last[1], "progress_ms": (30000 if there is not None else last[2]) if at is None else int((time.time() - at) * 1000), "item": song(now), "context": {"uri": "demo"}}).encode()
         elif path.startswith("/me/player"):
             asked.append(f"{self.command} {path.split('device_id=')[0]}{'HERE' if 'device_id=' in path else ''} {body}".strip())
             if gone and "device_id=" not in path: code = 404
@@ -43,6 +45,8 @@ def tell(kind, **more):
 
 
 def plays(n, ms, playing=True, active=False):
+    global last
+    last = (n, playing, ms)
     tell("playback_state", status="playing" if playing else "paused", item={"uri": f"demo:{n}", "decorations": {"identity": {"name": f"Song {n}"}, "playback": {"duration_ms": 200000}}}, context={"uri": "demo"},
          position={"position_ms": ms, "timestamp_ms": time.time() * 1000, "speed": 1.0 if playing else 0.0}, volume=100, is_active=active, options={"shuffle": False, "repeat": "off"})
 
@@ -89,6 +93,8 @@ try:
     gone = True; plays(7, 61000, playing=False); press("click:690,370"); time.sleep(0.6)
     expect("the phone is gone: it plays here", ["PUT /me/player/play", 'PUT /me/player/play?HERE {"context_uri":"demo","offset":{"uri":"demo:7"},"position_ms":61000}'])
     plays(7, 61000, active=True); time.sleep(0.6); press(f"shot:{OUT}/5.png")
+    gone = False; plays(5, 0); time.sleep(0.6); asked.clear(); silent = True; press("double:200,726"); time.sleep(4); silent = False
+    begin = '{"context_uri":"demo","offset":{"uri":"demo:2"},"position_ms":0}'; expect("the other one stays silent: it plays here", [f"PUT /me/player/play {begin}", f"PUT /me/player/play?HERE {begin}"])
 finally:
     app.kill(); app.wait()
 print("failed:", failed); sys.exit(failed > 0)

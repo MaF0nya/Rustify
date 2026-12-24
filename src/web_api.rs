@@ -23,7 +23,7 @@ impl std::fmt::Display for ApiError {
 }
 type Answer<T> = std::result::Result<T, ApiError>;
 
-pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-modify-public playlist-modify-private user-read-recently-played user-follow-read";
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-modify-public playlist-modify-private user-read-recently-played user-follow-read user-top-read";
 pub const REDIRECT: &str = "http://127.0.0.1:8989/login";
 
 pub fn agent() -> Agent {
@@ -154,13 +154,38 @@ impl WebApi {
     pub fn me(&self) -> Answer<Card> { let me = self.get("/me")?; Ok(Card { name: words(&me["display_name"]), uri: words(&me["id"]), cover: image(&me["images"], 24), ..Default::default() }) }
 
     pub fn playlists(&self) -> Answer<Vec<Card>> { Ok(self.rows("/me/playlists", 50)?.iter().filter(|p| p["uri"].is_string()).map(card).collect()) }
-    pub fn recent(&self) -> Answer<Vec<Track>> {
-        let mut tracks: Vec<Track> = Vec::new();
-        for row in self.get("/me/player/recently-played?limit=30")?["items"].as_array().into_iter().flatten() {
-            let track = track(&row["track"]);
-            if !tracks.iter().any(|t| t.uri == track.uri) { tracks.push(track); }
+    /// The songs that were played last, and the lists they were played from. `known` are lists whose names are known already.
+    pub fn recent(&self, known: &[Card]) -> Answer<(Vec<Track>, Vec<Card>)> {
+        let (mut tracks, mut heard): (Vec<Track>, Vec<Card>) = Default::default();
+        for row in self.get("/me/player/recently-played?limit=50")?["items"].as_array().into_iter().flatten() {
+            let (track, uri) = (track(&row["track"]), words(&row["context"]["uri"]));
+            let uri = if uri.ends_with(":collection") { LIKED.to_string() } else { uri };
+            if heard.len() < 8 && (uri == LIKED || can_start(&uri) && !uri.is_empty()) && !heard.iter().any(|c| c.uri == uri) {
+                let card = known.iter().find(|c| c.uri == uri).cloned().or_else(|| match uri.as_str() {
+                    LIKED => Some(Card { uri: uri.clone(), ..Default::default() }),
+                    _ if track.album.uri == uri => Some(Card { uri: uri.clone(), name: track.album.name.clone(), cover: track.cover_large.clone(), ..Default::default() }),
+                    _ => self.public(&uri),
+                });
+                heard.extend(card);
+            }
+            if tracks.len() < 30 && !tracks.iter().any(|t| t.uri == track.uri) { tracks.push(track); }
         }
-        Ok(tracks)
+        Ok((tracks, heard))
+    }
+    /// The name and the cover as everybody can see them: Spotify tells other programs nothing else about the lists it has made itself.
+    fn public(&self, uri: &str) -> Option<Card> {
+        let open = if self.base.starts_with("https://api.spotify.com") { "https://open.spotify.com" } else { &self.base };
+        let page = format!("https://open.spotify.com/{}", uri.trim_start_matches("spotify:").replace(':', "/"));
+        let text = self.agent.get(format!("{open}/oembed?url={}", encode(&page))).call().ok()?.body_mut().read_to_string().ok()?;
+        let about: Value = serde_json::from_str(&text).ok()?;
+        about["title"].is_string().then(|| Card { uri: uri.into(), name: words(&about["title"]), cover: words(&about["thumbnail_url"]), round: uri.contains(":artist:"), ..Default::default() })
+    }
+    /// The artists and songs of the last weeks, and the saved albums.
+    pub fn shelves(&self) -> Answer<Shelves> {
+        let albums = self.get("/me/albums?limit=50")?["items"].as_array().into_iter().flatten().map(|a| card(&a["album"])).collect();
+        let artists = match self.get("/me/top/artists?time_range=short_term&limit=12") { Err(ApiError::Http(403, _)) => return Ok(Shelves { albums, closed: true, ..Default::default() }), answer => answer? };
+        let top = self.get("/me/top/tracks?time_range=short_term&limit=10")?;
+        Ok(Shelves { albums, artists: artists["items"].as_array().into_iter().flatten().map(card).collect(), top: top["items"].as_array().into_iter().flatten().map(track).collect(), ..Default::default() })
     }
 
     /// A playlist, an album or `liked`. `old` is what is kept on the disk: it is given back while the snapshot is the same.
@@ -434,6 +459,24 @@ mod tests {
         api.play("spotify:playlist:p", None, 0, "").unwrap();
         assert_eq!(log.lock().unwrap()[1..].iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["PUT /me/player/play", "PUT /me/player/pause", "POST /me/player/next", "POST /me/player/previous", "PUT /me/player/seek?position_ms=7", "PUT /me/player/volume?volume_percent=40",
             "PUT /me/player/shuffle?state=true", "PUT /me/player/repeat?state=context", "POST /me/player/queue?uri=spotify%3Atrack%3At", r#"PUT /me/player/play {"context_uri":"spotify:playlist:p"}"#]);
+    }
+
+    #[test]
+    fn the_home_page_names_what_was_played_last() {
+        let (api, log, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else if p.contains("oembed") { ok(r#"{"title":"Discover Weekly","thumbnail_url":"c"}"#) } else if p.contains("/top/") { (403, String::new(), r#"{"error":{"message":"Insufficient client scope"}}"#.into()) }
+            else if p.contains("/albums") { ok(r#"{"items":[{"album":{"uri":"spotify:album:z","name":"Z","type":"album"}}]}"#) }
+            else {
+                let row = |song: &str, context: Value| json!({ "track": { "uri": song, "name": song, "album": { "uri": "spotify:album:a", "name": "A" } }, "context": context });
+                let from = |uri: &str| json!({ "uri": uri });
+                ok(json!({ "items": [row("1", from("spotify:playlist:mix")), row("2", from("spotify:playlist:mix")), row("1", from("spotify:album:a")), row("3", from("spotify:user:me:collection")), row("4", Value::Null), row("5", from("spotify:playlist:own"))] }).to_string())
+            });
+        let own = Card { uri: "spotify:playlist:own".into(), name: "Own".into(), ..Default::default() };
+        let (tracks, heard) = api.recent(&[own]).unwrap();
+        assert_eq!(tracks.iter().map(|t| t.uri.as_str()).collect::<String>(), "12345");
+        assert_eq!(heard.iter().map(|c| (c.uri.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("spotify:playlist:mix", "Discover Weekly"), ("spotify:album:a", "A"), (LIKED, ""), ("spotify:playlist:own", "Own")]);
+        assert_eq!(log.lock().unwrap().iter().filter(|l| l.contains("oembed")).count(), 1);
+        let shelves = api.shelves().unwrap();
+        assert!(shelves.closed && shelves.artists.is_empty() && shelves.albums[0].name == "Z");
     }
 
     #[test]

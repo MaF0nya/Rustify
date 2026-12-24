@@ -23,9 +23,36 @@ impl Flow<'_, '_> {
         self.y += 40.0;
     }
 
-    fn cards(&mut self, cards: &[Card]) {
+    /// Small ones, several in a line: a cover, the name, and under the mouse a button that plays it at once.
+    fn tiles(&mut self, cards: &[Card]) {
         let (d, c) = (self.ui.d, columns(self.ui.s));
-        let across = (((c.right - c.left + 16.0) / 156.0).floor() as usize).max(2);
+        let across = (((c.right - c.left) / 210.0).floor() as usize).clamp(2, 4);
+        let wide = (c.right - c.left + 8.0) / across as f32 - 8.0;
+        for line in cards.chunks(across) {
+            if self.sees(48.0) { for (i, card) in line.iter().enumerate() {
+                let area = rect(c.left + i as f32 * (wide + 8.0), self.y, wide, 48.0);
+                let (open, play) = (Action::Open(card.uri.clone()), Action::PlayList(card.uri.clone()));
+                let on = self.ui.on(&open).max(self.ui.on(&play));
+                d.fill(area, 4.0, self.ui.text().fade(0.09));
+                self.ui.glass(area, 4.0, if self.ui.on(&play) > self.ui.on(&open) { &play } else { &open });
+                let cover = rect(area.x, area.y, 48.0, 48.0);
+                if card.uri == LIKED { d.fill(cover, 4.0, Color([0x50, 0x38, 0xa0], 1.0)); d.icon("heart16", cover.center(), 18.0, WHITE); } else { self.ui.cover(&card.cover, cover, 4.0); }
+                let name = if card.uri == LIKED { tr!("Любимые треки", "Liked Songs") } else { &card.name };
+                d.text(name, BODY_BOLD, rect(area.x + 58.0, area.y, wide - 66.0 - 34.0 * on, 48.0), self.ui.text());
+                self.ui.hit(area.cut(self.seen), open);
+                let at = (area.right() - 24.0, area.center().1);
+                if on > 0.0 { d.circle(at, 15.0, self.ui.accent().fade(on)); d.icon("play16", at, 14.0, Color(self.ui.t.sky_bottom, on)); }
+                self.ui.hit(Rect::around(at, 34.0, 34.0).cut(self.seen), play);
+            } }
+            self.y += 56.0;
+        }
+        self.y += 20.0;
+    }
+
+    /// `least`: how wide a card with its gap is at least.
+    fn cards(&mut self, cards: &[Card], least: f32) {
+        let (d, c) = (self.ui.d, columns(self.ui.s));
+        let across = (((c.right - c.left + 16.0) / least).floor() as usize).max(2);
         let wide = (c.right - c.left + 16.0) / across as f32 - 16.0;
         let high = wide + 8.0 + 22.0 + 20.0 + 18.0;
         for line in cards.chunks(across) {
@@ -49,9 +76,10 @@ impl Flow<'_, '_> {
         self.y += 8.0;
     }
 
-    fn tracks(&mut self, tracks: &[Track]) {
+    /// `first`: the number of the first row on this page.
+    fn tracks(&mut self, tracks: &[Track], first: usize) {
         for (n, track) in tracks.iter().enumerate() {
-            if self.sees(playlist::ROW) { playlist::row(self.ui, track, n, self.y, self.seen, &playlist::plain(self.ui.s)); }
+            if self.sees(playlist::ROW) { playlist::row(self.ui, track, first + n, self.y, self.seen, &playlist::plain(self.ui.s)); }
             self.y += playlist::ROW;
         }
         self.y += 20.0;
@@ -66,13 +94,25 @@ fn flow(ui: &Ui, fill: impl FnOnce(&mut Flow)) {
 }
 
 pub fn home(ui: &Ui) {
+    let shelves = &ui.s.shelves;
     flow(ui, |f| {
+        if !shelves.heard.is_empty() { f.head(tr!("Продолжить слушать", "Keep listening"), HEAD); f.tiles(&shelves.heard); }
         f.head(tr!("Плейлисты", "Playlists"), HEAD);
         let mut cards = vec![Card { uri: LIKED.into(), name: tr!("Любимые треки", "Liked Songs").into(), below: ui.s.me.name.clone(), ..Default::default() }];
         if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.title().into(), below: tracks(own.total), cover: own.cover.clone(), ..Default::default() }); }
         cards.extend(ui.s.cards.iter().cloned());
-        f.cards(&cards);
-        if !ui.s.recent.is_empty() { f.head(tr!("Недавно играло", "Recently played"), HEAD); f.tracks(&ui.s.recent); }
+        f.cards(&cards, 156.0);
+        if shelves.closed {
+            f.head(tr!("Любимые исполнители и треки", "Your top artists and songs"), HEAD);
+            f.note(tr!("Чтобы показать их, нужно один раз войти снова", "To see them, log in once more"));
+            let (words, left) = (tr!("Войти", "Log in"), columns(ui.s).left);
+            if f.y > f.seen.y { front::pill(ui, words, left + ui.d.width(words, BODY_BOLD) + 40.0, f.y, true, Action::SignIn); }
+            f.y += 64.0;
+        }
+        if !shelves.artists.is_empty() { f.head(tr!("Твои исполнители", "Your artists"), HEAD); f.cards(&shelves.artists, 116.0); }
+        if !shelves.top.is_empty() { f.head(tr!("Чаще всего за месяц", "Most played this month"), HEAD); f.tracks(&shelves.top, 0); }
+        if !shelves.albums.is_empty() { f.head(tr!("Альбомы", "Albums"), HEAD); f.cards(&shelves.albums, 116.0); }
+        if !ui.s.recent.is_empty() { f.head(tr!("Недавно играло", "Recently played"), HEAD); f.tracks(&ui.s.recent, shelves.top.len()); }
     });
 }
 
@@ -83,9 +123,9 @@ pub fn search(ui: &Ui) {
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
         if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
         if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
-        f.tracks(&found.tracks);
+        f.tracks(&found.tracks, 0);
         if ui.s.add_to.is_some() { return; }
-        for (words, cards) in [(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists)] { if !cards.is_empty() { f.head(words, HEAD); f.cards(cards); } }
+        for (words, cards) in [(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists)] { if !cards.is_empty() { f.head(words, HEAD); f.cards(cards, 156.0); } }
     });
 }
 
@@ -94,6 +134,6 @@ pub fn artist(ui: &Ui, uri: &str) {
     flow(ui, |f| {
         f.head(&card.name, style(Face::Heavy, 32));
         f.head(tr!("Альбомы и синглы", "Albums and singles"), HEAD);
-        f.cards(albums);
+        f.cards(albums, 156.0);
     });
 }
