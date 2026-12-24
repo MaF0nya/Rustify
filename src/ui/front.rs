@@ -285,9 +285,8 @@ pub fn welcome(ui: &Ui) {
         return step(ui, 2, title, &[tr!("Откроется браузер, нажми там «Принимаю»", "The browser opens, press \"Agree\" there"), tr!("Готово, дальше Rustify сам", "Done, Rustify does the rest")], &[Part::Big(tr!("Войти", "Log in"), Action::SignIn)]);
     }
     let lines = [
-        tr!("Открой сайт. Название и описание впиши любые, но без слова Spotify", "Open the site. Enter any name and description, but without the word Spotify"),
-        tr!("В поле Redirect URIs нажми Ctrl+V, адрес уже скопирован, и кнопку Add", "In the Redirect URIs field press Ctrl+V, the address is already copied, then press Add"),
-        tr!("Отметь Web API и сохрани", "Check Web API and save"),
+        tr!("Открой сайт и создай приложение, название любое", "Open the site and create an app, any name will do"),
+        tr!("В поле Redirect URIs нажми Ctrl+V, адрес уже скопирован", "In the Redirect URIs field press Ctrl+V, the address is already copied"),
         tr!("Скопируй Client ID, дальше Rustify сам", "Copy the Client ID, Rustify does the rest"),
     ];
     let parts = if ui.s.site { [Part::Wanted(Field::Client, tr!("Жду, пока ты скопируешь Client ID", "Waiting for you to copy the Client ID")), Part::Big(tr!("Открыть сайт ещё раз", "Open the site again"), Action::Dashboard)] }
