@@ -91,7 +91,7 @@ struct Disc { faces: [Option<Face>; 3], side: u32, view: (bool, bool), around: A
 
 /// What the picture before showed: where it differs from the next one, the change is played.
 #[derive(Clone, PartialEq)]
-struct Seen { cinema: bool, mini: (bool, bool), theme: Theme, english: bool, page: Page, filled: String, first: (bool, bool, bool), start: (bool, bool), song: String, next: String, side: (Side, bool, u8), buttons: (bool, bool, Repeat, bool, bool) }
+struct Seen { cinema: bool, mini: (bool, bool), theme: Theme, english: bool, page: Page, filled: String, step: (u8, [bool; 4]), start: (bool, bool), song: String, next: String, side: (Side, bool, u8), buttons: (bool, bool, Repeat, bool, bool) }
 
 impl App {
     pub fn new(window: HWND, folder: PathBuf, settings: Settings, store: Store, demo: Option<State>) -> Result<App> {
@@ -334,7 +334,7 @@ impl App {
         let s = &self.state;
         let filled = match &s.page { Page::List(uri) => format!("{} {:?} {:?}", s.lists.contains_key(uri), s.order, s.columns), Page::Home => format!("{} {} {} {} {}", s.cards.is_empty(), s.recent.is_empty(), s.shelves.heard.len(), s.shelves.artists.len(), s.shelves.albums.len()), Page::Search => s.found.words.clone(), Page::Artist(uri) => s.artists.contains_key(uri).to_string(), Page::Setup => format!("{:?}", s.setup.tab) };
         let words = match s.lyrics { _ if s.takes() => 9, Lyrics::None => 0, Lyrics::Loading => 1, Lyrics::Missing => 2, _ => 3 };
-        let new = Seen { cinema: s.cinema, mini: (s.mini, s.strip), theme: self.theme.clone(), english: crate::words::english(), page: s.page.clone(), filled, first: (s.no_key, s.signed_in, s.unpaired), start: (s.starting(), s.hello.is_some()), song: s.now.track.as_ref().map_or(String::new(), |t| t.uri.clone()), next: s.next.as_ref().map_or(String::new(), |t| t.uri.clone()),
+        let new = Seen { cinema: s.cinema, mini: (s.mini, s.strip), theme: self.theme.clone(), english: crate::words::english(), page: s.page.clone(), filled, step: s.step(), start: (s.starting(), s.hello.is_some()), song: s.now.track.as_ref().map_or(String::new(), |t| t.uri.clone()), next: s.next.as_ref().map_or(String::new(), |t| t.uri.clone()),
             side: (s.side, s.lyrics_folded, words), buttons: (s.now.playing, s.now.shuffle, s.now.repeat, s.now.saved, s.now.volume == 0) };
         let back = if std::mem::take(&mut self.backward) { -1.0 } else { 1.0 };
         let Some(old) = self.seen.replace(new.clone()) else { return vec![] };
@@ -345,9 +345,11 @@ impl App {
         if old.start.0 != new.start.0 { return vec![(0, Shift { time: 0.6, ..Default::default() }), (1, Shift { time: 0.6, ..Default::default() })]; }
         if old.start.1 != new.start.1 { return vec![(1, Shift { into: (0.0, px(18.0)), time: 0.7, ..Default::default() })]; }
         if old.theme != new.theme || old.english != new.english { let time = if old.theme != new.theme { crate::sky_layer::CHANGE } else { 0.4 }; return (0..7).map(|n| (n, fade(time))).collect(); }
+        let next_step = Shift { out: (px(-46.0), 0.0), into: (px(64.0), 0.0), time: 0.42, still: false };
+        if new.start.0 { return if old.step.0 != new.step.0 { vec![(1, next_step)] } else if old.step != new.step { vec![(1, fade(0.3))] } else { vec![] }; } // nothing else is on the screen
         let mut shifts = Vec::new();
         if old.page != new.page { shifts.extend([(1, Shift { out: (px(-46.0 * back), 0.0), into: (px(64.0 * back), 0.0), time: 0.42, still: false }), (0, fade(0.25))]); }
-        else if old.first != new.first { shifts.push((1, Shift { out: (px(-46.0), 0.0), into: (px(64.0), 0.0), time: 0.42, still: false })); }
+        else if old.step.0 != new.step.0 { shifts.push((1, next_step)); }
         else if old.filled != new.filled || old.song != new.song { shifts.push((1, fade(0.28))); }
         let song = Shift { out: (px(-70.0 * self.toward), 0.0), into: (px(70.0 * self.toward), 0.0), time: 0.6, still: false };
         if old.song != new.song { shifts.push((3, song)); }
@@ -1928,6 +1930,11 @@ impl App {
                 let key = self.state.typed(Field::Key).trim().to_string();
                 if key.is_empty() || key.contains(char::is_whitespace) { return self.say(tr!("Вставь ключ целиком, без пробелов", "Paste the whole key, without spaces")); }
                 self.say(tr!("Записываю ключ и готовлю звук", "Saving the key and getting the sound ready"));
+                #[cfg(feature = "demo")]
+                if self.demo.is_some() { // as Soloist does it: the key is good, and a moment later it says that nobody is signed in
+                    let post = self.post.clone();
+                    std::thread::spawn(move || for heard in [Heard::Key(Ok(())), Heard::Auth { signed_in: false, active: false }] { std::thread::sleep(Duration::from_millis(900)); post.send(Event::Sound(heard)); });
+                }
                 if let Some(sound) = &self.sound { sound.key(key); }
             }
             Action::ForgetKey => { (self.state.no_key, self.state.first, self.state.unpaired) = (true, true, false); if let Some(sound) = &self.sound { sound.key(String::new()); } }

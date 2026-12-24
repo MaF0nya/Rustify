@@ -402,6 +402,12 @@ pub struct State {
 }
 
 impl State {
+    /// Which step of the sign-in is on the screen, 0 for none, and what it looks like. What Soloist still waits for behind a step does not change it.
+    pub fn step(&self) -> (u8, [bool; 4]) {
+        let step = if self.no_key { 1 } else if !self.signed_in { 2 } else if self.unpaired { 3 } else { 0 };
+        let filled = match step { 1 => !self.typed(Field::Key).trim().is_empty(), 2 => self.typed(Field::Client).trim().len() == 32, _ => false };
+        (step, if step == 0 { [false; 4] } else { [self.site, self.refused, self.slow, filled] })
+    }
     /// The steps of the first start have the whole window for themselves.
     pub fn starting(&self) -> bool { self.first && (self.no_key || !self.signed_in || self.unpaired) && !self.mini && !self.cinema }
     pub fn list(&self) -> Option<&List> { if let Page::List(uri) = &self.page { self.lists.get(uri) } else { None } }
@@ -534,7 +540,7 @@ pub fn song() -> State {
     state.recent = state.lists["demo"].tracks[7..9].to_vec();
     // the first steps, to look at them
     let step = |word: &str| std::env::args().any(|a| a == word);
-    if step("--key") { (state.first, state.no_key) = (true, true); } else if step("--invited") { (state.first, state.signed_in) = (true, false); state.inputs.insert(Field::Client, Input::with("0123456789abcdef0123456789abcdef")); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
+    if step("--key") { (state.first, state.no_key, state.signed_in) = (true, true, false); } else if step("--invited") { (state.first, state.signed_in) = (true, false); state.inputs.insert(Field::Client, Input::with("0123456789abcdef0123456789abcdef")); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
     (state.site, state.refused) = (step("--site"), step("--refused")); if step("--photo") { state.me.cover = state.lists["demo"].tracks[0].cover.clone(); }
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
@@ -571,6 +577,20 @@ mod tests {
 
     #[test]
     fn stamps_are_as_spotify_writes_them() { assert_eq!([0, 951_782_400_000, 1_798_043_905_000, 1_798_761_599_999].map(stamp), ["1970-01-01T00:00:00Z", "2000-02-29T00:00:00Z", "2026-12-23T16:38:25Z", "2026-12-31T23:59:59Z"]); }
+
+    #[test]
+    fn a_step_stays_while_soloist_gets_ready_behind_it() {
+        let mut state = State { first: true, no_key: true, ..Default::default() };
+        assert_eq!(state.step().0, 1);
+        state.no_key = false;
+        let second = state.step();
+        state.unpaired = true; // Soloist has started and is not signed in yet
+        assert_eq!((second.0, state.step()), (2, second));
+        state.signed_in = true;
+        assert_eq!(state.step().0, 3);
+        state.unpaired = false;
+        assert_eq!(state.step(), (0, [false; 4]));
+    }
 
     #[test]
     fn combos_in_words() { assert_eq!([(3, 0x20), (6, 0x4c), (0, 0x78), (1, 0x64)].map(combo_words), ["Ctrl+Alt+Пробел", "Ctrl+Shift+L", "F9", "Alt+Num 4"]); }
