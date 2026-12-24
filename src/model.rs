@@ -532,7 +532,7 @@ pub fn song() -> State {
     state.recent = state.lists["demo"].tracks[7..9].to_vec();
     // the first steps, to look at them
     let step = |word: &str| std::env::args().any(|a| a == word);
-    if step("--key") { (state.first, state.no_key) = (true, true); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
+    if step("--key") { (state.first, state.no_key) = (true, true); } else if step("--invited") { (state.first, state.signed_in) = (true, false); state.inputs.insert(Field::Client, Input::with("0123456789abcdef0123456789abcdef")); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
     (state.site, state.refused) = (step("--site"), step("--refused"));
     state
 }
