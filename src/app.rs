@@ -742,6 +742,13 @@ impl App {
     }
 
     /// One line at the bottom for six seconds.
+    /// Whether the user does not know yet that Spotify's limit is used up.
+    fn is_news(&mut self, wait: Duration) -> bool {
+        let (now, before) = (Instant::now(), self.state.limit);
+        self.state.limit = before.max(Some(now + wait));
+        before.is_none_or(|until| until <= now)
+    }
+
     pub fn say(&mut self, words: &str) {
         system::log(words);
         self.state.message = words.into();
@@ -787,8 +794,9 @@ impl App {
             // it did not work: the list is asked for as it is
             if let Event::Changed(uri, Err(_), _) = &event { if let Some(list) = self.state.lists.get_mut(uri) { list.snapshot.clear(); } self.changed.push(uri.clone()); unsafe { SetTimer(Some(self.window), LATER, 3000, None); } }
             if let Event::Edited(uri, answer) = &event { self.edited(uri, answer.as_ref().ok()); }
-            // what did not come is asked for again as soon as its page is opened
+            // what did not come is asked for again as soon as its page is opened, but not when the limit is used up
             match &event {
+                Event::Shelves(Err(ApiError::Quota(_))) | Event::Recent(Err(ApiError::Quota(_))) | Event::Artist(_, Err(ApiError::Quota(_))) | Event::Tops(_, Err(ApiError::Quota(_))) | Event::Followed(Err(ApiError::Quota(_))) | Event::List(_, _, Err(ApiError::Quota(_))) => {}
                 Event::Shelves(Err(_)) => { self.fetched.remove("shelves"); }
                 Event::Recent(Err(_)) => { self.fetched.remove("home"); }
                 Event::Artist(uri, Err(_)) => { self.fetched.remove(uri); }
@@ -797,9 +805,11 @@ impl App {
                 Event::List(uri, _, Err(e)) if !matches!(e, ApiError::Http(403 | 404, _)) && !self.state.lists.contains_key(uri) && self.play_when.as_ref() != Some(uri) => { self.fetched.remove(uri); }
                 Event::Found(Err(_)) => self.state.unfound = true,
                 // a trouble at the very start must not leave the client empty until the next one
-                Event::Me(Err(ApiError::Http(500..=599, _) | ApiError::Quota(_))) | Event::Playlists(Err(ApiError::Http(500..=599, _) | ApiError::Quota(_))) if self.state.cards.is_empty() => unsafe { SetTimer(Some(self.window), RETRY, 60_000, None); },
+                Event::Me(Err(ApiError::Http(500..=599, _))) | Event::Playlists(Err(ApiError::Http(500..=599, _))) if self.state.cards.is_empty() => unsafe { SetTimer(Some(self.window), RETRY, 60_000, None); },
+                Event::Me(Err(ApiError::Quota(wait))) | Event::Playlists(Err(ApiError::Quota(wait))) if self.state.cards.is_empty() => unsafe { SetTimer(Some(self.window), RETRY, (wait.as_millis() as u32).clamp(60_000, i32::MAX as u32), None); },
                 _ => {}
             }
+            let told = matches!(event, Event::Changed(..) | Event::Edited(..) | Event::SignedIn(_)); // the user has done something and must know that it did not work
             match event {
                 Event::Edited(_, Ok(_)) => {}
                 Event::Picture(key, pixels) => if let Some(entry) = self.assets.pictures.borrow_mut().get_mut(&key) { entry.0 = pixels.map_or(Picture::Missing, Picture::Pixels); },
@@ -906,12 +916,13 @@ impl App {
                 Event::Update => self.state.update = true,
                 Event::Me(Err(ApiError::Http(403, _))) if self.state.me.uri.is_empty() => (self.state.signed_in, self.state.refused) = (false, true),
                 Event::Tops(_, Err(e)) | Event::Followed(Err(e)) | Event::Me(Err(e)) | Event::Playlists(Err(e)) | Event::Recent(Err(e)) | Event::Shelves(Err(e)) | Event::Fresh(Err(e)) | Event::List(_, _, Err(e)) | Event::Edited(_, Err(e)) | Event::Artist(_, Err(e)) | Event::Found(Err(e)) | Event::Saved(_, Err(e)) | Event::Devices(Err(e)) | Event::Changed(_, Err(e), _) | Event::SignedIn(Err(e)) => {
-                    self.play_when = None;
+                    let waited = self.play_when.take().is_some();
                     if e == ApiError::SignIn && self.state.signed_in { self.state.signed_in = false; }
                     if e == ApiError::Offline {
                         unsafe { SetTimer(Some(self.window), RETRY, 20_000, None); }
                         if std::mem::replace(&mut self.offline, true) { continue; } // it was said already
                     }
+                    if let ApiError::Quota(wait) = e && !self.is_news(wait) && !waited && !told { continue; }
                     self.say(&e.to_string());
                 }
                 Event::Started(Err(e)) => { self.start_uri = None; self.state.now.playing = false; self.say(&if matches!(e, ApiError::Http(404, _)) { tr!("Звук ещё не подключился к Spotify, попробуй через пару секунд", "The sound is still connecting to Spotify, try again in a few seconds").to_string() } else { e.to_string() }); }
@@ -1261,7 +1272,8 @@ impl App {
         self.state.shift = self.store.read("shifts", &uri).unwrap_or(0);
         self.find_words(track.clone(), false);
         self.state.now.track = Some(track);
-        if self.state.signed_in && !uri.contains(":local:") { let name = uri.clone(); self.ask(move |api| api.is_saved(&uri), move |on| Event::Saved(name, on)); }
+        if self.state.lists.get(LIKED).is_some_and(|l| l.tracks.iter().any(|t| t.uri == uri)) { self.state.now.saved = true; }
+        else if self.state.signed_in && !uri.contains(":local:") { let name = uri.clone(); self.ask(move |api| api.is_saved(&uri), move |on| Event::Saved(name, on)); }
         self.order_rows();
         self.find_next();
         self.send(Command::GetQueue);
@@ -1557,10 +1569,10 @@ impl App {
             Page::Home => if self.state.signed_in {
                 self.find_mixes();
                 self.ask_shelves();
-                if old(self, "home") { self.fetched.insert("home".into(), Instant::now()); if !self.state.cards.is_empty() { self.ask(|api| api.playlists(), Event::Playlists); self.ask_recent(); } }
+                if self.fetched.get("home").is_none_or(|t| t.elapsed() > Duration::from_secs(300)) { self.fetched.insert("home".into(), Instant::now()); if !self.state.cards.is_empty() { self.ask(|api| api.playlists(), Event::Playlists); self.ask_recent(); } }
             },
             Page::Profile => if self.state.signed_in { self.ask_profile(); },
-            Page::Artist(uri) if old(self, uri) => { let (uri, name) = (uri.clone(), uri.clone()); self.fetched.insert(uri.clone(), Instant::now()); self.ask(move |api| api.artist(&uri), move |a| Event::Artist(name, a)); }
+            Page::Artist(uri) if self.fetched.get(uri).is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) => { let (uri, name) = (uri.clone(), uri.clone()); self.fetched.insert(uri.clone(), Instant::now()); self.ask(move |api| api.artist(&uri), move |a| Event::Artist(name, a)); }
             _ => {}
         }
         self.state.page = page;

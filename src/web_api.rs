@@ -3,6 +3,7 @@ use crate::mixes::{self, MIX, NEW};
 use crate::model::*;
 use crate::soloist::{Command, Playback};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use ureq::Agent;
@@ -38,7 +39,7 @@ pub fn agent() -> Agent {
 
 struct Access { client: String, refresh: String, token: String, until: Option<Instant> }
 
-pub struct WebApi { agent: Agent, base: String, accounts: String, access: Mutex<Access>, keep: Box<dyn Fn(&str) + Send + Sync> }
+pub struct WebApi { agent: Agent, base: String, accounts: String, access: Mutex<Access>, spent: Mutex<HashMap<String, Instant>>, keep: Box<dyn Fn(&str) + Send + Sync> }
 
 impl WebApi {
     /// `keep` stores the refresh token whenever Spotify gives a new one.
@@ -49,7 +50,7 @@ impl WebApi {
     }
     fn at(base: &str, accounts: &str, client: &str, refresh: &str, keep: impl Fn(&str) + Send + Sync + 'static) -> WebApi {
         let access = Access { client: client.into(), refresh: refresh.into(), token: String::new(), until: None };
-        WebApi { agent: agent(), base: base.into(), accounts: accounts.into(), access: Mutex::new(access), keep: Box::new(keep) }
+        WebApi { agent: agent(), base: base.into(), accounts: accounts.into(), access: Mutex::new(access), spent: Mutex::default(), keep: Box::new(keep) }
     }
 
     pub fn signed_in(&self) -> bool { !self.access.lock().unwrap().refresh.is_empty() }
@@ -114,10 +115,14 @@ impl WebApi {
         let answer = self.exchange(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", client), ("code_verifier", &secret)])?;
         let mut access = self.access.lock().unwrap();
         access.client = client.into();
+        self.spent.lock().unwrap().clear(); // another app of Spotify may have a limit of its own
         self.accept(&mut access, &answer).map(|_| true)
     }
 
     pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer<Value> {
+        // Spotify wants no more questions of a kind whose limit is used up; the other kinds still work
+        let kind = kind(method, path);
+        if let Some(wait) = self.spent.lock().unwrap().get(&kind).and_then(|until| until.checked_duration_since(Instant::now())) { return Err(ApiError::Quota(wait)); }
         let (mut renewed, mut tries) = (false, 0);
         loop {
             let request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base)).header("Authorization", format!("Bearer {}", self.token()?));
@@ -137,7 +142,11 @@ impl WebApi {
                 200..=299 => return Ok(value),
                 401 if !renewed => { renewed = true; self.access.lock().unwrap().until = None; }
                 401 => return Err(ApiError::SignIn),
-                429 if text.contains("QUOTA_EXCEEDED") || wait > 30 || tries == 3 => return Err(ApiError::Quota(Duration::from_secs(wait))),
+                429 if text.contains("QUOTA_EXCEEDED") || wait > 30 || tries == 3 => {
+                    let wait = Duration::from_secs(wait);
+                    self.spent.lock().unwrap().insert(kind, Instant::now() + wait);
+                    return Err(ApiError::Quota(wait));
+                }
                 429 => { tries += 1; std::thread::sleep(Duration::from_secs(wait)); }
                 _ => return Err(ApiError::Http(code, value["error"]["message"].as_str().unwrap_or("").into())),
             }
@@ -312,10 +321,11 @@ impl WebApi {
     fn whole(&self, uri: &str, old: Option<&List>, me: &str) -> Answer<List> {
         let id = uri.rsplit(':').next().unwrap_or("");
         if uri == LIKED {
-            let first = self.get("/me/tracks?limit=1")?;
+            let mut first = self.get("/me/tracks?limit=50")?;
             let snapshot = format!("{} {}", first["total"], first["items"][0]["added_at"]);
             if let Some(old) = old && old.snapshot == snapshot && dated(old) { return Ok(old.clone()); }
-            let tracks: Vec<Track> = self.rows("/me/tracks", 50)?.iter().map(row).collect();
+            let top = first["items"].take().as_array().into_iter().flatten().map(row).collect();
+            let tracks = match joined(top, first["total"].as_u64().unwrap_or(0) as usize, old.filter(|l| dated(l)).map_or(&[], |l| &l.tracks)) { Some(tracks) => tracks, None => self.rows("/me/tracks", 50)?.iter().map(row).collect() };
             return Ok(List { uri: LIKED.into(), name: "Любимые треки".into(), kind: "Плейлист".into(), total: tracks.len() as u32, snapshot, tracks, ..Default::default() });
         }
         if uri.contains(":album:") {
@@ -459,6 +469,21 @@ pub fn revision(snapshot: &str) -> Option<u32> {
     first.iter().try_fold(0, |sum, c| Some(sum << 6 | digit(*c)?)).map(|bits| (bits >> 4) as u32)
 }
 
+/// What a question is about: its address without the ids.
+fn kind(method: &str, path: &str) -> String {
+    let parts: Vec<&str> = path.split('?').next().unwrap().split('/').map(|p| if p.len() == 22 { "*" } else { p }).collect();
+    format!("{method} {}", parts.join("/"))
+}
+
+/// The liked songs, when only the newest ones of them had to be asked for: new ones come to the top, the ones below are known.
+fn joined(top: Vec<Track>, total: usize, old: &[Track]) -> Option<Vec<Track>> {
+    if top.len() == total { return Some(top); }
+    let new = total.checked_sub(old.len()).filter(|n| *n < top.len())?;
+    let same = top.len() - new;
+    if !top[new..].iter().map(|t| &t.uri).eq(old.iter().take(same).map(|t| &t.uri)) { return None; }
+    Some(top.into_iter().chain(old[same..].iter().cloned()).collect())
+}
+
 fn dated(list: &List) -> bool { list.tracks.iter().any(|t| !t.released.is_empty()) || list.tracks.iter().all(|t| t.local || t.album.name.is_empty()) }
 
 fn track(t: &Value) -> Track {
@@ -579,6 +604,26 @@ pub(crate) mod tests {
         let (api, log, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (429, "Retry-After: 5\r\n".into(), r#"{"error":{"reason":"QUOTA_EXCEEDED"}}"#.into()) });
         assert_eq!(api.me(), Err(ApiError::Quota(Duration::from_secs(5))));
         assert_eq!(log.lock().unwrap().len(), 2); // the token and one request
+        // nor asked again before its time; other questions still are
+        assert!(matches!(api.me(), Err(ApiError::Quota(wait)) if wait <= Duration::from_secs(5)));
+        assert_eq!(log.lock().unwrap().len(), 2);
+        assert!(api.playlists().is_err());
+        assert_eq!(log.lock().unwrap().len(), 3);
+        assert_eq!(kind("GET", "/playlists/37i9dQZF1E35inxxG3M2aK/items?limit=5"), "GET /playlists/*/items");
+    }
+
+    #[test]
+    fn a_like_does_not_load_all_liked_songs() {
+        let songs = |uris: std::ops::Range<usize>| uris.map(|n| Track { uri: format!("t{n}"), ..Default::default() }).collect::<Vec<_>>();
+        let names = |list: Option<Vec<Track>>| list.map(|l| l.iter().map(|t| t.uri.clone()).collect::<Vec<_>>());
+        let all = names(Some(songs(0..300)));
+        assert_eq!(names(joined(songs(0..50), 300, &songs(2..300))), all); // two new ones
+        assert_eq!(names(joined(songs(0..50), 300, &songs(0..300))), all); // the change was made here
+        assert_eq!(names(joined(songs(0..3), 3, &songs(5..9))), names(Some(songs(0..3))));
+        for old in [0..0, 60..300, 1..300, 0..301] { if old != (1..300) { assert_eq!(joined(songs(0..50), 300, &songs(old)), None); } }
+        let mut other = songs(0..300);
+        other.remove(20);
+        assert_eq!(joined(songs(0..50), 300, &other), None); // one is missing in the middle
     }
 
     #[test]

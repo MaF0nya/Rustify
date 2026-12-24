@@ -56,7 +56,7 @@ impl App {
         let name = format!("tops{span}");
         if old(self, &name) { self.fetched.insert(name, Instant::now()); self.ask(move |api| api.tops(span), move |a| Event::Tops(span, a)); }
         if old(self, "followed") { self.fetched.insert("followed".into(), Instant::now()); self.ask(|api| api.followed(), Event::Followed); }
-        if self.fetched.get("home").is_none_or(|t| t.elapsed() > Duration::from_secs(60)) { self.fetched.insert("home".into(), Instant::now()); self.ask_recent(); }
+        if self.fetched.get("home").is_none_or(|t| t.elapsed() > Duration::from_secs(300)) { self.fetched.insert("home".into(), Instant::now()); self.ask_recent(); }
     }
     pub(super) fn keep_profile(&mut self) { self.store.keep("lists", "profile", &(&self.state.tops, &self.state.followed)); self.state.find_owned(); }
 

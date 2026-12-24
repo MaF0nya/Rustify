@@ -148,6 +148,7 @@ pub fn search(ui: &Ui) {
         if let Some(list) = &ui.s.add_to { f.head(&trf!("Добавить в «{}»", "Add to \"{}\"", list.name), HEAD); }
         let typed = ui.s.typed(Field::Search).trim();
         if !typed.is_empty() && found.words != typed && (found.words.is_empty() || ui.s.unfound) {
+            if ui.s.unfound && let Some(words) = limit(ui.s) { return f.note(&words); }
             return f.note(if ui.s.unfound { tr!("Поиск не ответил, нажми Enter, чтобы повторить", "The search didn't answer, press Enter to try again") } else { tr!("Ищу…", "Searching…") });
         }
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
@@ -160,7 +161,12 @@ pub fn search(ui: &Ui) {
 }
 
 /// In the place of a page whose contents are not there.
-pub fn absent(ui: &Ui) { flow(ui, |f| f.note(if ui.s.busy { tr!("Загружаю…", "Loading…") } else { tr!("Страница не загрузилась", "The page didn't load") })); }
+/// Why nothing comes, when that is because of Spotify's limit.
+fn limit(state: &State) -> Option<String> { Some(crate::web_api::ApiError::Quota(state.limit?.checked_duration_since(std::time::Instant::now())?).to_string()) }
+pub fn absent(ui: &Ui) {
+    let words = if ui.s.busy { tr!("Загружаю…", "Loading…").to_string() } else { limit(ui.s).unwrap_or(tr!("Страница не загрузилась", "The page didn't load").into()) };
+    flow(ui, |f| f.note(&words));
+}
 
 pub fn artist(ui: &Ui, uri: &str) {
     let Some((card, albums)) = ui.s.artists.get(uri) else { return absent(ui) };
