@@ -57,20 +57,18 @@ impl App {
     }
 
     /// Asks Windows for the keys. Another program can have some of them already; at the start that is said once.
-    pub fn take_keys(&mut self, first: bool) {
+    pub fn take_keys(&mut self) {
         self.free_keys();
         if self.demo.is_some() { return; } // the user's own client has them
         self.state.setup.taken = std::array::from_fn(|n| self.settings.keys[n].is_some_and(|(with, key)| unsafe {
             let once = if n == 3 || n == 4 { HOT_KEY_MODIFIERS(0) } else { MOD_NOREPEAT }; // the volume goes on while they are held
             RegisterHotKey(Some(self.window), n as i32, HOT_KEY_MODIFIERS(with) | once, key).is_err()
         }));
-        let taken: Vec<String> = (0..KEYS.len()).filter(|n| self.state.setup.taken[*n]).filter_map(|n| self.settings.keys[n].map(combo_words)).collect();
-        if first && !taken.is_empty() { self.say(&trf!("Другая программа уже заняла {}", "Another program already uses {}", taken.join(", "))); }
     }
     fn free_keys(&self) { for n in 0..KEYS.len() { unsafe { let _ = UnregisterHotKey(Some(self.window), n as i32); } } }
 
     /// Waits for new keys: the old ones have to be free, else the window never hears them.
-    pub(super) fn rebind(&mut self, n: Option<usize>) { self.state.setup.waits = n; if n.is_some() { self.free_keys(); } else { self.take_keys(false); } self.dirty = true; }
+    pub(super) fn rebind(&mut self, n: Option<usize>) { self.state.setup.waits = n; if n.is_some() { self.free_keys(); } else { self.take_keys(); } self.dirty = true; }
 
     /// The keys that are pressed while new ones are awaited. True if they were meant for that.
     pub fn catch(&mut self, key: u32, control: bool, shift: bool, alt: bool) -> bool {

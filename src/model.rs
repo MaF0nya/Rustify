@@ -348,7 +348,7 @@ pub enum Action {
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Autostart, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
     RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder,
-    SaveKey, ForgetKey, HaveIt, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
+    SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
@@ -391,7 +391,7 @@ pub struct State {
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie
     pub busy: bool, pub signed_in: bool, pub me: Card, pub people: BTreeMap<String, String>, pub message: String,
     pub inputs: HashMap<Field, Input>, pub focus: Option<Field>, pub caret_hidden: bool, pub menu: Option<Menu>, pub dialog: bool,
-    pub first: bool, pub no_key: bool, pub unpaired: bool, pub site: bool, pub refused: bool, pub guest: bool, // the first start: what Soloist still needs; a page of Spotify's site was opened for the step; the account is not allowed to use the Spotify app; that app belongs to a friend
+    pub first: bool, pub no_key: bool, pub unpaired: bool, pub site: bool, pub refused: bool, pub guest: bool, pub hello: Option<f32>, // the first start: what Soloist still needs; a page of Spotify's site was opened for the step; the account is not allowed to use the Spotify app; that app belongs to a friend; how many seconds the greeting has lasted
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
     pub install: Option<Install>, // the window is the one of the installation
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
@@ -402,6 +402,8 @@ pub struct State {
 }
 
 impl State {
+    /// The steps of the first start have the whole window for themselves.
+    pub fn starting(&self) -> bool { self.first && (self.no_key || !self.signed_in || self.unpaired) && !self.mini && !self.cinema }
     pub fn list(&self) -> Option<&List> { if let Page::List(uri) = &self.page { self.lists.get(uri) } else { None } }
     /// The name of somebody who has added a song.
     pub fn person(&self, id: &str) -> &str {
@@ -533,7 +535,8 @@ pub fn song() -> State {
     // the first steps, to look at them
     let step = |word: &str| std::env::args().any(|a| a == word);
     if step("--key") { (state.first, state.no_key) = (true, true); } else if step("--invited") { (state.first, state.signed_in) = (true, false); state.inputs.insert(Field::Client, Input::with("0123456789abcdef0123456789abcdef")); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
-    (state.site, state.refused) = (step("--site"), step("--refused"));
+    (state.site, state.refused) = (step("--site"), step("--refused")); if step("--photo") { state.me.cover = state.lists["demo"].tracks[0].cover.clone(); }
+    if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
 }
 

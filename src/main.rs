@@ -250,7 +250,7 @@ fn run() -> Result<()> {
         let app = App::new(window, folder, settings, store, demo)?;
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with(|app| { app.place()?; app.layers.trim(); Ok::<_, windows::core::Error>(()) }).unwrap()?;
-        if live { with(|app| app.take_keys(true)); }
+        if live { with(|app| app.take_keys()); }
         DragAcceptFiles(window, true);
         SetTimer(Some(window), app::SKY, sky_layer::RENEW, None);
         let _ = ShowWindow(window, if !live || has("--quiet") { SW_SHOWNOACTIVATE } else if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });

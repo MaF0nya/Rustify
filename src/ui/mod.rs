@@ -2,6 +2,7 @@
 pub mod cinema;
 pub mod cut;
 pub mod front;
+pub mod hello;
 mod install;
 pub mod pages;
 pub mod player;
@@ -189,6 +190,7 @@ pub fn panes(state: &State) -> [Rect; 7] {
         let none = rect(0.0, 0.0, 0.0, 0.0);
         return [rect(0.0, 0.0, left, title.y), none, none, rect(0.0, title.y, left, title.h + 2.0), rect(0.0, title.bottom() + 2.0, left, h - title.bottom() - 2.0), rect(left, 0.0, w - left, h), none];
     }
+    if state.starting() { let none = rect(0.0, 0.0, 0.0, 0.0); return [rect(0.0, 0.0, w, TOP), rect(0.0, TOP, w, h - TOP), none, none, none, none, none]; }
     let x = if state.mini { 0.0 } else { columns(state).side - 14.5 };
     let part = |from: f32, to: f32| rect(x, from, w - x, (to - from).max(0.0));
     let below = (h - 80.0).max(448.0);
@@ -199,11 +201,13 @@ pub fn panes(state: &State) -> [Rect; 7] {
 fn window(ui: &Ui) {
     let state = ui.s;
     if !state.mini {
-        if state.no_key { front::key(ui); }
+        if let Some(time) = state.hello { hello::draw(ui, time); }
+        else if state.no_key { front::key(ui); }
         else if !state.signed_in { front::welcome(ui); }
         else if state.unpaired { front::pair(ui); }
         else { match &state.page { Page::List(_) => playlist::draw(ui), Page::Home => pages::home(ui), Page::Search => pages::search(ui), Page::Artist(uri) => pages::artist(ui, uri), Page::Setup => setup::draw(ui) } }
     }
+    if state.starting() { return; }
     side::draw(ui);
     player::draw(ui);
 }

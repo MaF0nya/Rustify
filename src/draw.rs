@@ -106,6 +106,24 @@ impl<'a> Draw<'a> {
         unsafe { self.context.DrawLine(Vector2 { X: from.0, Y: from.1 }, Vector2 { X: to.0, Y: to.1 }, self.paint(color), width, None); }
     }
 
+    /// A line through all the points with round ends and corners.
+    pub fn stroke(&self, points: &[(f32, f32)], width: f32, color: Color) {
+        if points.len() < 2 { return; }
+        let _ = (|| -> windows::core::Result<()> { unsafe {
+            let factory = self.context.GetFactory()?;
+            let shape = factory.CreatePathGeometry()?;
+            let pen = shape.Open()?;
+            let at = |p: &(f32, f32)| Vector2 { X: p.0, Y: p.1 };
+            pen.BeginFigure(at(&points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+            pen.AddLines(&points[1..].iter().map(at).collect::<Vec<_>>());
+            pen.EndFigure(D2D1_FIGURE_END_OPEN);
+            pen.Close()?;
+            let round = factory.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, ..Default::default() }, None)?;
+            self.context.DrawGeometry(&shape, self.paint(color), width, &round);
+            Ok(())
+        } })();
+    }
+
     /// One line of text in the middle of the area's height, with dots at the end if it is too long. Returns its width.
     pub fn text(&self, text: &str, style: Style, area: Rect, color: Color) -> f32 { self.text_at(text, style, area, color, Align::Left) }
 

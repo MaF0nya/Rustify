@@ -157,7 +157,7 @@ impl WebApi {
     }
 
     /// The account: `uri` is its id.
-    pub fn me(&self) -> Answer<Card> { let me = self.get("/me")?; Ok(Card { name: words(&me["display_name"]), uri: words(&me["id"]), cover: image(&me["images"], 24), ..Default::default() }) }
+    pub fn me(&self) -> Answer<Card> { let me = self.get("/me")?; Ok(Card { name: words(&me["display_name"]), uri: words(&me["id"]), cover: image(&me["images"], 64), ..Default::default() }) }
 
     pub fn playlists(&self) -> Answer<Vec<Card>> { Ok(self.rows("/me/playlists", 50)?.iter().filter(|p| p["uri"].is_string()).map(card).collect()) }
     /// The songs that were played last, and the lists they were played from. `known` are lists whose names are known already.

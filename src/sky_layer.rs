@@ -1,6 +1,7 @@
 //! The sky behind everything. The stars that stay, the four groups of glows and the six shooting stars
 //! are pictures that Windows itself moves and fades on every frame of the monitor; this program only
 //! tells it, about twice a minute, what happens in the next minute.
+use crate::motion::{ease, fade, now};
 use crate::surface::{draw_on, new_surface};
 use sky::{PERIODS, TWINKLES};
 use windows::Win32::Foundation::*;
@@ -15,12 +16,14 @@ pub const RENEW: u32 = 30_000; // milliseconds between two calls of `fly`
 const PLANNED: f64 = 75.0; // seconds that are told in advance
 const HEAD: i32 = 22; // pixels around the head of a shooting star
 const TAIL: i32 = 236; // pixels that the tail goes up and to the right
+pub const CHANGE: f32 = 0.7; // seconds from one theme to another
 
 use crate::theme::Rgb;
 
 pub struct SkyLayer {
     pub root: IDCompositionVisual2,
     gradient: IDCompositionVisual2,
+    before: IDCompositionVisual2, // the colours of the last theme: they fade over the new ones
     stars: IDCompositionVisual2, // moves with the monitor, not with the window
     glows: Vec<IDCompositionVisual2>,
     flyers: Vec<IDCompositionVisual2>,
@@ -28,6 +31,9 @@ pub struct SkyLayer {
     painted: Option<(i32, i32)>,
     monitor: RECT,
     colors: Option<(Rgb, Rgb, i32)>,
+    picture: Option<IDCompositionSurface>, // of these colours
+    starry: Option<bool>,
+    until: f64, // when stars that go are gone
 }
 
 // the head of a shooting star: a point with three rings; the same as in sky.hlsl over Discord
@@ -53,9 +59,8 @@ impl SkyLayer {
     pub fn create(composition: &IDCompositionDesktopDevice) -> Result<SkyLayer> {
         unsafe {
             let visual = || composition.CreateVisual();
-            let (root, gradient, stars) = (visual()?, visual()?, visual()?);
-            root.AddVisual(&gradient, false, None)?;
-            root.AddVisual(&stars, false, None)?;
+            let (root, gradient, before, stars) = (visual()?, visual()?, visual()?, visual()?);
+            for part in [&gradient, &before, &stars] { root.AddVisual(part, false, None)?; }
             let (mut glows, mut flyers) = (Vec::new(), Vec::new());
             for _ in TWINKLES { glows.push(visual()?); }
             for _ in PERIODS { flyers.push(visual()?); }
@@ -72,7 +77,7 @@ impl SkyLayer {
                 part.SetContent(&picture)?;
                 part.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             }
-            Ok(SkyLayer { root, gradient, stars, glows, flyers, beats, painted: None, monitor: RECT::default(), colors: None })
+            Ok(SkyLayer { root, gradient, before, stars, glows, flyers, beats, painted: None, monitor: RECT::default(), colors: None, picture: None, starry: None, until: 0.0 })
         }
     }
 
@@ -117,14 +122,37 @@ impl SkyLayer {
                 put(&surface, 1, size.1, &pixels)?;
                 self.gradient.SetContent(&surface)?;
                 self.gradient.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
+                // another theme, not another size
+                if let Some(old) = self.picture.replace(surface).filter(|_| self.colors.is_some_and(|c| c.2 == size.1)) {
+                    self.before.SetContent(&old)?;
+                    self.before.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
+                    fade(&self.before, &ease(composition, 1.0, 0.0, CHANGE, 0.5)?)?;
+                }
                 self.colors = Some((top, bottom, size.1));
             }
-            self.gradient.SetTransform2(&windows_numerics::Matrix3x2::scale(size.0.max(1) as f32, 1.0))?;
+            for part in [&self.gradient, &self.before] { part.SetTransform2(&windows_numerics::Matrix3x2::scale(size.0.max(1) as f32, 1.0))?; }
             self.stars.SetOffsetX2((monitor.left - at.x) as f32)?;
             self.stars.SetOffsetY2((monitor.top - at.y) as f32)?;
-            self.stars.cast::<IDCompositionVisual3>()?.SetVisible(stars)?;
+            match self.starry.replace(stars) {
+                None => self.stars.cast::<IDCompositionVisual3>()?.SetVisible(stars)?,
+                Some(old) if old != stars => {
+                    self.stars.cast::<IDCompositionVisual3>()?.SetVisible(true)?;
+                    fade(&self.stars, &ease(composition, old as u8 as f32, stars as u8 as f32, CHANGE, 0.5)?)?;
+                    self.until = now() + CHANGE as f64;
+                }
+                _ => {}
+            }
             Ok(())
         }
+    }
+
+    /// Stars that have faded away cost nothing any more. True while they still fade.
+    pub fn sweep(&mut self) -> Result<bool> {
+        if self.until == 0.0 { return Ok(false); }
+        if now() < self.until { return Ok(true); }
+        self.until = 0.0;
+        unsafe { self.stars.cast::<IDCompositionVisual3>()?.SetVisible(self.starry == Some(true))?; }
+        Ok(false)
     }
 
     /// Lets the stars light up with the bass, 0 to 1.

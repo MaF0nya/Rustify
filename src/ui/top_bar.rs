@@ -3,6 +3,7 @@ use super::*;
 pub fn draw(ui: &Ui) {
     let (d, middle) = (ui.d, 32.0);
     window_buttons(ui);
+    if ui.s.starting() { return if ui.s.hello.is_none() { language(ui, ui.s.width - 162.87) }; }
     if ui.s.install.is_some() { return language(ui, ui.s.width - 118.0); }
     if ui.s.cinema { return; }
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
@@ -40,13 +41,16 @@ pub fn draw(ui: &Ui) {
     let account = (ui.s.width - 162.87, middle);
     d.circle(account, 24.0, ui.t.card.into());
     ui.glass(Rect::around(account, 48.0, 48.0), 24.0, &Action::Account);
-    d.circle(account, 16.0, Color([0xff, 0x64, 0x37], 1.0));
-    let letter = ui.s.me.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
-    d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
+    // like Spotify: the letter stands for those who have no photo, and until it is there
+    if d.image(&ui.s.me.cover, Rect::around(account, 32.0, 32.0), 16.0) != Shown::Yes {
+        d.circle(account, 16.0, Color([0xff, 0x64, 0x37], 1.0));
+        let letter = ui.s.me.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
+        d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
+    }
     ui.hit(Rect::around(account, 48.0, 48.0), Action::Account);
 }
 
-/// Only in the window of the installation; later it is in the settings.
+/// Only in the window of the installation and in the first steps; later it is in the settings.
 fn language(ui: &Ui, x: f32) {
     let (d, center) = (ui.d, (x, 32.0));
     d.circle(center, 24.0, ui.t.card.into());

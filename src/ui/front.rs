@@ -37,7 +37,7 @@ pub fn menu(ui: &Ui, menu: &Menu) {
 
 /// One line at the bottom of the window.
 pub fn message_area(state: &State, assets: &Assets) -> Rect {
-    let room = if state.mini || state.cinema { state.width } else { columns(state).side - 16.0 };
+    let room = if state.mini || state.cinema || state.starting() { state.width } else { columns(state).side - 16.0 };
     let wide = (assets.width(&state.message, BODY) + 36.0).min(room - 32.0);
     rect((room - wide) / 2.0 + 8.0, if state.cinema { 14.0 } else { state.height - 64.0 - if has_bar(state) { 52.0 } else { 0.0 } - if away(state).is_some() { 48.0 } else { 0.0 } }, wide, 40.0)
 }
@@ -202,93 +202,95 @@ pub fn update(ui: &Ui) {
     pill(ui, tr!("Отмена", "Cancel"), next, area.y + 104.0, false, Action::CloseDialog);
 }
 
-/// A step of the first start: its name and in a few words what to do, one line for each. Nobody reads more. Returns the height at which it ends.
-fn step(ui: &Ui, number: u8, title: &str, lines: &[&str]) -> f32 {
-    let (d, c) = (ui.d, columns(ui.s));
-    if ui.s.first { d.text(&trf!("Шаг {number} из 3", "Step {number} of 3"), BODY, rect(c.left, 92.0, c.right - c.left, 22.0), ui.dim()); }
-    d.text(title, crate::assets::style(Face::Heavy, 32), rect(c.left, 114.0, c.right - c.left, 42.0), ui.text());
-    let mut y = 176.0;
-    for (n, line) in lines.iter().enumerate() {
-        let circle = rect(c.left, y, 28.0, 28.0);
+/// What stands under the lines of a step.
+enum Part<'a> { Big(&'a str, Action), Small(&'a str, Action), Wanted(Field, &'a str), Picture, Note(&'a str) }
+
+/// A step of the first start: its name, and in a few words what to do, one line for each. Nobody reads more. It stands in the middle of the window; after the first start, beside the player.
+fn step(ui: &Ui, number: u8, title: &str, lines: &[&str], parts: &[Part]) {
+    let (d, c, first) = (ui.d, columns(ui.s), ui.s.starting());
+    let wide = if first { 480.0f32.min(ui.s.width - 64.0) } else { c.right - c.left };
+    let left = if first { d.snap((ui.s.width - wide) / 2.0) } else { c.left };
+    let side = if first { Align::Center } else { Align::Left };
+    let clear = ui.text().fade(0.0);
+    let line = |words: &str, y: f32, color: Color| d.paragraph(words, BODY, 21.0, left + 42.0, y, wide - 42.0, color);
+    let high = |part: &Part| match part { Part::Big(..) => 64.0, Part::Small(..) => 52.0, Part::Wanted(..) => 62.0, Part::Picture => 92.0, Part::Note(words) => d.paragraph(words, BODY, 21.0, left, 0.0, wide, clear) + 20.0 };
+    let all = 100.0 + lines.iter().map(|words| line(words, 0.0, clear) + 19.0).sum::<f32>() + parts.iter().map(high).sum::<f32>();
+    let mut y = if first { d.snap(((ui.s.height - all) / 2.0).max(TOP + 8.0)) } else { 92.0 };
+    if ui.s.first { d.text_at(&trf!("Шаг {number} из 3", "Step {number} of 3"), BODY, rect(left, y, wide, 22.0), ui.dim(), side); }
+    d.text_at(title, crate::assets::style(Face::Heavy, 32), rect(left, y + 24.0, wide, 42.0), ui.text(), side);
+    y += 92.0;
+    for (n, words) in lines.iter().enumerate() {
+        let circle = rect(left, y, 28.0, 28.0);
         d.fill(circle, 14.0, ui.text().fade(0.12));
         d.text_at(&(n + 1).to_string(), BODY_BOLD, circle, ui.text(), Align::Center);
-        y += d.paragraph(line, BODY, 21.0, c.left + 42.0, y + 3.0, c.right - c.left - 42.0, ui.text()).max(21.0) + 19.0;
+        y += line(words, y + 3.0, ui.text()) + 19.0;
     }
-    y + 8.0
-}
-
-/// The one button of a step, as wide as the page, and a smaller one under it.
-fn big(ui: &Ui, words: &str, y: f32, action: Action) {
-    let c = columns(ui.s);
-    let area = rect(c.left, y, c.right - c.left, 52.0);
-    ui.d.fill(area, 26.0, ui.accent());
-    ui.bright_glass(area, 26.0, &action);
-    ui.d.text_at(words, BODY_BOLD, area, BLACK, Align::Center);
-    ui.hit(area, action);
-}
-fn small(ui: &Ui, words: &str, y: f32, action: Action) { let c = columns(ui.s); pill(ui, words, (c.left + c.right + ui.d.width(words, BODY_BOLD) + 40.0) / 2.0, y, false, action); }
-
-/// What the user has to copy on the site: usually it comes here by itself.
-fn wanted(ui: &Ui, what: Field, y: f32, hint: &str) -> f32 {
-    let c = columns(ui.s);
-    field(ui, what, rect(c.left, y, c.right - c.left, 48.0), hint);
-    y + 62.0
+    y += 8.0;
+    for part in parts {
+        match part {
+            Part::Big(words, action) => {
+                let area = rect(left, y, wide, 52.0);
+                d.fill(area, 26.0, ui.accent());
+                ui.bright_glass(area, 26.0, action);
+                d.text_at(words, BODY_BOLD, area, BLACK, Align::Center);
+                ui.hit(area, action.clone());
+            }
+            Part::Small(words, action) => { pill(ui, words, left + (wide + d.width(words, BODY_BOLD) + 40.0) / 2.0, y, false, action.clone()); }
+            Part::Wanted(what, hint) => field(ui, *what, rect(left, y, wide, 48.0), hint),
+            Part::Picture => {
+                // what has to be found in Spotify, as it looks there
+                let area = rect(left, y, wide, 72.0);
+                let middle = area.center().1;
+                d.fill(area, 8.0, ui.text().fade(0.08));
+                d.fill(rect(area.x + 24.0, middle - 24.0, 48.0, 48.0), 24.0, ui.accent().fade(0.22));
+                d.icon("devices16", (area.x + 48.0, middle), 24.0, ui.accent());
+                d.icon("computer24", (area.x + 128.0, middle), 24.0, ui.text());
+                d.text("Rustify", BODY_BOLD, rect(area.x + 152.0, middle - 12.0, 200.0, 24.0), ui.text());
+            }
+            Part::Note(words) => { d.paragraph(words, BODY, 21.0, left, y, wide, ui.dim()); }
+        }
+        y += high(part);
+    }
 }
 
 /// Soloist has no key yet.
 pub fn key(ui: &Ui) {
-    let y = step(ui, 1, tr!("Включим звук", "Let's turn on the sound"), &[tr!("Открой сайт и войди в свой Spotify, нужен Premium", "Open the site and log in to your Spotify, Premium is needed"), tr!("Создай там ключ и скопируй его", "Create a key there and copy it"), tr!("Готово, дальше Rustify сам", "Done, Rustify does the rest")]);
-    if !ui.s.site {
-        big(ui, tr!("Открыть сайт", "Open the site"), y, Action::Dashboard);
-        return small(ui, tr!("Ключ уже есть", "I have a key"), y + 64.0, Action::HaveIt);
-    }
-    let y = wanted(ui, Field::Key, y, tr!("Жду, пока ты скопируешь ключ", "Waiting for you to copy the key"));
-    if ui.s.typed(Field::Key).trim().is_empty() { big(ui, tr!("Открыть сайт ещё раз", "Open the site again"), y, Action::Dashboard) } else { big(ui, tr!("Это мой ключ, дальше", "This is my key, next"), y, Action::SaveKey) }
+    let lines = [tr!("Открой сайт и войди в свой Spotify, нужен Premium", "Open the site and log in to your Spotify, Premium is needed"), tr!("Создай там ключ и скопируй его", "Create a key there and copy it"), tr!("Готово, дальше Rustify сам", "Done, Rustify does the rest")];
+    let wanted = Part::Wanted(Field::Key, tr!("Жду, пока ты скопируешь ключ", "Waiting for you to copy the key"));
+    let parts = if !ui.s.site { [Part::Big(tr!("Открыть сайт", "Open the site"), Action::Dashboard), Part::Small(tr!("Ключ уже есть", "I have a key"), Action::HaveIt)] }
+        else if ui.s.typed(Field::Key).trim().is_empty() { [wanted, Part::Big(tr!("Открыть сайт ещё раз", "Open the site again"), Action::Dashboard)] }
+        else { [wanted, Part::Big(tr!("Это мой ключ, дальше", "This is my key, next"), Action::SaveKey)] };
+    step(ui, 1, tr!("Включим звук", "Let's turn on the sound"), &lines, &parts);
 }
 
 /// Soloist waits until it is chosen in Spotify.
 pub fn pair(ui: &Ui) {
-    let (d, c) = (ui.d, columns(ui.s));
-    let (first, wide) = (if ui.s.spotify { tr!("Открой Spotify", "Open Spotify") } else { tr!("Открой Spotify на телефоне, в той же сети Wi-Fi", "Open Spotify on your phone, in the same Wi-Fi") }, c.right - c.left);
-    let mut y = step(ui, 3, tr!("Последнее нажатие", "One last press"), &[first, tr!("Нажми внизу на этот значок", "Press this icon at the bottom"), tr!("Выбери Rustify", "Choose Rustify")]);
-    // what has to be found in Spotify, as it looks there
-    let area = rect(c.left, y, wide, 72.0);
-    d.fill(area, 8.0, ui.text().fade(0.08));
-    let middle = area.center().1;
-    let round = |x: f32| { d.fill(rect(x - 24.0, middle - 24.0, 48.0, 48.0), 24.0, ui.accent().fade(0.22)); };
-    round(area.x + 48.0);
-    d.icon("devices16", (area.x + 48.0, middle), 24.0, ui.accent());
-    d.icon("computer24", (area.x + 128.0, middle), 24.0, ui.text());
-    d.text("Rustify", BODY_BOLD, rect(area.x + 152.0, middle - 12.0, 200.0, 24.0), ui.text());
-    y += 92.0;
-    if ui.s.spotify { big(ui, tr!("Открыть Spotify", "Open Spotify"), y, Action::OpenSpotify); y += 72.0; }
-    if !ui.s.slow { return; }
-    y += d.paragraph(tr!("Rustify нет в списке? Нужна одна сеть со Spotify, а если Windows спросит о доступе к сети, разреши. Rustify есть, но не включается? Проверь ключ.", "Rustify is not in the list? It needs the same network as Spotify, and if Windows asks about network access, allow it. Rustify is there but doesn't start? Check the key."), BODY, 21.0, c.left, y, wide, ui.dim());
-    small(ui, tr!("Ввести ключ заново", "Enter the key again"), y + 12.0, Action::ForgetKey);
+    let first = if ui.s.spotify { tr!("Открой Spotify", "Open Spotify") } else { tr!("Открой Spotify на телефоне, в той же сети Wi-Fi", "Open Spotify on your phone, in the same Wi-Fi") };
+    let mut parts = vec![Part::Picture];
+    if ui.s.spotify { parts.push(Part::Big(tr!("Открыть Spotify", "Open Spotify"), Action::OpenSpotify)); }
+    if ui.s.slow {
+        parts.push(Part::Note(tr!("Rustify нет в списке? Нужна одна сеть со Spotify, а если Windows спросит о доступе к сети, разреши. Rustify есть, но не включается? Проверь ключ.", "Rustify is not in the list? It needs the same network as Spotify, and if Windows asks about network access, allow it. Rustify is there but doesn't start? Check the key.")));
+        parts.push(Part::Small(tr!("Ввести ключ заново", "Enter the key again"), Action::ForgetKey));
+    }
+    step(ui, 3, tr!("Последнее нажатие", "One last press"), &[first, tr!("Нажми внизу на этот значок", "Press this icon at the bottom"), tr!("Выбери Rustify", "Choose Rustify")], &parts);
 }
 
 /// The first start, and after the user has signed out.
 pub fn welcome(ui: &Ui) {
-    let ready = ui.s.typed(Field::Client).trim().len() == 32;
     let title = tr!("Вход в Spotify", "Log in to Spotify");
     if ui.s.refused {
-        let y = step(ui, 2, title, &[tr!("Напиши другу, который дал тебе Rustify, почту своего Spotify", "Send the email of your Spotify to the friend who gave you Rustify"), tr!("Друг добавит её на сайте Spotify", "Your friend adds it on the Spotify site"), tr!("Потом нажми кнопку", "Then press the button")]);
-        return big(ui, tr!("Меня добавили, войти", "I was added, log in"), y, Action::SignIn);
+        return step(ui, 2, title, &[tr!("Напиши другу, который дал тебе Rustify, почту своего Spotify", "Send the email of your Spotify to the friend who gave you Rustify"), tr!("Друг добавит её на сайте Spotify", "Your friend adds it on the Spotify site"), tr!("Потом нажми кнопку", "Then press the button")], &[Part::Big(tr!("Меня добавили, войти", "I was added, log in"), Action::SignIn)]);
     }
-    if ready {
-        let y = step(ui, 2, title, &[tr!("Откроется браузер, нажми там «Принимаю»", "The browser opens, press \"Agree\" there"), tr!("Готово, дальше Rustify сам", "Done, Rustify does the rest")]);
-        return big(ui, tr!("Войти", "Log in"), y, Action::SignIn);
+    if ui.s.typed(Field::Client).trim().len() == 32 {
+        return step(ui, 2, title, &[tr!("Откроется браузер, нажми там «Принимаю»", "The browser opens, press \"Agree\" there"), tr!("Готово, дальше Rustify сам", "Done, Rustify does the rest")], &[Part::Big(tr!("Войти", "Log in"), Action::SignIn)]);
     }
-    let y = step(ui, 2, title, &[
+    let lines = [
         tr!("Открой сайт. Название и описание впиши любые, но без слова Spotify", "Open the site. Enter any name and description, but without the word Spotify"),
         tr!("В поле Redirect URIs нажми Ctrl+V, адрес уже скопирован, и кнопку Add", "In the Redirect URIs field press Ctrl+V, the address is already copied, then press Add"),
         tr!("Отметь Web API и сохрани", "Check Web API and save"),
         tr!("Скопируй Client ID, дальше Rustify сам", "Copy the Client ID, Rustify does the rest"),
-    ]);
-    if !ui.s.site {
-        big(ui, tr!("Открыть сайт", "Open the site"), y, Action::Dashboard);
-        return small(ui, tr!("Client ID уже есть", "I have a Client ID"), y + 64.0, Action::HaveIt);
-    }
-    let y = wanted(ui, Field::Client, y, tr!("Жду, пока ты скопируешь Client ID", "Waiting for you to copy the Client ID"));
-    big(ui, tr!("Открыть сайт ещё раз", "Open the site again"), y, Action::Dashboard);
+    ];
+    let parts = if ui.s.site { [Part::Wanted(Field::Client, tr!("Жду, пока ты скопируешь Client ID", "Waiting for you to copy the Client ID")), Part::Big(tr!("Открыть сайт ещё раз", "Open the site again"), Action::Dashboard)] }
+        else { [Part::Big(tr!("Открыть сайт", "Open the site"), Action::Dashboard), Part::Small(tr!("Client ID уже есть", "I have a Client ID"), Action::HaveIt)] };
+    step(ui, 2, title, &lines, &parts);
 }

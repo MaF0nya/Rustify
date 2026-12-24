@@ -150,7 +150,7 @@ impl Layers {
     pub fn wait(&self) -> Result<()> { unsafe { self.composition.WaitForCommitCompletion() } }
 
     /// Forgets what has faded or rolled away. True while something is still on its way.
-    pub fn sweep(&mut self) -> Result<bool> { Ok(self.stage.sweep()? | self.wheel.sweep()? | self.verses.sweep()? | self.backdrop.sweep()?) }
+    pub fn sweep(&mut self) -> Result<bool> { Ok(self.sky.sweep()? | self.stage.sweep()? | self.wheel.sweep()? | self.verses.sweep()? | self.backdrop.sweep()?) }
 }
 
 /// Draws the part `area` of a larger picture: all of the surface (`whole`), or only this place of it.
