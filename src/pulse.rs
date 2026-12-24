@@ -21,6 +21,7 @@ const BANDS: usize = 9; // over a half of the ring, the other half mirrors it
 const WINDOW: usize = 512; // samples that are looked at together: 46 ms
 const STEP: Duration = Duration::from_millis(16);
 const LATE: f32 = 1.0; // seconds
+const GROW: f32 = 0.22; // seconds in which what moves comes near to the size that a new volume gives it
 const THIN: f32 = 0.05; // the ring against its radius: in silence, and what the music adds
 const THICK: f32 = 0.115;
 const OUTER: f32 = 1.01; // the ring against the cover as it was
@@ -33,15 +34,22 @@ pub fn room(around: Around) -> f32 { match around { Around::None => 1.0, Around:
 
 /// How strong every part of the sound is just now, 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Beat { pub bands: [f32; BANDS], pub bass: f32, pub turn: f32 }
+pub struct Beat { pub bands: [f32; BANDS], pub bass: f32, pub turn: f32, pub size: f32 } // size: what the volume makes of it around the cover, 0 to 1
 
-impl Beat { fn quiet(&self) -> bool { self.bass < 0.004 && self.bands.iter().all(|b| *b < 0.004) } }
+impl Beat {
+    fn quiet(&self) -> bool { self.bass < 0.004 && self.bands.iter().all(|b| *b < 0.004) }
+    /// As large as the volume makes it.
+    fn sized(&self) -> Beat { Beat { bands: self.bands.map(|b| b * self.size), bass: self.bass * self.size, ..*self } }
+}
 
 /// Follows the sound: every part is measured against its own loudest moments of late, so quiet songs move the ring too.
 struct Follower { peaks: [f32; BANDS + 1], beat: Beat, volume: f32, late: f32 } // late: for how many seconds the sound may still be louder than the volume says
 
 impl Follower {
     fn new() -> Follower { Follower { peaks: [0.0; BANDS + 1], beat: Beat::default(), volume: 0.0, late: 0.0 } }
+
+    /// The louder, the larger; a little more than in proportion, so that a low volume can be seen too. `part` is the volume as the slider shows it, 0 to 1.
+    fn grow(&mut self, part: f32, time: f32) { self.beat.size += (part.powf(0.7) - self.beat.size) * (1.0 - (-time / GROW).exp()); }
 
     fn follow(&mut self, spectrum: &[f32], volume: f32, time: f32) -> Beat {
         let hertz = |h: f32| ((h * WINDOW as f32 / RATE as f32).round() as usize).clamp(1, spectrum.len() - 1);
@@ -65,7 +73,7 @@ impl Follower {
     }
 }
 
-struct Shared { on: bool, volume: f32, over: bool, beat: Beat, told: bool }
+struct Shared { on: bool, volume: f32, part: f32, over: bool, beat: Beat, told: bool }
 
 /// The thread that listens. It sleeps while nothing plays or nobody looks.
 pub struct Pulse { shared: Arc<Mutex<Shared>>, thread: std::thread::Thread }
@@ -73,7 +81,7 @@ impl Drop for Pulse { fn drop(&mut self) { self.shared.lock().unwrap().over = tr
 
 impl Pulse {
     pub fn new(window: HWND, demo: bool) -> Option<Pulse> {
-        let shared = Arc::new(Mutex::new(Shared { on: false, volume: 1.0, over: false, beat: Beat::default(), told: false }));
+        let shared = Arc::new(Mutex::new(Shared { on: false, volume: 1.0, part: 1.0, over: false, beat: Beat::default(), told: false }));
         let (mine, window) = (shared.clone(), window.0 as isize);
         let thread = std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
             unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
@@ -82,9 +90,10 @@ impl Pulse {
         Some(Pulse { shared, thread })
     }
 
-    pub fn tell(&self, on: bool, volume: f32) {
+    /// `volume` is how loud the sound is against the full one, `part` where the slider stands.
+    pub fn tell(&self, on: bool, volume: f32, part: f32) {
         let mut shared = self.shared.lock().unwrap();
-        shared.volume = volume;
+        (shared.volume, shared.part) = (volume, part);
         if !std::mem::replace(&mut shared.on, on) && on { self.thread.unpark(); }
     }
 
@@ -97,7 +106,7 @@ fn listen(shared: &Mutex<Shared>, window: isize, demo: bool) -> Result<()> {
     let mut source = None;
     let (mut before, begin) = (Instant::now(), Instant::now());
     loop {
-        let (on, volume, over) = { let s = shared.lock().unwrap(); (s.on, s.volume, s.over) };
+        let (on, volume, part, over) = { let s = shared.lock().unwrap(); (s.on, s.volume, s.part, s.over) };
         if over { return Ok(()); }
         if !on && follower.beat.quiet() { source = None; std::thread::park(); before = Instant::now(); continue; }
         std::thread::sleep(STEP);
@@ -110,6 +119,7 @@ fn listen(shared: &Mutex<Shared>, window: isize, demo: bool) -> Result<()> {
         }
         let time = before.elapsed().as_secs_f32().min(0.1);
         before = Instant::now();
+        follower.grow(part, time);
         let beat = follower.follow(&fourier.spectrum(&sound), volume, time);
         let mut shared = shared.lock().unwrap();
         shared.beat = beat;
@@ -188,6 +198,7 @@ impl Ring {
     /// Draws the ring as the music is now.
     pub fn show(&mut self, beat: Beat) -> Result<()> {
         self.beat = beat;
+        let beat = beat.sized();
         let (Some(surface), Some(place)) = (&self.surface, &self.place) else { return Ok(()) };
         let mut result: Result<()> = Ok(());
         draw_on(surface, |context| result = paint(context, place, &beat, (place.half(), place.half())))?;
@@ -264,7 +275,7 @@ fn shine(context: &ID2D1DeviceContext, half: f32, outer: f32, color: Color, inne
 
 /// A small picture of a style for the settings, in units.
 pub fn sample(d: &Draw, center: (f32, f32), radius: f32, around: Around, theme: &Theme) {
-    let beat = Beat { bands: [0.9, 0.5, 0.75, 0.25, 0.6, 0.2, 0.7, 0.35, 0.8], bass: 0.6, turn: 0.5 };
+    let beat = Beat { bands: [0.9, 0.5, 0.75, 0.25, 0.6, 0.2, 0.7, 0.35, 0.8], bass: 0.6, turn: 0.5, size: 1.0 };
     let disc = radius * room(around);
     if around != Around::Ring { d.halo(center, disc, WHITE.fade(0.5)); }
     d.circle(center, disc, Color(theme.card, 1.0).mix(BLACK, 0.25));
@@ -313,8 +324,19 @@ mod tests {
     }
 
     #[test]
+    fn it_grows_smoothly_with_the_volume() {
+        let mut follower = Follower::new();
+        follower.beat.bass = 1.0;
+        let mut go = |part: f32| -> Vec<f32> { (0..120).map(|_| { follower.grow(part, 0.016); follower.beat.sized().bass }).collect() };
+        let (up, half, down) = (go(1.0), go(0.5), go(0.0));
+        assert!(up.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.08) && up[0] < 0.08, "no jump: {up:?}");
+        assert!(half.iter().chain(&down).zip(half.iter().chain(&down).skip(1)).all(|(a, b)| b <= a));
+        assert!(up[119] > 0.99 && (0.55..0.7).contains(&half[119]) && down[119] < 0.01, "{} {} {}", up[119], half[119], down[119]);
+    }
+
+    #[test]
     fn silence_makes_an_even_ring() {
-        let mut follower = Follower { beat: Beat { bands: [1.0; BANDS], bass: 1.0, turn: 1.0 }, ..Follower::new() };
+        let mut follower = Follower { beat: Beat { bands: [1.0; BANDS], bass: 1.0, turn: 1.0, size: 1.0 }, ..Follower::new() };
         for _ in 0..90 { follower.follow(&[0.0; WINDOW / 2], 1.0, 0.016); }
         assert!(follower.beat.quiet());
         assert!((0..100).all(|n| strength(&follower.beat, n as f32) < 0.005));
@@ -323,7 +345,7 @@ mod tests {
 
     #[test]
     fn the_ring_is_smooth_and_closed() {
-        let beat = Beat { bands: [1.0, 0.0, 0.8, 0.1, 0.6, 1.0, 0.0, 0.3, 0.9], bass: 0.5, turn: 2.0 };
+        let beat = Beat { bands: [1.0, 0.0, 0.8, 0.1, 0.6, 1.0, 0.0, 0.3, 0.9], bass: 0.5, turn: 2.0, size: 1.0 };
         let all: Vec<f32> = (0..=720).map(|n| strength(&beat, (n as f32 / 2.0).to_radians())).collect();
         assert!(all.iter().all(|t| (0.0..=1.0).contains(t)));
         assert!(all.windows(2).all(|w| (w[0] - w[1]).abs() < 0.05) && (all[0] - all[720]).abs() < 1e-3);

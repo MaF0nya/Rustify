@@ -571,7 +571,7 @@ impl App {
         if self.looked.is_none_or(|l| l.0.elapsed().as_millis() > 500) { self.looked = Some((Instant::now(), self.in_sight())); }
         let on = plays && self.looked.is_some_and(|l| l.1);
         if on && self.pulse.is_none() { self.pulse = Pulse::new(self.window, self.demo.is_some()); }
-        if let Some(pulse) = &self.pulse { pulse.tell(on, if self.demo.is_some() { 1.0 } else { crate::disk::loudness(self.state.now.volume) as f32 }); }
+        if let Some(pulse) = &self.pulse { pulse.tell(on, if self.demo.is_some() { 1.0 } else { crate::disk::loudness(self.state.now.volume) as f32 }, self.state.now.volume as f32 / 100.0); }
     }
 
     /// Spotify can fail to send the music. In the beginning of a song Soloist says that it waits, later it goes on counting in silence.
