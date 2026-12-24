@@ -143,13 +143,16 @@ pub fn copy(text: &str) {
 /// Whether a password manager has copied it.
 pub fn copied_secretly() -> bool { unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))).is_ok() } }
 
-/// The page from which the browser copied it; the ones that are built on Chromium tell it, Firefox does not.
+/// Opens the clipboard to read it. Another program may hold it for a moment, above all right after something was copied.
+fn open_clipboard() -> bool { (0..10).any(|n| { if n > 0 { std::thread::sleep(std::time::Duration::from_millis(5)); } unsafe { OpenClipboard(None).is_ok() } }) }
+
+/// The page from which the browser copied it; Firefox tells only the site.
 pub fn copied_from() -> String {
     #[cfg(feature = "demo")]
     if trial() { return std::env::var("RUSTIFY_COPIED_FROM").unwrap_or_default(); }
     unsafe {
-        if OpenClipboard(None).is_err() { return String::new(); }
-        let page = GetClipboardData(RegisterClipboardFormatW(w!("Chromium internal source URL"))).ok().map(|data| {
+        if !open_clipboard() { return String::new(); }
+        let page = [w!("Chromium internal source URL"), w!("text/x-moz-url-priv")].into_iter().find_map(|kind| GetClipboardData(RegisterClipboardFormatW(kind)).ok()).map(|data| {
             let memory = HGLOBAL(data.0);
             let bytes = std::slice::from_raw_parts(GlobalLock(memory) as *const u8, GlobalSize(memory)).to_vec();
             let _ = GlobalUnlock(memory);
@@ -169,7 +172,7 @@ pub fn paste() -> String {
     #[cfg(feature = "demo")]
     if let Ok(words) = std::env::var("RUSTIFY_COPIED") { return words; } // the trials leave the real clipboard alone
     unsafe {
-        if OpenClipboard(None).is_err() { return String::new(); }
+        if !open_clipboard() { return String::new(); }
         let text = GetClipboardData(TEXT).ok().map(|data| {
             let memory = HGLOBAL(data.0);
             let text = PCWSTR(GlobalLock(memory) as _).to_string().unwrap_or_default();

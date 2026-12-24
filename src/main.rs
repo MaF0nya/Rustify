@@ -177,7 +177,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
             WM_CAPTURECHANGED => { with(|app| app.put_back()); DONE }
             work::WAKE => { with(|app| app.events()); DONE }
             work::BEAT => { with(|app| app.beat()); DONE }
-            WM_CLIPBOARDUPDATE => { with(|app| app.take_copied()); DONE }
+            WM_CLIPBOARDUPDATE => { with(|app| app.take_copied(true)); DONE }
             WM_SETFOCUS => { with(|app| app.focus()); DONE }
             WM_KILLFOCUS => { with(|app| app.leave()); DONE }
             WM_POWERBROADCAST if a.0 as u32 == PBT_APMRESUMEAUTOMATIC => { SetTimer(Some(window), app::RETRY, 5000, None); LRESULT(1) }

@@ -147,6 +147,7 @@ impl App {
         self.state.no_key = !crate::soloist::has_key(&self.folder.join("soloist"));
         self.state.first = self.state.no_key;
         self.state.hello = self.state.first.then_some(0.0);
+        if self.state.first { self.listen(); }
         self.state.guest = self.settings.guest;
         self.panel = Panel::new(self.window, &self.post).ok();
         if !crate::setup::own(&self.folder) { let post = self.post.clone(); crate::update::watch(self.folder.clone(), move || post.send(Event::Update)); }
@@ -933,7 +934,7 @@ impl App {
     /// The window is used again: the playlist may have changed on the phone.
     pub fn focus(&mut self) {
         self.in_front = true;
-        self.take_copied();
+        self.take_copied(false);
         self.dirty |= self.state.focus.is_some();
         if let Page::List(uri) = self.state.page.clone() && self.state.signed_in && self.fetched.get(&uri).is_some_and(|t| t.elapsed() > Duration::from_secs(120)) { self.refresh(&uri); }
     }
@@ -1935,7 +1936,7 @@ impl App {
             Action::OpenSpotify => if let Some(app) = crate::setup::spotify_app() { system::open(&app); },
             Action::Dashboard => self.open_site(),
             Action::SkipHello => if let Some(at) = &mut self.state.hello { *at = at.max(ui::hello::LAST); },
-            Action::HaveIt => { self.watch_copies(); self.taken.clear(); self.take_copied(); }
+            Action::HaveIt => { self.watch_copies(); self.taken.clear(); self.take_copied(false); }
             Action::Invite => self.invite(),
 
             Action::Minimize => unsafe { let _ = ShowWindow(self.window, SW_MINIMIZE); },

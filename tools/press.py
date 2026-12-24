@@ -1,6 +1,6 @@
 """Presses in the client's own window without the real mouse: python tools/press.py step step ...
 Steps, with places in units of the interface: click:X,Y  double:X,Y  right:X,Y  move:X,Y  wheel:X,Y,STEPS  drag:X,Y,X2,Y2  rdrag:X,Y,X2,Y2 (right button)  rhold: the same without letting go
-key:CODE  text:WORDS  wait:SECONDS  shot:FILE  focus  close"""
+key:CODE  text:WORDS  wait:SECONDS  shot:FILE  focus  copied (something new is in the clipboard)  close"""
 import ctypes, os, sys, time
 from ctypes import wintypes as w
 import shot
@@ -37,6 +37,7 @@ for step in sys.argv[1:]:
         units = rest.encode("utf-16-le")
         for i in range(0, len(units), 2): post(0x102, units[i] | units[i + 1] << 8, 0)
     elif kind == "focus": post(0x7)
+    elif kind == "copied": post(0x31D)
     elif kind == "wait": time.sleep(float(rest))
     elif kind == "shot": shot.shot()[0].save(rest)
     elif kind == "close": post(0x10)

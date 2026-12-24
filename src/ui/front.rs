@@ -39,7 +39,7 @@ pub fn menu(ui: &Ui, menu: &Menu) {
 pub fn message_area(state: &State, assets: &Assets) -> Rect {
     let room = if state.mini || state.cinema || state.starting() { state.width } else { columns(state).side - 16.0 };
     let wide = (assets.width(&state.message, BODY) + 36.0).min(room - 32.0);
-    rect((room - wide) / 2.0 + 8.0, if state.cinema { 14.0 } else { state.height - 64.0 - if has_bar(state) { 52.0 } else { 0.0 } - if away(state).is_some() { 48.0 } else { 0.0 } }, wide, 40.0)
+    rect((room - wide) / 2.0 + if state.starting() { 0.0 } else { 8.0 }, if state.cinema { 14.0 } else { state.height - 64.0 - if has_bar(state) { 52.0 } else { 0.0 } - if away(state).is_some() { 48.0 } else { 0.0 } }, wide, 40.0)
 }
 
 pub fn message(ui: &Ui) {
