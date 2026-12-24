@@ -5,6 +5,7 @@ use crate::backdrop::Backdrop;
 use crate::assets::Assets;
 use crate::course::{Course, Digits};
 use crate::draw::{Color, Draw, Rect};
+use crate::dust::Dust;
 use crate::pulse::Ring;
 use crate::sky_layer::SkyLayer;
 use crate::stage::{Jumpers, Skin, Stage, TILT, Wheel};
@@ -100,6 +101,7 @@ pub struct Layers {
     pub course: Course<BarLook>,
     pub digits: Digits,
     pub needle: Option<Needle>,
+    pub dust: Dust,
     pub ghost: IDCompositionVisual2, // what the mouse carries
     pub ring: Ring,
 }
@@ -124,10 +126,10 @@ impl Layers {
             let backdrop = Backdrop::create(&composition)?;
             let (course, digits) = (Course::create(&composition)?, Digits::create(&composition)?);
             let (wheel, stage, verses, jumpers) = (Wheel::create(&composition)?, Stage::create(&composition, crate::ui::SHEETS)?, Verses::create(&composition)?, Jumpers::create(&composition)?);
-            let (ghost, ring) = (composition.CreateVisual()?, Ring::create(&composition)?);
-            for layer in [&sky.root, &backdrop.root, &wheel.root, &ring.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &stage.over, &ghost] { root.AddVisual(layer, false, None)?; }
+            let (ghost, ring, dust) = (composition.CreateVisual()?, Ring::create(&composition)?, Dust::create(&composition)?);
+            for layer in [&sky.root, &backdrop.root, &wheel.root, &ring.root, &stage.root, &course.root, &digits.root, &verses.root, &jumpers.root, &dust.root, &stage.over, &ghost] { root.AddVisual(layer, false, None)?; }
             target.SetRoot(&root)?;
-            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers, course, digits, needle: None, ghost, ring })
+            Ok(Layers { device, dxgi, composition, target: Some(target), sky, backdrop, wheel, stage, verses, jumpers, course, digits, needle: None, dust, ghost, ring })
         }
     }
 
@@ -150,7 +152,7 @@ impl Layers {
     pub fn wait(&self) -> Result<()> { unsafe { self.composition.WaitForCommitCompletion() } }
 
     /// Forgets what has faded or rolled away. True while something is still on its way.
-    pub fn sweep(&mut self) -> Result<bool> { Ok(self.sky.sweep()? | self.stage.sweep()? | self.wheel.sweep()? | self.verses.sweep()? | self.backdrop.sweep()?) }
+    pub fn sweep(&mut self) -> Result<bool> { Ok(self.sky.sweep()? | self.stage.sweep()? | self.wheel.sweep()? | self.verses.sweep()? | self.backdrop.sweep()? | self.dust.sweep()?) }
 }
 
 /// Draws the part `area` of a larger picture: all of the surface (`whole`), or only this place of it.

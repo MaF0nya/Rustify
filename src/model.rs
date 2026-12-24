@@ -438,7 +438,7 @@ pub struct Install { pub found: Option<String>, pub desktop: bool, pub autostart
 pub struct State {
     pub width: f32, pub height: f32, pub mini: bool, pub cinema: bool, // the window in units
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
-    pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>,
+    pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>, pub gap: Option<(Vec<usize>, f32)>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub shelves: Shelves, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
     pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub away: Option<String>, pub tier: String,
     // away: another device plays what is shown; its name, empty until it is known

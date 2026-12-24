@@ -3,6 +3,7 @@ use crate::assets::{Face, style};
 
 pub const ROW: f32 = 56.0;
 pub const FIRST: f32 = 417.33; // where the rows start while nothing is scrolled
+const CLOSING: (f32, f32) = (0.25, 0.4); // the gap of a row that is gone waits, then closes; seconds
 const HEAD: f32 = 36.0; // the line with "Название"
 const LEFT: f32 = 82.14; // where the names begin
 const PALE: Color = Color([0xf0, 0xc3, 0xbd], 1.0);
@@ -82,6 +83,21 @@ pub fn visible_rows(scroll: f32, height: f32, count: usize) -> (usize, usize) {
     (first.min(count), (((scroll + height) / ROW).ceil().max(0.0) as usize).min(count))
 }
 
+/// How far a row still stands below its place, because the rows before it have just been taken out: `gap` has their old places and the seconds since then.
+fn sunk(gap: &Option<(Vec<usize>, f32)>, n: usize) -> f32 {
+    let Some((gone, time)) = gap else { return 0.0 };
+    let t = ((time - CLOSING.0) / CLOSING.1).clamp(0.0, 1.0);
+    gone.iter().enumerate().filter(|(k, old)| **old <= n + k).count() as f32 * ROW * (1.0 - t * t * (3.0 - 2.0 * t))
+}
+pub fn closed(time: f32) -> bool { time >= CLOSING.0 + CLOSING.1 }
+
+/// The places of rows in the window, as far as they are seen.
+pub fn places(state: &State, rows: &[usize]) -> Vec<(usize, Rect)> {
+    let (c, top) = (columns(state), (FIRST - state.scroll).max(TOP + HEAD));
+    let seen = rect(c.left, top, c.right - c.left, state.height - 8.0 - top);
+    rows.iter().map(|n| (*n, rect(c.left, FIRST - state.scroll + *n as f32 * ROW, seen.w, ROW).cut(seen))).filter(|p| p.1.h > 1.0 && p.1.w > 1.0).collect()
+}
+
 pub fn draw(ui: &Ui) {
     let Some(list) = ui.s.list() else { return pages::absent(ui) };
     ui.page_height.set(FIRST - TOP + ui.s.rows.len() as f32 * ROW + 24.0);
@@ -98,7 +114,7 @@ pub fn draw(ui: &Ui) {
     let start = FIRST - ui.s.scroll; // where row 0 is
     let paint = || {
         let (from, to) = visible_rows(rows.y - start, rows.h, ui.s.rows.len());
-        for n in from..to { row(ui, &list.tracks[ui.s.rows[n]], n, start + n as f32 * ROW, rows, &table); }
+        for n in from..to { row(ui, &list.tracks[ui.s.rows[n]], n, start + n as f32 * ROW + sunk(&ui.s.gap, n), rows, &table); }
         if let Some(Carry { over: Some(Spot::Row(n)), .. }) = &ui.s.carry { d.bar(rect(c.left, start + *n as f32 * ROW - 1.0, c.right - c.left, 2.0), ui.accent()); }
     };
     if ui.s.rows.is_empty() && !list.tracks.is_empty() && !ui.s.typed(Field::Find).trim().is_empty() { d.text(tr!("Ничего не нашлось", "Nothing found"), BODY, rect(c.left, start + 12.0, c.right - c.left, 24.0), ui.dim()); }
@@ -288,6 +304,15 @@ fn header(ui: &Ui, list: &List, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_close_the_gap() {
+        // of the rows 0 to 6 the ones at 2 and 4 are gone
+        let gap = |time| Some((vec![2, 4], time));
+        assert_eq!([0, 1, 2, 3, 4].map(|n| sunk(&gap(0.0), n) / ROW), [0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert!(sunk(&gap(0.45), 2) > 0.0 && sunk(&gap(0.45), 2) < ROW && !closed(0.45));
+        assert!(sunk(&gap(0.7), 4) == 0.0 && closed(0.7) && sunk(&None, 4) == 0.0);
+    }
 
     #[test]
     fn only_seen_rows() {

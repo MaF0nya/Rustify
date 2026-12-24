@@ -81,6 +81,8 @@ impl App {
         rows.retain(|n| *n < list.tracks.len());
         let kept = keep_files(&list.tracks, &mut rows);
         if rows.is_empty() { return if kept { self.say(tr!("Копии файлов умеет убирать только сам Spotify", "Only Spotify itself can remove copies of files")) }; }
+        self.crumble(uri, &rows);
+        let Some(list) = self.state.lists.get(uri) else { return };
         // the list goes on after the song before the ones that are taken out
         let goes = |uri: &str| rows.iter().any(|n| list.tracks[*n].uri == uri);
         if goes(&self.state.left_at) && self.playing_list().is_some_and(|l| l.0.uri == uri) && let Some(before) = self.in_order(true, usize::MAX).into_iter().find(|t| !goes(&t.uri)) { self.state.left_at = before.uri; }
@@ -108,6 +110,21 @@ impl App {
         self.choose_none();
         if files.is_empty() { self.order_rows(); self.find_next(); } else { self.own_files(); }
         self.say(&trf!("Убрано: {}. Ctrl+Z вернёт", "Removed {}. Ctrl+Z brings them back", tracks(count)));
+    }
+
+    /// The rows that are seen turn into dust, and the ones below them close the gap.
+    fn crumble(&mut self, uri: &str, gone: &[usize]) {
+        let s = &self.state;
+        if s.mini || s.strip || s.cinema || s.doubles || s.list().is_none_or(|l| l.uri != uri) { return; }
+        let rows: Vec<usize> = (0..s.rows.len()).filter(|n| gone.contains(&s.rows[*n])).collect();
+        let places = ui::playlist::places(s, &rows);
+        let Some(above) = places.first().and_then(|p| rows.iter().position(|n| *n == p.0)) else { return };
+        let (scale, areas) = (self.scale(), places.iter().map(|p| pixels(p.1, self.scale())).collect::<Vec<_>>());
+        let Layers { device, composition, dust, .. } = &mut self.layers;
+        let done = dust.blow(device, composition, &areas, |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { ui::draw(&self.state, &d, &self.theme); d.finish(); });
+        if done.is_err() { return; } // the rows go without a show
+        self.state.gap = Some((places.iter().map(|p| p.0 - above).collect(), 0.0));
+        self.frame = Instant::now();
     }
 
     /// Tells Spotify which songs were taken out.

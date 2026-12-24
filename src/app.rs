@@ -428,7 +428,7 @@ impl App {
     fn side_end(&self) -> f32 { if let Some(end) = self.layers.verses.end() { return end; } (self.side_height - (self.state.height - 502.0)).max(0.0) }
     fn page_end(&self) -> f32 { (self.page_height - ui::page_area(&self.state).h).max(0.0) }
 
-    pub fn moving(&self) -> bool { self.state.hello.is_some() || self.pushing() != 0.0 || self.scroll_to != self.state.scroll || self.side_to != self.state.side_scroll || self.glowing || self.gleam || self.over || self.state.loudness != self.state.now.volume as f32 || self.state.cutter.as_ref().is_some_and(|c| c.open && !c.still()) }
+    pub fn moving(&self) -> bool { self.state.hello.is_some() || self.pushing() != 0.0 || self.scroll_to != self.state.scroll || self.side_to != self.state.side_scroll || self.glowing || self.gleam || self.over || self.state.gap.is_some() || self.state.loudness != self.state.now.volume as f32 || self.state.cutter.as_ref().is_some_and(|c| c.open && !c.still()) }
 
     /// One picture of what this program moves itself: the scrolling of a page, and the light under the mouse.
     pub fn step(&mut self) {
@@ -475,7 +475,10 @@ impl App {
             parts.push(player::volume(&self.state).grow(9.0));
         }
         if let Some(cutter) = self.state.cutter.as_mut().filter(|c| c.open && !c.still()) { cutter.glide(time); self.over = true; }
-        let page = if self.state.scroll != old.0 { Some(ui::panes(&self.state)[1]) } else { None };
+        let closes = self.state.gap.is_some();
+        if let Some(gap) = &mut self.state.gap { gap.1 += time; }
+        self.state.gap.take_if(|g| ui::playlist::closed(g.1));
+        let page = if self.state.scroll != old.0 || closes { Some(ui::panes(&self.state)[1]) } else { None };
         let side = if self.state.side_scroll != old.1 { let p = ui::panes(&self.state); Some(rect(p[5].x, p[5].y, p[5].w, self.state.height - p[5].y)) } else { None };
         if self.dirty { let _ = self.draw(); }
         else {
@@ -1920,7 +1923,9 @@ impl App {
             Action::Remove => {
                 let Some((track, list)) = self.state.now.track.clone().zip(self.playing_list().map(|l| l.0.clone())) else { return self.say(tr!("Трек играет не из твоего плейлиста", "This track isn't playing from your playlist")) };
                 if list.uri != LIKED && (!list.mine || !list.uri.contains(":playlist:")) { return self.say(tr!("Убрать трек можно только из своего плейлиста", "You can only remove a track from your own playlist")); }
-                self.skip(false);
+                // the next song is started by its name: Spotify would look for it from the place of this one, which is not in the list any more
+                let next = if self.state.away.is_none() { self.next_ours() } else { None }.or_else(|| self.state.queue.first().map(|q| q.0.clone())).filter(|t| t.uri != track.uri);
+                match next { Some(next) if self.queued_by_user().is_none() => self.start(self.state.now.context.clone(), Some(next.uri), 0), _ => self.skip(false) }
                 self.act(Action::RemoveTrack(list.uri, track.uri));
             }
             Action::Save => if let Some(track) = self.state.now.track.clone() { 
