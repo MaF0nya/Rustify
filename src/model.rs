@@ -325,7 +325,7 @@ pub struct Menu { pub at: (f32, f32), pub items: Vec<Item> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    WindowMenu, Back, Forward, Settings, Tab(Tab), Home, Account, Minimize, Maximize, Close,
+    Back, Forward, Settings, Tab(Tab), Home, Account, Minimize, Maximize, Close,
     PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),

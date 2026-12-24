@@ -212,7 +212,9 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let line = 290.7 + y;
     let here = ui.s.now.playing && ui.s.now.context == context_of(&list.uri, &ui.s.me.uri);
     let play = Action::PlayList(list.uri.clone());
-    d.circle((56.8, line), 24.1 + 0.9 * ui.on(&play), ui.accent());
+    let radius = 24.1 + 0.9 * ui.on(&play);
+    d.circle((56.8, line), radius, ui.accent());
+    ui.bright_glass(Rect::around((56.8, line), 2.0 * radius, 2.0 * radius), radius, &play);
     d.icon(if here { "pause24" } else { "play24" }, (56.8, line), 24.0, Color(ui.t.sky_bottom, 1.0));
     ui.hit(Rect::around((56.8, line), 48.0, 48.0), play);
     if let Some(track) = &ui.s.now.track {
@@ -250,7 +252,8 @@ fn header(ui: &Ui, list: &List, y: f32) {
         if own || !list.mine && action != Action::Mix { continue; }
         let wide = 36.0 + d.width(words, BODY_BOLD) + 16.0;
         let chip = rect(x, row.y, wide, row.h);
-        d.fill(chip, 16.0, ui.text().fade(0.1 + 0.06 * ui.on(&action)));
+        d.fill(chip, 16.0, ui.text().fade(0.1));
+        ui.glass(chip, 16.0, &action);
         d.icon(icon, (x + 19.6, chip.center().1), 16.0, ui.text());
         d.text(words, BODY_BOLD, rect(x + 35.9, chip.y, wide, chip.h), ui.text());
         ui.hit(chip, action);

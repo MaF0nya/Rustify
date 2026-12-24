@@ -1,6 +1,6 @@
 //! Spotify's Web API: the playlists, the search, the liked songs and starting a track in its playlist.
 use crate::model::*;
-use crate::soloist::Command;
+use crate::soloist::{Command, Playback};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -228,6 +228,13 @@ impl WebApi {
     pub fn devices(&self) -> Answer<Vec<Device>> {
         Ok(self.get("/me/player/devices")?["devices"].as_array().into_iter().flatten().map(|d| Device { id: words(&d["id"]), name: words(&d["name"]), kind: words(&d["type"]), active: d["is_active"] == true, volume: d["volume_percent"].as_u64().filter(|_| d["supports_volume"] != false).map(|v| v as u8) }).collect())
     }
+    /// What plays now, wherever that is; `own` is the device of this client.
+    pub fn player(&self, own: &str) -> Answer<Playback> {
+        let p = self.get("/me/player")?;
+        let repeat = match p["repeat_state"].as_str() { Some("context") => Repeat::Context, Some("track") => Repeat::Track, _ => Repeat::Off };
+        let position = Position { ms: p["progress_ms"].as_u64().unwrap_or(0) as u32, at: sky::now_ms() as u64, moving: p["is_playing"] == true };
+        Ok(Playback { playing: p["is_playing"] == true, track: p["item"]["uri"].is_string().then(|| track(&p["item"])), context: words(&p["context"]["uri"]), position, shuffle: p["shuffle_state"] == true, repeat, volume: 0, active: p["device"]["id"] == own, tier: String::new() })
+    }
     pub fn move_to(&self, device: &str) -> Answer<()> { self.call("PUT", "/me/player", Some(json!({ "device_ids": [device] }))).map(|_| ()) }
 
     /// Does it on the device that plays now, wherever that is.
@@ -427,6 +434,16 @@ mod tests {
         api.play("spotify:playlist:p", None, 0, "").unwrap();
         assert_eq!(log.lock().unwrap()[1..].iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["PUT /me/player/play", "PUT /me/player/pause", "POST /me/player/next", "POST /me/player/previous", "PUT /me/player/seek?position_ms=7", "PUT /me/player/volume?volume_percent=40",
             "PUT /me/player/shuffle?state=true", "PUT /me/player/repeat?state=context", "POST /me/player/queue?uri=spotify%3Atrack%3At", r#"PUT /me/player/play {"context_uri":"spotify:playlist:p"}"#]);
+    }
+
+    #[test]
+    fn asks_what_plays() {
+        let (api, _, _) = server(|p, _| ok(if p.starts_with("POST") { TOKEN.to_string() } else { r#"{"device":{"id":"ph"},"is_playing":true,"progress_ms":7000,"shuffle_state":true,"repeat_state":"context","context":{"uri":"spotify:playlist:p"},"item":{"uri":"spotify:track:t","name":"T","duration_ms":9000}}"#.to_string() }));
+        let p = api.player("pc").unwrap();
+        assert_eq!((p.track.unwrap().uri.as_str(), p.playing, p.position.ms, p.position.moving, p.shuffle, p.repeat, p.context.as_str(), p.active), ("spotify:track:t", true, 7000, true, true, Repeat::Context, "spotify:playlist:p", false));
+        assert!(api.player("ph").unwrap().active);
+        let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (204, String::new(), String::new()) });
+        assert!(api.player("pc").unwrap().track.is_none());
     }
 
     #[test]

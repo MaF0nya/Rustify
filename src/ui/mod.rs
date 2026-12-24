@@ -24,14 +24,14 @@ pub const NAME: Style = style(Face::Text, 16);
 
 pub struct Ui<'a> {
     pub d: &'a Draw<'a>, pub s: &'a State, pub t: &'a Theme, pub hits: RefCell<Vec<(Rect, Action)>>,
-    side_height: Cell<f32>, page_height: Cell<f32>, bars: Cell<Option<((f32, f32), Rect)>>, fields: RefCell<Vec<Written>>,
+    side_height: Cell<f32>, page_height: Cell<f32>, bars: Cell<Option<((f32, f32), Rect)>>, fields: RefCell<Vec<Written>>, glass: RefCell<Vec<Rect>>,
 }
 
 /// The text in a field: where it begins, how it looks, and what it is.
 pub type Written = (Field, f32, Style, String);
 
-/// What the picture tells about itself: what can be pressed, how high its parts are, where the jumping bars are and in which part they are seen, and the texts in the fields.
-pub struct Drawn { pub hits: Vec<(Rect, Action)>, pub side_height: f32, pub page_height: f32, pub bars: Option<((f32, f32), Rect)>, pub fields: Vec<Written> }
+/// What the picture tells about itself: what can be pressed, how high its parts are, where the jumping bars are and in which part they are seen, the texts in the fields, and where the light follows the mouse.
+pub struct Drawn { pub hits: Vec<(Rect, Action)>, pub side_height: f32, pub page_height: f32, pub bars: Option<((f32, f32), Rect)>, pub fields: Vec<Written>, pub glass: Vec<Rect> }
 
 /// Where the columns are, in units. The right column keeps its width, the left one takes the rest.
 #[derive(Clone, Copy)]
@@ -44,9 +44,9 @@ pub const TOP: f32 = 64.0; // the height of the top bar
 
 impl<'a> Ui<'a> {
     fn new(state: &'a State, d: &'a Draw<'a>, theme: &'a Theme) -> Ui<'a> {
-        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), side_height: Cell::new(0.0), page_height: Cell::new(0.0), bars: Cell::new(None), fields: Default::default() }
+        Ui { d, s: state, t: theme, hits: RefCell::new(Vec::new()), side_height: Cell::new(0.0), page_height: Cell::new(0.0), bars: Cell::new(None), fields: Default::default(), glass: Default::default() }
     }
-    fn drawn(self) -> Drawn { Drawn { hits: self.hits.into_inner(), side_height: self.side_height.get(), page_height: self.page_height.get(), bars: self.bars.get(), fields: self.fields.into_inner() } }
+    fn drawn(self) -> Drawn { Drawn { hits: self.hits.into_inner(), side_height: self.side_height.get(), page_height: self.page_height.get(), bars: self.bars.get(), fields: self.fields.into_inner(), glass: self.glass.into_inner() } }
     pub fn text(&self) -> Color { self.t.text.into() }
     pub fn dim(&self) -> Color { self.t.subtext.into() }
     pub fn accent(&self) -> Color { self.t.button.into() }
@@ -56,11 +56,23 @@ impl<'a> Ui<'a> {
     pub fn lit(&self, action: &Action) -> Color { self.dim().mix(self.text(), self.on(action)) }
     pub fn hit(&self, area: Rect, action: Action) { if area.w > 0.0 && area.h > 0.0 { self.hits.borrow_mut().push((area, action)); } }
 
+    /// The glass on a button, under its icon or words.
+    pub fn glass(&self, area: Rect, radius: f32, action: &Action) { self.shine(area, radius, action, false); }
+    /// The same on a button that is bright itself.
+    pub fn bright_glass(&self, area: Rect, radius: f32, action: &Action) { self.shine(area, radius, action, true); }
+    fn shine(&self, area: Rect, radius: f32, action: &Action, bright: bool) {
+        self.glass.borrow_mut().push(area);
+        let (on, (x, y)) = (self.on(action), self.s.mouse);
+        if on > 0.0 && area.grow(30.0).holds(x, y) { self.d.glass(area, radius, (x, y), on, self.text(), bright); } // two buttons can do the same: only the one at the mouse shines
+    }
+
     /// An icon to press: brighter under the mouse.
     pub fn button(&self, name: &str, center: (f32, f32), size: f32, reach: f32, color: Color, action: Action) {
         let color = if color == self.dim() { self.lit(&action) } else { color };
+        let area = Rect::around(center, reach, reach);
+        self.glass(area, reach / 2.0, &action);
         self.d.icon(name, center, size, color);
-        self.hit(Rect::around(center, reach, reach), action);
+        self.hit(area, action);
     }
 
     /// The cover, or a plate with a note.

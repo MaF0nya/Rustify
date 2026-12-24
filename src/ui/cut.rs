@@ -129,7 +129,8 @@ pub fn window(ui: &Ui, cutter: &cuts::Cutter) {
         let words = format!("{words}  {}", cuts::exact(ms));
         let action = Action::CutEnd(end);
         let chip = rect(at, below, d.width(&words, BODY.even()) + 28.0, 30.0);
-        d.fill(chip, 15.0, ui.text().fade(0.08 + 0.08 * ui.on(&action)));
+        d.fill(chip, 15.0, ui.text().fade(0.08));
+        ui.glass(chip, 15.0, &action);
         d.border(chip, 15.0, 1.0, CUT.fade(if end { cutter.lit } else { 1.0 - cutter.lit }));
         d.text_at(&words, BODY.even(), chip, ui.text(), Align::Center);
         ui.hit(chip, action);

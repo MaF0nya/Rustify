@@ -17,8 +17,7 @@ impl Page<'_, '_> {
     /// A line that can be pressed; gives its area.
     fn row(&mut self, words: &str, high: f32, action: Action) -> Rect {
         let area = rect(self.left, self.y, self.wide, high);
-        let on = self.ui.on(&action);
-        if on > 0.0 { self.ui.d.fill(rect(area.x - 10.0, area.y, area.w + 20.0, high), 6.0, self.ui.text().fade(0.07 * on)); }
+        if action != Action::Nothing { self.ui.glass(rect(area.x - 10.0, area.y, area.w + 20.0, high), 6.0, &action); }
         self.ui.d.text(words, BODY, rect(area.x, area.y, area.w - 60.0, high), self.ui.text());
         if action != Action::Nothing { self.hit(area.grow(0.0), action); }
         self.y += high;
@@ -34,7 +33,8 @@ impl Page<'_, '_> {
     }
     fn button(&mut self, words: &str, action: Action) {
         let area = rect(self.left, self.y, self.ui.d.width(words, BODY_BOLD) + 32.0, 34.0);
-        self.ui.d.fill(area, 17.0, self.ui.text().fade(0.1 + 0.08 * self.ui.on(&action)));
+        self.ui.d.fill(area, 17.0, self.ui.text().fade(0.1));
+        self.ui.glass(area, 17.0, &action);
         self.ui.d.text_at(words, BODY_BOLD, area, self.ui.text(), Align::Center);
         self.hit(area, action);
         self.y += 34.0;
@@ -60,7 +60,8 @@ fn tabs(page: &mut Page) {
         let wide = d.width(tab.words(), BODY) + 24.0;
         if x + wide > page.left + page.wide + 1.0 && x > page.left { (x, page.y) = (page.left, page.y + 40.0); }
         let area = rect(x, page.y, wide, 32.0);
-        d.fill(area, 16.0, if open { page.ui.accent() } else { page.ui.text().fade(0.1 + 0.08 * page.ui.on(&action)) });
+        d.fill(area, 16.0, if open { page.ui.accent() } else { page.ui.text().fade(0.1) });
+        if open { page.ui.bright_glass(area, 16.0, &action); } else { page.ui.glass(area, 16.0, &action); }
         d.text_at(tab.words(), BODY, area, if open { BLACK } else { page.ui.text() }, Align::Center);
         page.hit(area, action);
         x += wide + 7.0;
@@ -97,7 +98,8 @@ fn keys(page: &mut Page) {
         let combo = if waits { tr!("Жду клавиши…", "Press the keys…").to_string() } else { setup.keys[n].map_or(tr!("не задано", "not set").to_string(), combo_words) };
         let wide = d.width(&combo, BODY) + 28.0;
         let chip = rect(page.left + page.wide - wide, middle - 15.0, wide, 30.0);
-        d.fill(chip, 6.0, ui.text().fade(0.09 + 0.08 * ui.on(&action)));
+        d.fill(chip, 6.0, ui.text().fade(0.09));
+        ui.glass(chip, 6.0, &action);
         if waits { d.border(chip, 6.0, 1.5, ui.accent()); }
         d.text_at(&combo, BODY, chip, if waits { ui.accent() } else if setup.keys[n].is_none() { ui.dim() } else if setup.taken[n] { RED } else { ui.text() }, Align::Center);
         if setup.taken[n] && !waits { d.text_at(tr!("занято", "taken"), SMALL, rect(chip.x - 80.0, page.y, 70.0, 40.0), RED, Align::Right); }
@@ -142,7 +144,8 @@ fn styles(page: &mut Page) {
     for (n, (around, words)) in [(Around::Glow, tr!("Сияние", "Glow")), (Around::Ring, tr!("Кольцо NCS", "NCS ring")), (Around::None, tr!("Без анимации", "No animation"))].into_iter().enumerate() {
         let (area, action) = (rect(page.left + n as f32 * (wide + 12.0), page.y, wide, 148.0), Action::Around(around));
         let chosen = ui.s.around == around;
-        d.fill(area, 8.0, ui.text().fade(0.06 + 0.05 * ui.on(&action)));
+        d.fill(area, 8.0, ui.text().fade(0.06));
+        ui.glass(area, 8.0, &action);
         if chosen { d.border(area, 8.0, 2.0, ui.accent()); }
         pulse::sample(d, (area.center().0, area.y + 60.0), 38.0, around, ui.t);
         d.text_at(words, BODY, rect(area.x, area.bottom() - 34.0, wide, 24.0), ui.text(), Align::Center);
@@ -154,6 +157,10 @@ fn styles(page: &mut Page) {
 }
 
 fn program(page: &mut Page) {
+    page.head(tr!("Язык", "Language"));
+    let english = crate::words::english();
+    for (words, chosen) in [("Русский", !english), ("English", english)] { page.choice(words, chosen, if chosen { Action::Nothing } else { Action::Language }); }
+    page.y += 24.0;
     page.switch(tr!("Запускать вместе с Windows", "Start with Windows"), page.ui.s.setup.autostart, Action::Autostart);
     for (words, icon, action) in [(tr!("Папка с кэшем музыки", "Music cache folder"), "folder16", Action::CacheFolder), (tr!("Выйти из программы", "Quit"), "cross16", Action::Quit)] {
         let area = page.row(words, 42.0, action);

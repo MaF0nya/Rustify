@@ -21,7 +21,7 @@ pub fn menu(ui: &Ui, menu: &Menu) {
     for (i, item) in menu.items.iter().enumerate() {
         let line = rect(area.x + 4.0, area.y + 4.0 + i as f32 * 40.0, wide - 8.0, 40.0);
         let on = if item.action == Action::Nothing { 0.0 } else { ui.on(&item.action) };
-        if on > 0.0 { d.fill(line, 4.0, ui.text().fade(0.1 * on)); }
+        if item.action != Action::Nothing { ui.glass(line, 4.0, &item.action); }
         let color = if item.action == Action::Nothing { ui.dim() } else { ui.text() };
         if !item.icon.is_empty() { d.icon(item.icon, (line.x + 20.0, line.center().1), 16.0, ui.dim().mix(ui.text(), on)); }
         let left = if menu.items.iter().any(|i| matches!(i.action, Action::Column(_))) { 14.0 } else { 40.0 };
@@ -82,9 +82,9 @@ pub fn away_area(state: &State, assets: &Assets) -> Rect {
 }
 pub fn away_pill(ui: &Ui, up: bool) {
     let (d, area) = (ui.d, away_area(ui.s, ui.d.assets));
-    let on = ui.on(&Action::ShowPlaying);
-    d.fill(area, 18.0, Color(ui.t.card, 1.0).mix(ui.text(), 0.12 * on));
+    d.fill(area, 18.0, ui.t.card.into());
     d.border(area, 18.0, 1.0, ui.text().fade(0.12));
+    ui.glass(area, 18.0, &Action::ShowPlaying);
     d.triangle((area.x + 24.0, area.center().1), 5.0, !up, ui.accent());
     d.text(to_song(), BODY_BOLD, rect(area.x + 38.0, area.y, area.w - 44.0, area.h), ui.text());
     ui.hit(area, Action::ShowPlaying);
@@ -138,8 +138,7 @@ pub(super) fn field(ui: &Ui, field: Field, area: Rect, hint: &str) {
 pub fn pill(ui: &Ui, words: &str, right: f32, y: f32, main: bool, action: Action) -> f32 {
     let wide = ui.d.width(words, BODY_BOLD) + 40.0;
     let area = rect(right - wide, y, wide, 40.0);
-    let area = area.grow(ui.on(&action));
-    if main { ui.d.fill(area, 20.0, ui.accent()); }
+    if main { ui.d.fill(area, 20.0, ui.accent()); ui.bright_glass(area, 20.0, &action); } else { ui.glass(area, 20.0, &action); }
     ui.d.text_at(words, BODY_BOLD, area, if main { BLACK } else { ui.text() }, Align::Center);
     ui.hit(area, action);
     right - wide - 8.0

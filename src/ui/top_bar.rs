@@ -6,9 +6,8 @@ pub fn draw(ui: &Ui) {
     if ui.s.install.is_some() { return language(ui, ui.s.width - 118.0); }
     if ui.s.cinema { return; }
     if ui.s.mini { return ui.button("pip16", (24.0, middle), 16.0, 32.0, ui.dim(), Action::Mini); }
-    ui.button("dots16", (32.7, middle), 20.0, 40.0, ui.text(), Action::WindowMenu);
     if ui.s.update {
-        let (area, words) = (rect(51.0, middle - 16.0, 132.0, 32.0), tr!("Доступно обновление", "Update available"));
+        let (area, words) = (rect(32.73, middle - 16.0, 132.0, 32.0), tr!("Доступно обновление", "Update available"));
         let [style, small] = [12, 11].map(|size| crate::assets::style(Face::Bold, size)); // Segoe UI is wider than the font of Spotify
         d.text(words, if d.width(words, style) <= area.w { style } else { small }, area, Color([0xff, 0x4d, 0x4d], 1.0).mix(Color([0xff, 0x8a, 0x8a], 1.0), ui.on(&Action::Update)));
         ui.hit(area, Action::Update);
@@ -21,10 +20,10 @@ pub fn draw(ui: &Ui) {
 
     // home and search stand in the middle of the window, but not under the buttons on the right
     let wide = (ui.s.width / 2.0).clamp(350.0, 546.0);
-    let right = ((ui.s.width + wide) / 2.0).min(ui.s.width - 282.97);
+    let right = ((ui.s.width + wide) / 2.0).min(ui.s.width - 227.12);
     let left = ((ui.s.width - wide) / 2.0).max(244.41);
     let round = |x, name, size, action: Action| {
-        d.circle((x, middle), 24.0 + ui.on(&action), ui.t.card.into());
+        d.circle((x, middle), 24.0, ui.t.card.into());
         ui.button(name, (x, middle), size, 48.0, ui.dim(), action);
     };
     round(left - 31.95, "gear24", 24.0, Action::Settings);
@@ -32,24 +31,26 @@ pub fn draw(ui: &Ui) {
     let field = rect(left + 55.7, middle - 24.0, right - left - 55.7, 48.0);
     d.fill(field, 24.0, ui.t.card.into());
     let focused = ui.s.focus == Some(Field::Search);
+    ui.glass(field, 24.0, &Action::Focus(Field::Search));
     if focused { d.border(field, 24.0, 1.8, ui.text()); }
     d.icon("search24", (field.x + 23.6, middle), 24.0, if focused { ui.text() } else { ui.lit(&Action::Focus(Field::Search)) });
     ui.hit(field, Action::Focus(Field::Search));
     ui.field(Field::Search, rect(field.x + 47.3, field.y, field.w - 71.0, 48.0), NAME, tr!("Что хочешь включить?", "What do you want to play?"));
 
     let account = (ui.s.width - 162.87, middle);
-    d.circle(account, 24.0 + ui.on(&Action::Account), ui.t.card.into());
+    d.circle(account, 24.0, ui.t.card.into());
+    ui.glass(Rect::around(account, 48.0, 48.0), 24.0, &Action::Account);
     d.circle(account, 16.0, Color([0xff, 0x64, 0x37], 1.0));
     let letter = ui.s.me.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
     d.text_at(&letter, BODY_BOLD, Rect::around(account, 32.0, 32.0), BLACK, Align::Center);
     ui.hit(Rect::around(account, 48.0, 48.0), Action::Account);
-
-    language(ui, account.0 - 55.85);
 }
 
+/// Only in the window of the installation; later it is in the settings.
 fn language(ui: &Ui, x: f32) {
     let (d, center) = (ui.d, (x, 32.0));
-    d.circle(center, 24.0 + ui.on(&Action::Language), ui.t.card.into());
+    d.circle(center, 24.0, ui.t.card.into());
+    ui.glass(Rect::around(center, 48.0, 48.0), 24.0, &Action::Language);
     d.text_at(tr!("RU", "EN"), BODY_BOLD, Rect::around(center, 48.0, 32.0), ui.lit(&Action::Language), Align::Center);
     ui.hit(Rect::around(center, 48.0, 48.0), Action::Language);
 }

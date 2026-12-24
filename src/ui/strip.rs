@@ -14,7 +14,9 @@ pub fn draw(ui: &Ui) {
         cut::bar(ui, progress());
     }
     ui.button("previous16", (240.0, line), 16.0, 32.0, ui.dim(), Action::Previous);
-    d.circle((274.0, line), 16.0 + 0.8 * ui.on(&Action::PlayPause), WHITE);
+    let radius = 16.0 + 0.8 * ui.on(&Action::PlayPause);
+    d.circle((274.0, line), radius, WHITE);
+    ui.bright_glass(Rect::around((274.0, line), 2.0 * radius, 2.0 * radius), radius, &Action::PlayPause);
     d.icon(if ui.s.now.playing { "pause16" } else { "play16" }, (274.0, line), 16.0, Color(ui.t.sky_bottom, 1.0));
     ui.hit(Rect::around((274.0, line), 32.0, 32.0), Action::PlayPause);
     ui.button("next16", (308.0, line), 16.0, 32.0, ui.dim(), Action::Next);

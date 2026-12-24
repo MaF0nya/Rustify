@@ -77,7 +77,9 @@ pub fn buttons(ui: &Ui, middle: f32, line: f32) {
     ui.button("shuffle16", (middle - 88.57, line), 16.0, 32.0, if shuffled { ui.accent() } else { ui.dim() }, Action::Shuffle);
     if shuffled { d.circle((middle - 88.57, line + 14.0), 2.0, ui.accent()); }
     ui.button("previous16", (middle - 47.7, line), 16.0, 32.0, ui.dim(), Action::Previous);
-    d.circle((middle, line), 16.0 + 0.8 * ui.on(&Action::PlayPause), WHITE);
+    let radius = 16.0 + 0.8 * ui.on(&Action::PlayPause);
+    d.circle((middle, line), radius, WHITE);
+    ui.bright_glass(Rect::around((middle, line), 2.0 * radius, 2.0 * radius), radius, &Action::PlayPause);
     d.icon(if ui.s.now.playing { "pause16" } else { "play16" }, (middle, line), 16.0, Color(ui.t.sky_bottom, 1.0));
     ui.hit(Rect::around((middle, line), 32.0, 32.0), Action::PlayPause);
     ui.button("next16", (middle + 47.8, line), 16.0, 32.0, ui.dim(), Action::Next);

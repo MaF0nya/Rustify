@@ -249,5 +249,21 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// Light that falls on glass: strongest at the mouse, weak far from it; and the edge, which shines beside the mouse. On a bright button the glass is dark instead, and clear at the mouse.
+    pub fn glass(&self, area: Rect, radius: f32, at: (f32, f32), on: f32, light: Color, bright: bool) {
+        let reach = area.w.min(area.h) * 1.3;
+        let beam = |near: Color, far: Color| unsafe {
+            let stops = [(0.0, near), (1.0, far)].map(|(position, color)| D2D1_GRADIENT_STOP { position, color: color.fade(on).d2d() });
+            let stops = self.context.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            self.context.CreateRadialGradientBrush(&D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2 { X: at.0, Y: at.1 }, radiusX: reach, radiusY: reach, ..Default::default() }, None, &stops)
+        };
+        let round = |area: Rect| D2D1_ROUNDED_RECT { rect: f(area), radiusX: radius, radiusY: radius };
+        let (inside, edge) = if bright { (beam(BLACK.fade(0.0), BLACK.fade(0.2)), beam(WHITE, BLACK.fade(0.12))) } else { (beam(light.fade(0.3), light.fade(0.07)), beam(light.fade(0.95), light.fade(0.15))) };
+        unsafe {
+            if let Ok(brush) = inside { self.context.FillRoundedRectangle(&round(area), &brush); }
+            if let Ok(brush) = edge { self.context.DrawRoundedRectangle(&round(area.grow(-0.7)), &brush, 1.4, None); }
+        }
+    }
+
     pub fn finish(self) { unsafe { self.context.SetTransform(&self.base); } self.assets.tidy(); }
 }
