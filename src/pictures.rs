@@ -27,8 +27,8 @@ pub fn cut(file: &[u8], piece: [i32; 4], width: u32, height: u32) -> Result<Vec<
 }
 
 /// The colour of the light around a round cover, from its square of pixels. A strong hue that covers a good part of the disc gives its colour to the light;
-/// the less there is of it and the paler it is, the more the light has the mean colour of the whole cover, so that a red word on a white cover does not make it red.
-/// It is made bright enough for a dark window. Without pixels there is none.
+/// a little of it, or a pale one, leaves the light the mean colour of the whole cover, so that a red word on a white cover does not make it red. There is not much between the two: a mixture looks muddy.
+/// It is made bright enough for a dark window, but around a dark cover without a clear hue it is only a haze: a bright one would look like a white border. Without pixels there is none.
 pub fn light(pixels: &[u8]) -> Option<Color> {
     const HUES: usize = 24;
     let side = (pixels.len() as f32 / 4.0).sqrt() as usize;
@@ -60,16 +60,17 @@ pub fn light(pixels: &[u8]) -> Option<Color> {
     let top = |c: [f32; 3]| c[0].max(c[1]).max(c[2]).max(1.0);
     // the colours of skin and wood are only for the light when they are really strong
     let (pale, full) = if n == 1 || n == 2 { (0.5, 0.8) } else { (0.25, 0.55) };
-    let part = rise((best[4] + beside(n).iter().map(|h| h[4]).sum::<f32>()) / f32::max(bright, 1.0), 0.15, 0.5) * rise(1.0 - hue[0].min(hue[1]).min(hue[2]) / top(hue), pale, full);
+    let part = rise((best[4] + beside(n).iter().map(|h| h[4]).sum::<f32>()) / f32::max(bright, 1.0), 0.1, 0.22) * rise(1.0 - hue[0].min(hue[1]).min(hue[2]) / top(hue), pale, full);
     // both are as bright before they are mixed, else a bright one would hide the other
     let lift = |c: [f32; 3], to: f32| if top(c) < 2.0 { [to; 3] } else { c.map(|v| v * (to / top(c)).max(1.0)) };
     // a deep red stays deep, like wine: as bright as the others it would be the red of a traffic light
     let deep = if n == 0 || n == HUES - 1 { 1.0 - rise(top(hue), 90.0, 180.0) } else { 0.0 };
-    let (mean, mut hue) = (lift(mean, 180.0), lift(hue, 200.0 - 70.0 * deep));
+    let haze = (1.0 - rise(bright / seen, 45.0, 90.0)) * (1.0 - part);
+    let (mean, mut hue) = (lift(mean, 180.0 - 88.0 * haze), lift(hue, 200.0 - 70.0 * deep));
     hue[2] = hue[2].max(hue[0] * 0.22 * deep);
     let color: [f32; 3] = std::array::from_fn(|i| mean[i] + (hue[i] - mean[i]) * part);
     let shine = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]; // blue looks darker than it is
-    Some(Color(color.map(|c| c.round() as u8), 1.0).mix(WHITE, ((55.0 - shine) / (255.0 - shine).max(1.0)).max(0.0)))
+    Some(Color(color.map(|c| c.round() as u8), 1.0).mix(WHITE, ((55.0 - shine) / (255.0 - shine).max(1.0)).max(0.0)).fade(1.0 - 0.4 * haze))
 }
 /// A cover to keep: the middle square of a picture as a JPEG, at most 640 pixels wide.
 pub fn cover(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -142,7 +143,13 @@ mod tests {
         assert!(r >= 200 && g >= 180 && b >= 180, "{r} {g} {b}");
         let [r, g, b] = of(55, [110, 134, 206], [30, 30, 30]); // pale skin in the dark stays pale
         assert!(r >= 170 && r - b < 50 && g > b, "{r} {g} {b}");
-        for grey in [0, 90, 255] { let [r, g, b] = of(50, [grey; 3], [grey; 3]); assert!(r >= 179 && r == g && g == b, "{r} {g} {b}"); }
+        let haze = light(&cover(12, [225, 230, 235], [22, 20, 26])).unwrap(); // black with white letters: a haze, no white border
+        assert!(haze.0.iter().all(|c| (80..110).contains(c)) && haze.1 < 0.65, "{haze:?}");
+        let blue = light(&cover(60, [90, 40, 12], [10, 10, 10])).unwrap(); // dark, but clearly blue: as bright as ever
+        assert!(blue.0[2] >= 180 && blue.1 > 0.95, "{blue:?}");
+        let [r, g, b] = of(22, [40, 30, 225], [120, 125, 125]); // a fifth is red, the rest is grey: a clean red, not a muddy pink
+        assert!(r >= 190 && g < 80 && b < 90, "{r} {g} {b}");
+        for grey in [90, 255] { let [r, g, b] = of(50, [grey; 3], [grey; 3]); assert!(r >= 179 && r == g && g == b, "{r} {g} {b}"); }
         assert!(light(&[]).is_none());
     }
 

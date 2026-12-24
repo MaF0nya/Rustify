@@ -60,6 +60,8 @@ pub const TAKEN: usize = 13;
 pub const SLOW: usize = 14;
 pub const FRIENDS: usize = 15;
 pub const ENDED: usize = 16;
+pub const COVER: usize = 17;
+const PATIENCE: Duration = Duration::from_millis(400); // so long the cover before may stay while the new one is on its way
 const FLOW: u32 = 3000; // the songs flow into each other for three seconds, as it is set in the user's Spotify
 fn waits() -> &'static str { tr!("Spotify не отдаёт музыку, жду", "Spotify isn't sending the music, waiting") }
 const DRY: Duration = Duration::from_secs(8); // silence for so long is hardly a part of a song
@@ -74,7 +76,7 @@ pub struct App {
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
-    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
+    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<window::Stand>, before_mini: Option<window::Stand>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
@@ -112,7 +114,7 @@ impl App {
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
-            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
+            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
@@ -526,9 +528,18 @@ impl App {
         let mut faces = [beside(&self.state.prev), now.clone(), beside(&self.state.next)];
         // covers that were asked for while the user hurried through the songs, and are not needed any more
         self.assets.pictures.borrow_mut().retain(|key, entry| entry.1 < u64::MAX / 2 || faces.iter().flatten().any(|f| f.picture == key.0) && [size, backdrop::SIDE].contains(&key.1));
-        let found = covers(&self.assets.pictures, &self.assets.wanted, &mut faces, size, |face| self.layers.wheel.has(face, seat.side));
+        let late = self.late.as_ref().is_some_and(|l| now.as_ref().is_some_and(|f| f.picture == l.0) && l.1.elapsed() >= PATIENCE);
+        let found = covers(&self.assets.pictures, &self.assets.wanted, &mut faces, size, late, |face| self.layers.wheel.has(face, seat.side));
         self.fetch();
-        let Some(found) = found else { return self.ring() };
+        let Some(found) = found else {
+            let picture = now.map(|f| f.picture).unwrap_or_default();
+            if self.late.as_ref().is_none_or(|l| l.0 != picture) {
+                self.late = Some((picture, Instant::now()));
+                unsafe { SetTimer(Some(self.window), COVER, PATIENCE.as_millis() as u32 + 30, None); }
+            }
+            return self.ring();
+        };
+        if !late { self.late = None; }
         // the light has the colour of the cover: it is kept as long as the cover is on a disc
         for (face, pixels) in &found { if let Some(color) = crate::pictures::light(pixels) { self.lights.insert(face.picture.clone(), color); } }
         self.lights.retain(|picture, _| faces.iter().flatten().any(|f| f.picture == *picture));
@@ -541,7 +552,7 @@ impl App {
             if wheel.keep(composition, seat, playing)? { wheel.frame(Some(pixels(way, scale)))?; }
             return Ok(());
         }
-        let light = if cinema { crate::draw::WHITE } else { self.theme.text.into() };
+        let light = if cinema { crate::draw::WHITE } else { Color::from(self.theme.text).fade(0.4) };
         let mut skins = vec![];
         for face in new.faces.iter().flatten() {
             if wheel.has(face, seat.side) || skins.iter().any(|s: &(Face, _)| s.0 == *face) { continue; }
@@ -563,7 +574,7 @@ impl App {
     fn ring(&mut self) -> Result<()> {
         let (s, scale) = (&self.state, self.scale());
         let ((x, y), radius) = player::seat(s);
-        let color = self.light.filter(|_| s.around == Around::Glow).unwrap_or(pulse::color(s.around, s.cinema, &self.theme));
+        let color = self.light.filter(|_| s.around == Around::Glow).unwrap_or(pulse::color(s.around, s.cinema, &self.theme).fade(if s.around == Around::Glow && !s.cinema { 0.4 } else { 1.0 }));
         let place = (s.around != Around::None && s.now.track.is_some() && !s.starting()).then(|| pulse::Place { center: (x * scale, y * scale), radius: radius * scale, color, around: s.around });
         self.layers.ring.put(&self.layers.composition, place)?;
         self.watch_beat();
@@ -650,6 +661,7 @@ impl App {
         match pictures.get(&key) {
             None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); self.assets.wanted.borrow_mut().push(key); drop(pictures); self.fetch(); }
             Some((Picture::Pixels(pixels), _)) => { layers.backdrop.show(&layers.composition, &address, Some(pixels), size)?; pictures.remove(&key); }
+            Some((Picture::Missing, _)) => { layers.backdrop.show(&layers.composition, &address, Some(&[40; (backdrop::SIDE * backdrop::SIDE * 4) as usize]), size)?; pictures.remove(&key); }
             _ => {}
         }
         Ok(())
@@ -2293,8 +2305,8 @@ impl App {
 }
 
 /// The pixels of the covers that are not on a disc yet (`has`). Those that are not there are asked for and leave their place in `faces`;
-/// without the middle one nothing changes yet: None.
-fn covers(pictures: &RefCell<HashMap<PictureKey, (Picture, u64)>>, wanted: &RefCell<Vec<PictureKey>>, faces: &mut [Option<Face>; 3], size: u32, has: impl Fn(&Face) -> bool) -> Option<Vec<(Face, Vec<u8>)>> {
+/// without the middle one nothing changes yet: None. If it is `late`, its disc is shown without a picture.
+fn covers(pictures: &RefCell<HashMap<PictureKey, (Picture, u64)>>, wanted: &RefCell<Vec<PictureKey>>, faces: &mut [Option<Face>; 3], size: u32, late: bool, has: impl Fn(&Face) -> bool) -> Option<Vec<(Face, Vec<u8>)>> {
     let mut pictures = pictures.borrow_mut();
     let mut found: Vec<(Face, Vec<u8>)> = vec![];
     for n in 0..3 {
@@ -2307,6 +2319,7 @@ fn covers(pictures: &RefCell<HashMap<PictureKey, (Picture, u64)>>, wanted: &RefC
             Some(_) => { pictures.insert(key, (Picture::Asked, u64::MAX / 2)); }
             None => { pictures.insert(key.clone(), (Picture::Asked, u64::MAX / 2)); wanted.borrow_mut().push(key); }
         }
+        if n == 1 && late { faces[1].as_mut().unwrap().picture.clear(); continue; }
         if n == 1 { for (face, pixels) in found { pictures.insert((face.picture, size, size), (Picture::Pixels(pixels), u64::MAX / 2)); } return None; }
         faces[n] = None;
     }
@@ -2319,9 +2332,12 @@ fn pixels(part: Rect, scale: f32) -> RECT { RECT { left: (part.x * scale).round(
 /// A picture from the disk, else from the net.
 fn picture(agent: &ureq::Agent, store: &Store, address: &str) -> Option<Vec<u8>> {
     if let Some(bytes) = store.bytes("pictures", address) { return Some(bytes); }
-    let mut answer = agent.get(address).call().ok()?;
-    if answer.status() != 200 { return None; }
-    let bytes = answer.body_mut().with_config().limit(10 << 20).read_to_vec().ok()?;
+    // a connection that hangs is given up soon, and another one is tried
+    let bytes = [5, 20].into_iter().find_map(|patience| {
+        let mut answer = agent.get(address).config().timeout_global(Some(Duration::from_secs(patience))).build().call().ok()?;
+        if answer.status() != 200 { return None; }
+        answer.body_mut().with_config().limit(10 << 20).read_to_vec().ok()
+    })?;
     store.keep_bytes("pictures", address, &bytes);
     Some(bytes)
 }
@@ -2337,11 +2353,16 @@ mod tests {
         let (pictures, wanted) = (RefCell::new(HashMap::from([(key("a"), (Picture::Pixels(vec![1]), 0)), (key("b"), (Picture::Asked, 0))])), RefCell::default());
         let mut faces = [face("a"), face("b"), face("c")];
         // the middle one is not there: nothing changes, and the one before is kept
-        assert!(covers(&pictures, &wanted, &mut faces, 9, |_| false).is_none());
+        assert!(covers(&pictures, &wanted, &mut faces, 9, false, |_| false).is_none());
         assert!(matches!(pictures.borrow()[&key("a")].0, Picture::Pixels(_)) && wanted.borrow().is_empty());
         pictures.borrow_mut().insert(key("b"), (Picture::Pixels(vec![2]), 0));
-        let found = covers(&pictures, &wanted, &mut faces, 9, |_| false).unwrap();
+        let found = covers(&pictures, &wanted, &mut faces, 9, false, |_| false).unwrap();
         assert_eq!(found.into_iter().map(|f| (f.0.song, f.1)).collect::<Vec<_>>(), [("a".to_string(), vec![1]), ("b".to_string(), vec![2])]);
         assert_eq!((&faces[2], wanted.take()), (&None, vec![key("c")]));
+        // it does not come: its disc is shown without a picture, the cover before does not stay for ever
+        let mut faces = [None, face("d"), None];
+        assert!(covers(&pictures, &wanted, &mut faces, 9, false, |_| false).is_none());
+        assert!(covers(&pictures, &wanted, &mut faces, 9, true, |_| false).unwrap().is_empty());
+        assert_eq!((faces[1].take(), wanted.take()), (Some(Face { song: "d".into(), picture: String::new() }), vec![key("d")]));
     }
 }

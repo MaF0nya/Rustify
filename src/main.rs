@@ -168,6 +168,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, a: WPARAM, b: LP
                     app::LATER => app.later(),
                     app::FRIENDS => app.friends_time(),
                     app::ENDED => app.friend_ended(),
+                    app::COVER => { let _ = KillTimer(Some(window), app::COVER); app.dirty = true }
                     app::CARET => app.blink(),
                     app::SING => app.sing(),
                     app::FADED => app.faded(),
