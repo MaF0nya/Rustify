@@ -383,6 +383,7 @@ pub struct State {
     pub line: Vec<Track>, // what the user has put in between here
     pub mix: Vec<String>, pub mix_of: (String, bool), // another order of the list that plays, by chance or by hand; of which list, and whether by chance
     pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
+    pub owned: HashMap<String, Option<Vec<String>>>, // songs of the page that the user's playlists have: the same version, or which others
     pub carry: Option<Carry>, pub finder: Option<Finder>,
     pub strip: bool, // the small window is the narrow player, not the one with the lyrics
     pub around: Around, pub stars_beat: bool, pub setup: Setup, // the cover and the stars move with the music
@@ -434,6 +435,17 @@ impl State {
     pub fn can_play(&self, track: &Track) -> bool { if track.local { self.files.contains_key(&track.uri) } else { track.playable } }
     /// Whether one of the user's own playlists has this track.
     pub fn is_mine(&self, uri: &str) -> bool { self.lists.values().any(|l| l.mine && l.uri.contains(":playlist:") && l.tracks.iter().any(|t| t.uri == uri)) }
+    /// Looks which songs of the page are in the user's own playlists already, also in another version. Not in these playlists themselves.
+    pub fn find_owned(&mut self) {
+        let page: Vec<&Track> = match &self.page {
+            Page::List(uri) if uri != LIKED && uri != crate::own::OWN => self.list().filter(|l| !l.mine).map_or(vec![], |l| l.tracks.iter().collect()),
+            Page::Search => self.found.tracks.iter().collect(),
+            Page::Home => self.shelves.top.iter().chain(&self.recent).collect(),
+            _ => vec![],
+        };
+        let own = self.lists.values().filter(|l| l.mine && l.uri.contains(":playlist:")).flat_map(|l| &l.tracks);
+        self.owned = if page.is_empty() { HashMap::new() } else { crate::order::owned(own, page.into_iter()) };
+    }
     /// The next or the previous tracks of a list in the order that is shown, when Spotify itself would take others.
     /// After a song that the user has put in between, the list goes on where it was left.
     pub fn in_order(&self, list: &List, sort: impl Into<Sort>, back: bool, count: usize) -> Vec<Track> {
@@ -542,6 +554,16 @@ pub fn song() -> State {
     let step = |word: &str| std::env::args().any(|a| a == word);
     if step("--key") { (state.first, state.no_key, state.signed_in) = (true, true, false); } else if step("--invited") { (state.first, state.signed_in) = (true, false); state.inputs.insert(Field::Client, Input::with("0123456789abcdef0123456789abcdef")); } else if step("--client") { (state.first, state.signed_in) = (true, false); } else if step("--pair") { (state.first, state.unpaired, state.spotify) = (true, true, true); }
     (state.site, state.refused) = (step("--site"), step("--refused")); if step("--photo") { state.me.cover = state.lists["demo"].tracks[0].cover.clone(); }
+    if step("--owned") { // a mix with songs that the user has already
+        let mix = state.lists.get_mut("demo").unwrap();
+        (mix.mine, mix.name) = (false, "Микс дня 1".into());
+        let mut own = mix.tracks[..9].to_vec();
+        for (track, kind) in own.iter_mut().zip([" - Slowed", "", "", " (Ultra Slowed)", " - Slowed + Reverb", "", " - Second Drop Super Slowed Reverb Version", " (Sped Up)", " - Super Slowed"]) { track.uri += "own"; track.name += kind; }
+        mix.tracks[4].name += " - Super Slowed"; mix.tracks[5].name += " - Slowed";
+        own[7].uri = "demo:7".into(); own.remove(2);
+        state.lists.insert("spotify:playlist:own".into(), List { uri: "spotify:playlist:own".into(), mine: true, tracks: own, ..Default::default() });
+        state.find_owned();
+    }
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
 }
@@ -637,8 +659,13 @@ mod tests {
     #[test]
     fn tracks_of_own_playlists_are_known() {
         let list = |uri: &str, mine| (uri.to_string(), List { uri: uri.into(), mine, tracks: vec![Track { uri: format!("in {uri}"), ..Default::default() }], ..Default::default() });
-        let state = State { lists: HashMap::from([list("spotify:playlist:a", true), list("spotify:playlist:b", false), list("spotify:album:c", true)]), ..Default::default() };
+        let mut state = State { lists: HashMap::from([list("spotify:playlist:a", true), list("spotify:playlist:b", false), list("spotify:album:c", true)]), ..Default::default() };
         assert_eq!(["in spotify:playlist:a", "in spotify:playlist:b", "in spotify:album:c", "x"].map(|uri| state.is_mine(uri)), [true, false, false, false]);
+        // the same song in a foreign list is marked, in the user's own one it is not
+        let song = state.lists["spotify:playlist:a"].tracks[0].clone();
+        state.lists.get_mut("spotify:playlist:b").unwrap().tracks.push(song);
+        let mut marked = |uri: &str| { state.page = Page::List(uri.into()); state.find_owned(); state.owned.clone() };
+        assert_eq!((marked("spotify:playlist:b"), marked("spotify:playlist:a").len()), (HashMap::from([("in spotify:playlist:a".into(), None)]), 0));
     }
 
     #[test]

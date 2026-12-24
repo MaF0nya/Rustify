@@ -140,6 +140,19 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
         d.text_at("E", style(Face::Bold, 12), rect(x, line - 8.0, 16.0, 16.0), ui.text(), Align::Center);
         x += 20.0;
     }
+    match ui.s.owned.get(&track.uri) { // the user's playlists have it already, this version or another
+        Some(None) => { d.icon("saved16", (x + 8.0, line), 14.0, ui.accent().fade(pale)); x += 21.0; }
+        Some(Some(kinds)) => {
+            let kinds: Vec<&str> = kinds.iter().take(2).map(|k| if k.is_empty() { tr!("оригинал", "original") } else { k.as_str() }).collect();
+            let words = trf!("Есть {}", "Have {}", kinds.join(", "));
+            let small = style(Face::Bold, 12);
+            let w = (d.width(&words, small) + 1.0).min(((right - x) * 0.6).max(0.0));
+            d.fill(rect(x, line - 8.0, w + 12.0, 16.0), 4.0, ui.accent().fade(0.18 * pale));
+            d.text_at(&words, small, rect(x + 6.0, line - 8.0, w, 16.0), ui.accent().fade(pale), Align::Left);
+            x += w + 18.0;
+        }
+        None => {}
+    }
     for (i, artist) in track.artists.iter().enumerate() {
         if i > 0 { x += d.text(", ", BODY, rect(x, line - 10.0, 20.0, 20.0), ui.dim().fade(pale)) + 3.4; }
         let area = rect(x, line - 10.0, (right - x).max(0.0), 20.0);

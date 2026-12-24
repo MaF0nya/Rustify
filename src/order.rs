@@ -57,6 +57,57 @@ pub fn doubles(tracks: &[Track]) -> Vec<Vec<usize>> {
     groups
 }
 
+/// Words that name a version of a song, and words that only stand beside them.
+const VERSION: [&str; 34] = ["slowed", "slowd", "slow", "sped", "speed", "speedup", "nightcore", "reverb", "version", "ver", "edit", "remix", "mix", "instrumental", "extended", "remaster", "remastered", "live", "acoustic", "boosted", "loop", "vip", "hardstyle", "jumpstyle", "hardtekk", "phonk", "demo", "cover", "bootleg", "mashup", "версия", "ремикс", "замедленная", "ускоренная"];
+const BESIDE: [&str; 8] = ["super", "ultra", "mega", "over", "extra", "up", "down", "viral"];
+const GUEST: [&str; 3] = ["feat", "ft", "with"];
+
+/// The name of a song without its version, for comparing, and the version as it is written: "FUNK (Slowed)" is "funk" and "Slowed".
+fn version(name: &str) -> (String, String) {
+    let words = |text: &str| -> Vec<String> { text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect() };
+    let names = |text: &str| words(text).iter().any(|w| VERSION.contains(&w.as_str()));
+    let (mut rest, mut kinds) = (name.to_string(), Vec::new());
+    let mut from = 0;
+    while let Some(open) = rest[from..].find(['(', '[']).map(|n| n + from) {
+        let Some(close) = rest[open..].find([')', ']']).map(|n| n + open) else { break };
+        let inner = rest[open + 1..close].trim().to_string();
+        let guest = words(&inner).first().is_some_and(|w| GUEST.contains(&w.as_str()));
+        if !guest && !names(&inner) { from = close + 1; continue; }
+        if !guest { kinds.push(inner); }
+        rest.replace_range(open..=close, " ");
+        from = open;
+    }
+    while let Some((at, dash)) = [" - ", " – ", " — ", " | "].iter().filter_map(|d| rest.rfind(d).map(|n| (n, d.len()))).max() {
+        if !names(&rest[at + dash..]) { break; }
+        kinds.insert(0, rest[at + dash..].trim().to_string());
+        rest.truncate(at);
+    }
+    let mut core = words(&rest);
+    let bare = core.iter().rposition(|w| !VERSION[..8].contains(&w.as_str()) && !BESIDE.contains(&w.as_str())).map_or(0, |n| n + 1); // "Funk Super Slowed"
+    if bare > 0 && core[bare..].iter().any(|w| VERSION.contains(&w.as_str())) { kinds.insert(0, core.split_off(bare).join(" ")); }
+    if core.is_empty() { return (name.trim().to_lowercase(), String::new()); }
+    let kind = kinds.join(", ").to_lowercase();
+    let first = kind.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    (core.join(" "), first + &kind.chars().skip(1).collect::<String>())
+}
+
+/// Which songs of a page are among the user's `own` already: by address, whether it is the same version (`None`) or which others there are ("" is the original).
+pub fn owned<'a>(own: impl Iterator<Item = &'a Track>, page: impl Iterator<Item = &'a Track>) -> HashMap<String, Option<Vec<String>>> {
+    let mut known: HashMap<String, Vec<(&Track, String)>> = HashMap::new();
+    for track in own { let (core, kind) = version(&track.name); known.entry(core).or_default().push((track, kind)); }
+    let by_same = |a: &Track, b: &Track| a.artists.iter().any(|x| b.artists.iter().any(|y| x.name.to_lowercase() == y.name.to_lowercase()));
+    let plain = |kind: &str| kind.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    page.filter_map(|track| {
+        let (core, kind) = version(&track.name);
+        let mut kinds = Vec::new();
+        for (other, theirs) in known.get(&core)?.iter().filter(|(t, _)| t.uri == track.uri || by_same(t, track)) {
+            if other.uri == track.uri || plain(theirs) == plain(&kind) { return Some((track.uri.clone(), None)); }
+            if !kinds.contains(theirs) { kinds.push(theirs.clone()); }
+        }
+        (!kinds.is_empty()).then(|| (track.uri.clone(), Some(kinds)))
+    }).collect()
+}
+
 /// Songs that go to another place: `len` of them from `from` on, to before the one that is at `to` now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Move { pub from: usize, pub len: usize, pub to: usize }
@@ -147,6 +198,38 @@ mod tests {
         assert_eq!(doubles(&tracks), [vec![2, 0], vec![1, 4]]);
         tracks[4].ms = 150_000; // a longer version
         assert_eq!(doubles(&tracks), [vec![2, 0]]);
+    }
+
+    #[test]
+    fn versions_are_recognised() {
+        for (name, core, kind) in [("FUNK SIGILO - ULTRA SLOWED", "funk sigilo", "Ultra slowed"), ("CRYSTALS (Slowed)", "crystals", "Slowed"), ("Goth (Sped up + Reverb)", "goth", "Sped up + reverb"),
+            ("MTG - RITMO ZELDA - Super Slowed", "mtg ritmo zelda", "Super slowed"), ("Funk Super Slowed", "funk", "Super slowed"), ("Never Let Go (Of Me) - Slowed", "never let go of me", "Slowed"),
+            ("Song (feat. Mira) [Remix]", "song", "Remix"), ("Live Another Day", "live another day", ""), ("FALL PT.2", "fall pt 2", ""), ("Slowed", "slowed", ""), ("(Slowed)", "(slowed)", ""), ("♥ - ♥", "♥ - ♥", ""), ("Ёж (замедленная версия)", "ёж", "Замедленная версия"), ("a (b", "a b", "")] {
+            assert_eq!(version(name), (core.to_string(), kind.to_string()), "{name}");
+        }
+    }
+
+    #[test]
+    fn songs_that_are_there_already_are_found() {
+        let named = |uri: &str, name: &str, artist: &str| Track { name: name.into(), ..song(uri, artist) };
+        let own = [named("1", "Raya - Slowed", "a"), named("2", "Omen", "b"), named("3", "Vem", "c"), named("4", "Vem - Slowed + Reverb", "c")];
+        let page = [named("1", "Raya - Slowed", "a"), named("5", "RAYA", "A"), named("6", "Omen - Slowed", "x"), named("7", "Vem (Slowed & Reverb)", "c"), named("8", "Vem - Sped Up", "c"), named("9", "New", "a")];
+        let found = owned(own.iter(), page.iter());
+        assert_eq!(found, HashMap::from([("1".to_string(), None), ("5".into(), Some(vec!["Slowed".into()])), ("7".into(), None), ("8".into(), Some(vec![String::new(), "Slowed + reverb".into()]))]));
+    }
+
+    /// The stored lists of this computer, to look at.
+    #[test]
+    #[ignore]
+    fn owned_songs_of_stored_lists() {
+        let lists: Vec<List> = std::fs::read_dir("data/lists").unwrap().flatten().filter_map(|f| serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()).filter(|l: &List| !l.tracks.is_empty()).collect();
+        let own: Vec<&Track> = lists.iter().filter(|l| l.mine).flat_map(|l| &l.tracks).collect();
+        for list in &lists {
+            let begin = std::time::Instant::now();
+            let found = owned(own.iter().copied(), list.tracks.iter());
+            println!("## {} {} songs, {} there already, {:?}", list.name, list.tracks.len(), found.len(), begin.elapsed());
+            if !list.mine { for t in &list.tracks { if let Some(kinds) = found.get(&t.uri) { println!("{} <- {kinds:?}", t.name); } } }
+        }
     }
 
     #[test]

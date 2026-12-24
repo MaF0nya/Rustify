@@ -735,9 +735,10 @@ impl App {
                 Event::Me(Ok(me)) => {
                     self.offline = false; self.store.keep("lists", "me", &me); self.state.me = me; self.faces(); self.own_lists(); if self.state.page == Page::Home { self.find_mixes(); } }
                 Event::Playlists(Ok(cards)) => { self.store.keep("lists", "cards", &cards); self.state.cards = cards; self.own_lists(); }
-                Event::Recent(Ok((tracks, heard))) => { for card in &heard { self.state.shelves.keep_mix(card); } (self.state.recent, self.state.shelves.heard) = (tracks, heard); self.store.keep("lists", "shelves", &self.state.shelves); }
+                Event::Recent(Ok((tracks, heard))) => { for card in &heard { self.state.shelves.keep_mix(card); } (self.state.recent, self.state.shelves.heard) = (tracks, heard); self.state.find_owned(); self.store.keep("lists", "shelves", &self.state.shelves); }
                 Event::Shelves(Ok(shelves)) => { let old = std::mem::take(&mut self.state.shelves);
                     self.state.shelves = Shelves { heard: old.heard, mixes: old.mixes, fresh: old.fresh, day: old.day, seen: old.seen, renewed: old.renewed, ..shelves };
+                    self.state.find_owned();
                     self.store.keep("lists", "shelves", &self.state.shelves);
                     let top = self.state.shelves.artists.clone();
                     if self.state.shelves.day != mixes::today() && !top.is_empty() { self.ask(move |api| api.fresh(&top), Event::Fresh); }
@@ -776,7 +777,7 @@ impl App {
                 // the songs of yesterday are better than silence
                 Event::List(uri, _, Err(_)) if mixes::is_made(&uri) && self.play_when.as_ref() == Some(&uri) => self.play_list(&uri),
                 Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
-                Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; },
+                Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; self.state.find_owned(); },
                 Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
                     if let (Lyrics::Timed(lines), false) = (&words, self.parts_known) { self.state.parts.marks = cuts::by_lyrics(lines); }
                     self.state.lyrics = words; self.state.side_scroll = 0.0; self.side_to = 0.0; },
@@ -829,6 +830,7 @@ impl App {
             if self.state.lists.contains_key(&uri) || self.fetched.contains_key(&uri) { continue; }
             if let Some(list) = self.store.read("lists", &uri) { self.state.lists.insert(uri, list); self.find_files(); } else if self.state.signed_in { self.refresh(&uri); }
         }
+        self.state.find_owned();
     }
 
     /// Shows the user's own files in their lists, with the names and covers they were given.
@@ -1419,6 +1421,7 @@ impl App {
         let rows = if !rows.is_empty() { rows } else { self.state.doubles = false; self.state.list().map_or(vec![], |l| view(l, self.state.order, self.state.typed(Field::Find))) };
         self.state.playing_row = self.state.list().zip(self.state.now.track.as_ref()).and_then(|(l, now)| rows.iter().position(|n| l.tracks[*n].uri == now.uri));
         self.state.rows = rows;
+        self.state.find_owned();
     }
 
     pub fn search(&mut self) {

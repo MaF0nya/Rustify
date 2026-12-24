@@ -15,6 +15,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 - A cover and a starry sky that move with the music
 - Skip parts of a song: mark the start and the end, and Rustify jumps over them from then on
 - Edit your playlists: drag and drop, multi-select, duplicate search, undo with Ctrl+Z
+- In mixes and search, songs you already have are marked, even in another version (slowed, sped up, remix)
 - Your own files: drop music into the window, change its title and cover
 - When a phone or another device plays, Rustify shows its song and controls it, and the skipped parts are jumped over there too
 - Home page: what you listened to lately on any device (Spotify's own mixes too), your playlists, top artists and songs, saved albums, and mixes made for you every day from similar music (the names of your top artists are looked up in Deezer's open catalogue, without any account). Spotify's personal mixes (Daily Mix, Discover Weekly) are found automatically if the regular Spotify is on this computer: only the addresses of the mixes are read from its files
