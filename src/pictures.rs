@@ -63,7 +63,10 @@ pub fn light(pixels: &[u8]) -> Option<Color> {
     let part = rise((best[4] + beside(n).iter().map(|h| h[4]).sum::<f32>()) / f32::max(bright, 1.0), 0.15, 0.5) * rise(1.0 - hue[0].min(hue[1]).min(hue[2]) / top(hue), pale, full);
     // both are as bright before they are mixed, else a bright one would hide the other
     let lift = |c: [f32; 3], to: f32| if top(c) < 2.0 { [to; 3] } else { c.map(|v| v * (to / top(c)).max(1.0)) };
-    let (mean, hue) = (lift(mean, 180.0), lift(hue, 200.0));
+    // a deep red stays deep, like wine: as bright as the others it would be the red of a traffic light
+    let deep = if n == 0 || n == HUES - 1 { 1.0 - rise(top(hue), 90.0, 180.0) } else { 0.0 };
+    let (mean, mut hue) = (lift(mean, 180.0), lift(hue, 200.0 - 70.0 * deep));
+    hue[2] = hue[2].max(hue[0] * 0.22 * deep);
     let color: [f32; 3] = std::array::from_fn(|i| mean[i] + (hue[i] - mean[i]) * part);
     let shine = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]; // blue looks darker than it is
     Some(Color(color.map(|c| c.round() as u8), 1.0).mix(WHITE, ((55.0 - shine) / (255.0 - shine).max(1.0)).max(0.0)))
@@ -129,8 +132,10 @@ mod tests {
         // blue, green, red: the upper part of the picture has one colour, the rest another
         let cover = |part: usize, a: [u8; 3], b: [u8; 3]| -> Vec<u8> { (0..100 * 100).flat_map(|n| { let [b, g, r] = if n < part * 100 { a } else { b }; [b, g, r, 255] }).collect() };
         let of = |part, a, b| light(&cover(part, a, b)).unwrap().0;
-        let [r, g, b] = of(70, [12, 10, 90], [120, 150, 170]); // dark red with some beige
-        assert!(r >= 195 && g < 40 && b < 40, "{r} {g} {b}");
+        let [r, g, b] = of(70, [20, 20, 220], [255, 255, 255]); // bright red
+        assert!(r >= 195 && g < 50 && b < 50, "{r} {g} {b}");
+        let [r, g, b] = of(70, [12, 10, 90], [120, 150, 170]); // dark red with some beige is like wine
+        assert!((110..150).contains(&r) && g < b && b < 50, "{r} {g} {b}");
         let [r, g, b] = of(30, [250, 250, 250], [200, 60, 10]); // mostly blue
         assert!(b >= 180 && r < 90 && g < 120, "{r} {g} {b}");
         let [r, g, b] = of(88, [240, 240, 240], [20, 20, 230]); // a red word on white does not make the light red
