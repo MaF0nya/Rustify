@@ -19,6 +19,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 - Your own files: drop music into the window, change its title and cover
 - When a phone or another device plays, Rustify shows its song and controls it, and the skipped parts are jumped over there too
 - Home page: what you listened to lately on any device (Spotify's own mixes too), your playlists, top artists and songs, saved albums, and mixes made for you every day from similar music (the names of your top artists are looked up in Deezer's open catalogue, without any account). Spotify's personal mixes (Daily Mix, Discover Weekly) are found automatically if the regular Spotify is on this computer: only the addresses of the mixes are read from its files
+- Profile: press your picture at the top to see your top artists and songs for a month, half a year or a year, and who you follow. Friends are there too: exchange a short code once and see what each other plays. Friends are off until you turn them on; then your name, your picture and the current song go to a small server (its code is in `server`), and turning them off deletes everything there.
 - "Listening to Rustify" status in Discord, for your own files only or for all music
 - Hotkeys that work over games, pause with a fade, a narrow always-on-top player
 - English and Russian, switched with one button at the top
