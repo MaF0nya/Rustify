@@ -1,4 +1,5 @@
 //! Turns the bytes of a picture into pixels of the size in which it is shown.
+use crate::draw::{Color, WHITE};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::{Interface, Result};
@@ -23,6 +24,36 @@ pub fn cut(file: &[u8], piece: [i32; 4], width: u32, height: u32) -> Result<Vec<
         let frame = imaging.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
         fit(&imaging, &frame.cast()?, Some(piece), width, height)
     }
+}
+
+/// The colour of the light around a round cover, from its square of pixels: the hue that covers most of the disc, and strong colours count more than pale ones.
+/// It is made bright enough for a dark window. A cover without colours has a grey light; without pixels there is none.
+pub fn light(pixels: &[u8]) -> Option<Color> {
+    const HUES: usize = 24;
+    let side = (pixels.len() as f32 / 4.0).sqrt() as usize;
+    if side == 0 { return None; }
+    let (step, half) = ((side / 64).max(1), side as f32 / 2.0);
+    let (mut hues, mut grey, mut seen) = ([[0f32; 4]; HUES], 0.0, 0.0); // red, green and blue, and how much they weigh
+    for y in (0..side).step_by(step) { for x in (0..side).step_by(step) {
+        if (x as f32 + 0.5 - half).hypot(y as f32 + 0.5 - half) > half { continue; }
+        let at = (y * side + x) * 4;
+        let [b, g, r] = [0, 1, 2].map(|i| pixels[at + i] as f32);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let strong = max - min;
+        (grey, seen) = (grey + (r + g + b) / 3.0, seen + 1.0);
+        if strong < 1.0 { continue; }
+        let hue = if max == r { ((g - b) / strong).rem_euclid(6.0) } else if max == g { (b - r) / strong + 2.0 } else { (r - g) / strong + 4.0 };
+        let sum = &mut hues[(hue / 6.0 * HUES as f32 + 0.5) as usize % HUES]; // pure red is in the middle of the first one
+        for (sum, c) in sum.iter_mut().zip([r, g, b, 1.0]) { *sum += c * strong * strong / max; }
+    } }
+    // the ones beside a hue help it to win, but do not change its colour
+    let near = |n: usize| hues[(n + HUES - 1) % HUES][3] / 2.0 + hues[n][3] + hues[(n + 1) % HUES][3] / 2.0;
+    let best = hues[(0..HUES).max_by(|a, b| near(*a).total_cmp(&near(*b)))?];
+    let color = if best[3] / seen < 4.0 { [grey / seen; 3] } else { [0, 1, 2].map(|i| best[i] / best[3]) };
+    let max = color.iter().fold(1.0, |a: f32, b| a.max(*b));
+    let color = if max < 2.0 { [200.0; 3] } else { color.map(|c| c * (200.0 / max).max(1.0)) };
+    let shine = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]; // blue looks darker than it is
+    Some(Color(color.map(|c| c.round() as u8), 1.0).mix(WHITE, ((55.0 - shine) / (255.0 - shine).max(1.0)).max(0.0)))
 }
 
 /// A cover to keep: the middle square of a picture as a JPEG, at most 640 pixels wide.
@@ -80,6 +111,19 @@ unsafe fn fit(imaging: &IWICImagingFactory, source: &IWICBitmapSource, piece: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_light_has_the_colour_of_the_cover() {
+        // blue, green, red: the upper part of the picture has one colour, the rest another
+        let cover = |part: usize, a: [u8; 3], b: [u8; 3]| -> Vec<u8> { (0..100 * 100).flat_map(|n| { let [b, g, r] = if n < part * 100 { a } else { b }; [b, g, r, 255] }).collect() };
+        let of = |part, a, b| light(&cover(part, a, b)).unwrap().0;
+        let [r, g, b] = of(70, [12, 10, 90], [120, 150, 170]); // dark red with some beige
+        assert!(r >= 195 && g < 40 && b < 40, "{r} {g} {b}");
+        let [r, g, b] = of(70, [250, 250, 250], [200, 60, 10]); // white with some blue
+        assert!(b >= 195 && r < 60 && g < 100, "{r} {g} {b}");
+        for grey in [0, 90, 255] { let [r, g, b] = of(50, [grey; 3], [grey; 3]); assert!(r >= 199 && r == g && g == b, "{r} {g} {b}"); }
+        assert!(light(&[]).is_none());
+    }
 
     #[test]
     fn fills_the_size_from_the_middle() {
