@@ -96,6 +96,7 @@ impl App {
             Ask::News | Ask::Drop => {}
         }
         if told.is_some() { self.told = told; }
+        self.state.circle.owner = answer["owner"] == true;
         self.state.circle.code = answer["code"].as_str().unwrap_or("").into();
         self.state.circle.all = friends::friends(&answer, sky::now_ms() as u64);
         if self.sees_friends() { unsafe { SetTimer(Some(self.window), FRIENDS, OFTEN, None); } }
@@ -121,6 +122,7 @@ impl App {
                 let code = self.state.typed(Field::Friend).trim().to_string();
                 if code.is_empty() { self.state.inputs.entry(Field::Friend).or_default(); self.state.focus = Some(Field::Friend); } else { self.ask_friends(Ask::Add, code.into()); }
             }
+            Action::AddOwner => self.ask_friends(Ask::Add, "owner".into()),
             Action::DropFriend(id) => self.ask_friends(Ask::Drop, id.into()),
             Action::FriendMenu(id) => if let Some(friend) = self.friend(&id).cloned() {
                 let mut items = vec![];

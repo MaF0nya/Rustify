@@ -1849,7 +1849,7 @@ impl App {
         if menu.is_some() && action == Action::CloseMenu { return; }
         match action {
             Action::Home => self.go(Page::Home),
-            Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::AddFriend | Action::PlayFriend(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
+            Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
             Action::Back => self.history(true),
             Action::Forward => self.history(false),
             Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),

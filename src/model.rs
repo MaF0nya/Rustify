@@ -104,9 +104,9 @@ pub fn span_words(n: usize) -> &'static str { tr!(["Месяц", "Полгода
 /// Somebody else with Rustify, and the song they play or have played last, since when.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Friend { pub id: String, pub name: String, pub cover: String, pub track: Option<Track>, pub playing: bool, pub at: u64 }
-/// The friends. `there`: this copy knows their server; `on`: the user wants them; `shown`: they see what plays here; `lost`: the server did not answer.
+/// The friends. `there`: this copy knows their server; `on`: the user wants them; `shown`: they see what plays here; `lost`: the server did not answer; `owner`: the owner of Rustify can be added.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub code: String, pub all: Vec<Friend> }
+pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub owner: bool, pub code: String, pub all: Vec<Friend> }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card> }
@@ -379,7 +379,7 @@ pub enum Action {
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
-    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, AddFriend, PlayFriend(String), FriendMenu(String), DropFriend(String),
+    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, AddFriend, AddOwner, PlayFriend(String), FriendMenu(String), DropFriend(String),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
 }
 
@@ -600,7 +600,7 @@ pub fn song() -> State {
     }
     let friend = |n: usize, name: &str, track: Option<usize>, playing, ago: u64| Friend { id: n.to_string(), name: name.into(), cover: if n % 2 == 0 { state.lists["demo"].tracks[n].cover.clone() } else { String::new() }, track: track.map(|t| state.lists["demo"].tracks[t].clone()), playing, at: sky::now_ms() as u64 - ago * 60_000 };
     let all = vec![friend(1, "Лёша", Some(4), true, 0), friend(2, "Аня с очень длинным именем, которое никуда не помещается", Some(8), true, 1), friend(3, "midnight driver", Some(6), false, 12), friend(4, "Кот", Some(9), false, 60 * 30), friend(5, "Новенький", None, false, 0)];
-    state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
+    state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), owner: true, code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
     if step("--hello") { (state.first, state.no_key, state.hello) = (true, true, Some(0.0)); }
     state
 }

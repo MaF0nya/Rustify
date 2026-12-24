@@ -2,6 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,11 +12,13 @@ const memory = mkdtempSync(join(tmpdir(), "rustify-friends-"));
 let server;
 const raw = (body, method = "POST") => fetch(`http://127.0.0.1:${PORT}/`, { method, body });
 const key = (who) => who.padEnd(64, "x");
+// the same as in the server: the code of the owner has to be known before the start
+const OWNER = [...createHash("sha256").update(key("owner")).digest().subarray(16, 26)].map((b) => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[b & 31]).join("");
 const say = async (who, more = {}) => (await raw(JSON.stringify({ key: key(who), name: who, cover: "", ...more }))).json();
 const song = (name, more = {}) => ({ track: JSON.stringify({ name }), length: 200_000, ms: 1000, playing: true, ...more });
 
 before(async () => {
-  server = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", PORT, "--persist-to", memory], { stdio: "ignore" });
+  server = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", PORT, "--persist-to", memory, "--var", `OWNER:${OWNER}`], { stdio: "ignore" });
   for (let i = 0; i < 150; i++) { try { await raw(undefined, "GET"); return; } catch { await new Promise((r) => setTimeout(r, 200)); } }
   throw new Error("the server does not start");
 }, { timeout: 40_000 });
@@ -67,6 +70,21 @@ test("who leaves is forgotten", async () => {
   assert.deepEqual(await say("h", { leave: true }), {});
   assert.deepEqual((await say("i")).friends, []);
   assert.equal((await say("i", { add: code })).wrong, "code");
+});
+
+test("the owner of Rustify is added without a code", async () => {
+  assert.equal((await say("k")).owner, false, "not there yet");
+  assert.equal((await say("k", { add: "owner" })).wrong, "code");
+  const own = await say("owner");
+  assert.deepEqual([own.code, own.owner], [OWNER, false], "not offered to the owner");
+  assert.equal((await say("k")).owner, true);
+  const added = await say("k", { add: "owner" });
+  assert.deepEqual([added.friends[0].name, added.owner, added.wrong], ["owner", false, undefined]);
+  const [friend] = (await say("owner")).friends;
+  assert.equal(friend.name, "k");
+  await say("owner", { drop: friend.id });
+  assert.equal((await say("k")).owner, false, "who was taken out is not offered it again");
+  assert.ok(!JSON.stringify(await say("l")).includes(OWNER));
 });
 
 test("nonsense is refused", async () => {

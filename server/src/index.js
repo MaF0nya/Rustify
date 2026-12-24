@@ -43,7 +43,7 @@ export class Friends extends DurableObject {
       const { track, length, ms, playing } = body.song;
       this.all("UPDATE people SET track = ?, length = ?, ms = ?, playing = ?, at = ? WHERE id = ?", words(track, 4000), number(length), number(ms), playing ? 1 : 0, now, id);
     }
-    const wrong = body.add ? this.add(id, clean(body.add)) : undefined;
+    const wrong = body.add ? this.add(id, clean(body.add === "owner" ? this.env.OWNER : body.add)) : undefined;
     if (body.drop) {
       const whom = words(body.drop, 40);
       if (this.all("DELETE FROM friends WHERE who = ? AND whom = ? RETURNING who", id, whom).length) {
@@ -56,7 +56,13 @@ export class Friends extends DurableObject {
       const playing = p.playing === 1 && now < end + LATE;
       return { id: p.id, name: p.name, cover: p.cover, track: p.track, ms: p.ms, playing, ago: Math.max(now - (p.playing === 1 && !playing ? end : p.at), 0) };
     });
-    return { code, friends, wrong };
+    return { code, friends, wrong, owner: this.offersOwner(id) };
+  }
+
+  /// Whether the owner of Rustify (their code is a secret of the server) is here and can still be added by this person.
+  offersOwner(id) {
+    const [owner] = this.all("SELECT id FROM people WHERE code = ?", clean(this.env.OWNER));
+    return !!owner && owner.id !== id && !this.all("SELECT 1 FROM friends WHERE who = ? AND whom = ? UNION SELECT 1 FROM gone WHERE who = ? AND whom = ?", id, owner.id, owner.id, id).length;
   }
 
   /// Both see each other at once: who gives the code away has agreed. Who was taken out does not come back by an old code.

@@ -111,6 +111,10 @@ fn circle(f: &mut Flow) {
     if f.sees(36.0) { ui.field(Field::Friend, rect(field.x + 16.0, field.y, field.w - 32.0, field.h), BODY, tr!("Код друга", "Friend's code")); }
     pill(f, add, left, f.y, !ui.s.typed(Field::Friend).trim().is_empty(), Action::AddFriend);
     f.y += 48.0;
+    if circle.owner {
+        pill(f, tr!("Добавить владельца Rustify", "Add the owner of Rustify"), c.left, f.y, false, Action::AddOwner);
+        f.y += 48.0;
+    }
     let mut page = setup::Page { ui, seen: f.seen, left: c.left, wide, y: f.y };
     page.switch(tr!("Показывать друзьям, что я слушаю", "Show friends what I listen to"), circle.shown, Action::FriendsShown);
     f.y = page.y + 2.0;
