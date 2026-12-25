@@ -15,6 +15,8 @@ pub struct Track {
 impl Track { pub fn artist_names(&self) -> String { self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ") }
     /// Whether only its name is known, and the cover is the one of the list: so the public page of a mix tells it.
     pub fn bare(&self) -> bool { !self.local && self.album.uri.is_empty() }
+    /// The same song, as long as it really sounds: the lists of Spotify are sometimes wrong by seconds.
+    pub fn as_heard(&self, heard: &Track) -> Track { Track { ms: if heard.ms > 0 && !self.local { heard.ms } else { self.ms }, ..self.clone() } }
 }
 
 /// The first songs of a list of Spotify's own that still have the cover of the list in the place of their own.
@@ -764,6 +766,14 @@ mod tests {
     #[test]
     fn only_lasting_lists_are_started_again() {
         assert_eq!(["spotify:playlist:a", "spotify:user:me:collection", "", "rustify:local", "rustify:mix:a", "spotify:webapi:38qr", "spotify:station:track:x"].map(can_start), [true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_song_is_as_long_as_it_sounds() {
+        let listed = Track { uri: "a".into(), name: "A".into(), ms: 135_755, ..Default::default() };
+        let heard = |ms| Track { uri: "a".into(), ms, ..Default::default() };
+        assert_eq!((listed.as_heard(&heard(132_500)).ms, listed.as_heard(&heard(132_500)).name.as_str(), listed.as_heard(&heard(0)).ms), (132_500, "A", 135_755));
+        assert_eq!(Track { local: true, ..listed }.as_heard(&heard(1)).ms, 135_755);
     }
 
     #[test]

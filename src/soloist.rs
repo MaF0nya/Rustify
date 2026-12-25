@@ -60,7 +60,7 @@ impl Heard {
     pub fn short(&self) -> String {
         match self {
             Heard::Playback(p) => format!("sound: {} {:?} at {} ms, context {}, shuffle {}, volume {}, active {}, {}", if p.playing { "plays" } else { "is quiet" }, p.track.as_ref().map(|t| &t.name), p.position.ms, p.context, p.shuffle, p.volume, p.active, p.tier),
-            Heard::Track(t) => format!("sound: track {:?}", t.name),
+            Heard::Track(t) => format!("sound: track {:?}, {} ms", t.name, t.ms),
             Heard::Queue(q) => format!("sound: queue of {}, first {:?}", q.len(), q.first().map(|q| (&q.0.name, q.1))),
             other => format!("sound: {other:?}"),
         }

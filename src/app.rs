@@ -1302,7 +1302,7 @@ impl App {
         self.keep_wave();
         self.begin = 0;
         if self.trail.last().is_some_and(|t| t.uri == track.uri) { self.trail.pop(); } else if let Some(old) = self.state.now.track.clone() { self.trail.push(old); if self.trail.len() > 100 { self.trail.remove(0); } }
-        let track = self.known(&track.uri).filter(|k| !k.bare() || track.bare()).cloned().unwrap_or(track);
+        let track = self.known(&track.uri).filter(|k| !k.bare() || track.bare()).map(|k| k.as_heard(&track)).unwrap_or(track);
         if self.between(&track.uri) { self.state.line.remove(0); }
         else if self.start_uri.is_some() || self.queued_by_user().is_none_or(|t| t.uri != track.uri) { self.state.left_at = track.uri.clone(); } // else it is put in between
         // the user has chosen another song than the one that waits in Spotify's queue: it cannot be taken out, only skipped later
@@ -1354,7 +1354,8 @@ impl App {
     fn find_words(&self, song: Track, anew: bool) {
         let (agent, store, post) = (self.agent.clone(), self.store.clone(), self.post.clone());
         self.net.run(move || {
-            let known = if anew { None } else { store.read("words", &song.uri) };
+            // that there were none is no news for ever: somebody may have written them since
+            let known = if anew { None } else { store.read("words", &song.uri).filter(|w| *w != Lyrics::Missing) };
             let words = known.unwrap_or_else(|| match lyrics::find(&agent, &song) { Ok(words) => { store.keep("words", &song.uri, &words); words } Err(()) => Lyrics::None });
             post.send(Event::Lyrics(song.uri, words));
         });
