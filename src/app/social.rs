@@ -69,7 +69,7 @@ impl App {
         // what only lies there since the start of the program is no news
         if match &row { Some(row) => !row.differs(self.row_told.as_ref()) || self.row_told.is_none() && !self.state.now.playing, None => self.row_told.is_none() } { return; }
         let Some(server) = friends::server() else { return };
-        let words = if row.is_some() { friends::row(&self.state.now, &self.state.upcoming, &self.state.before, sky::now_ms() as u64) } else { Value::Null };
+        let words = if row.is_some() { friends::row(&self.state.now, &self.state.upcoming, &self.state.before, sky::now_ms() as u64, |uri| self.called(uri)) } else { Value::Null };
         let body = json!({ "key": self.friends_key, "name": self.state.me.name, "cover": self.state.me.cover, "row": words });
         self.rowing = true;
         let (agent, post) = (self.agent.clone(), self.post.clone());
@@ -81,12 +81,16 @@ impl App {
         if good { self.row_told = row; self.tell_row(); } // something may have changed meanwhile
     }
 
+    fn called(&self, uri: &str) -> String { friends::known_as(uri, self.state.files.get(uri).and_then(|f| self.ids.get(f)).map(String::as_str)) }
+
     /// Another device of the user wants something of what plays here.
     fn steered_from(&mut self, wish: &Value) {
         if self.state.away.is_some() { return; }
         self.dirty = true;
         if let Some(to) = wish["to"].as_str() {
-            let is = |t: &Track| friends::known_as(&t.uri) == to;
+            // a file that was chosen there comes with the list in which it stands
+            if let Some((file, list)) = to.split_once(' ') { return self.start_file(file, list); }
+            let is = |t: &Track| self.called(&t.uri) == to;
             if self.state.now.track.as_ref().is_some_and(is) { return; }
             if let Some(n) = self.state.upcoming.iter().position(|n| is(&n.0)) { return self.play_next(n); }
             let before = self.state.prev.iter().chain(self.trail.iter().rev()).find(|t| is(t)).cloned().or_else(|| self.in_order(true, 30).into_iter().find(is));
@@ -95,6 +99,16 @@ impl App {
         if let Some(by) = wish["skip"].as_i64() { if by < 0 { self.act(Action::Before); } else { self.skip(false); } }
         if let Some(play) = wish["play"].as_bool() && play != self.state.now.playing { self.play_pause(); }
         if let Some(ms) = wish["ms"].as_u64() { self.seek(ms as u32); }
+    }
+
+    pub(super) fn start_file(&mut self, file: &str, list: &str) {
+        // a list that was not opened yet: its files are looked for first
+        let new = !self.state.lists.contains_key(list);
+        self.know(list);
+        if new && self.state.lists.get(list).is_some_and(|l| l.tracks.iter().any(|t| t.local && !self.state.files.contains_key(&t.uri))) { self.wanted_file = Some((file.into(), list.into())); return; }
+        let lists = [list, OWN].into_iter().filter_map(|uri| self.state.lists.get(uri));
+        let found = lists.flat_map(|l| l.tracks.iter().map(move |t| (l, t))).find(|(_, t)| t.local && self.called(&t.uri) == file).map(|(l, t)| (context_of(&l.uri, &self.state.me.uri), t.uri.clone()));
+        match found { Some((context, uri)) => self.start(context, Some(uri), 0), None => { system::log("a file that is wanted there is not here"); self.row_told = None } }
     }
 
     // ---------- the pictures of the songs: whoever hears one first draws it for all ----------
@@ -195,6 +209,7 @@ impl App {
         let (first, looked) = (self.carried.is_none(), files.clone()); // since the start
         (self.carrying, self.todo) = (true, false);
         let known = self.store.read("lists", "shared files").unwrap_or_default();
+        self.ids = carry::ids(&known);
         let carrier = carry::Carrier { agent: self.agent.clone(), server, key: self.friends_key.clone(), name: self.state.me.name.clone(), cover: self.state.me.cover.clone() };
         let (post, store) = (self.post.clone(), self.store.clone());
         Pool::new(1, false).run(move || {
@@ -210,6 +225,7 @@ impl App {
         if self.state.circle.devices == 0 { return; }
         let Some(known) = done.known else { return }; // the next news tries it again
         self.store.keep("lists", "shared files", &known);
+        self.ids = carry::ids(&known);
         self.carried = Some(files);
         self.todo |= done.more;
         let new: Vec<own::Song> = done.taken.songs.into_iter().filter(|s| !self.own.songs.iter().any(|o| o.file == s.file)).collect();

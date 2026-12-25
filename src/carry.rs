@@ -4,7 +4,7 @@ use crate::own::{self, Taken};
 use crate::{disk, friends, system};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,6 +16,8 @@ const LARGEST: u64 = 50 << 20;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Held { id: String, size: u64, time: u64, own: bool }
 pub type Known = BTreeMap<PathBuf, Held>;
+/// What the files are known by on all devices.
+pub fn ids(known: &Known) -> HashMap<PathBuf, String> { known.iter().filter(|(_, h)| !h.id.is_empty()).map(|(f, h)| (f.clone(), h.id.clone())).collect() }
 
 fn hex(hash: &[u8]) -> String { hash[..16].iter().map(|b| format!("{b:02x}")).collect() }
 fn stamp(file: &Path) -> Option<(u64, u64)> {

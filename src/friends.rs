@@ -43,9 +43,10 @@ pub fn song(now: &Now, now_ms: u64) -> Value {
     json!({ "track": serde_json::to_string(&harmless(track.clone())).unwrap_or_default(), "length": track.ms, "ms": now.position.now(now_ms, track.ms), "playing": now.playing })
 }
 
-/// How the other devices of the user call a song: where a file lies is not told.
-pub fn known_as(uri: &str) -> String {
+/// How the other devices of the user call a song: a file by what is in it, if that is known. Where it lies is not told.
+pub fn known_as(uri: &str, id: Option<&str>) -> String {
     if is_of(uri, "track") { return uri.into(); }
+    if let Some(id) = id { return format!("rustify:there:{id}"); }
     format!("rustify:there:{}", crate::system::sha256(uri.as_bytes())[..16].iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
@@ -67,8 +68,8 @@ impl Row {
 const AROUND: usize = 20; // songs that come
 
 /// The same in words.
-pub fn row(now: &Now, next: &[(Track, bool)], before: &[Track], now_ms: u64) -> Value {
-    let song = |t: &Track| Track { uri: known_as(&t.uri), local: t.local, playable: true, ..harmless(t.clone()) };
+pub fn row(now: &Now, next: &[(Track, bool)], before: &[Track], now_ms: u64, called: impl Fn(&str) -> String) -> Value {
+    let song = |t: &Track| Track { uri: called(&t.uri), local: t.local, playable: true, ..harmless(t.clone()) };
     let Some(track) = &now.track else { return Value::Null };
     json!({ "song": song(track), "ms": now.position.now(now_ms, track.ms), "playing": now.playing, "shuffle": now.shuffle, "repeat": match now.repeat { Repeat::Off => "Off", Repeat::Context => "All", Repeat::Track => "One" },
         "context": if now.context.starts_with("spotify:") { &now.context } else { "" }, "prev": before.iter().map(song).collect::<Vec<_>>(), "next": next.iter().take(AROUND).map(|n| song(&n.0)).collect::<Vec<_>>() })
@@ -192,8 +193,9 @@ mod tests {
         let song = |uri: &str| Track { uri: uri.into(), name: "S".into(), ms: 200_000, local: uri.contains("local"), ..Default::default() };
         let now = Now { track: Some(song("spotify:track:a")), playing: true, position: Position { ms: 5000, at: 100_000, moving: true }, ..Default::default() };
         let next = [(song("rustify:local:secret"), false)];
-        let words = row(&now, &next, &[], 101_000).to_string();
-        assert!(!words.contains("secret") && words.contains(&known_as("rustify:local:secret")) && words.contains("spotify:track:a"));
+        let words = row(&now, &next, &[], 101_000, |uri| known_as(uri, None)).to_string();
+        assert!(!words.contains("secret") && words.contains(&known_as("rustify:local:secret", None)) && words.contains("spotify:track:a"));
+        assert_eq!(known_as("spotify:local:::a:1", Some("0a")), "rustify:there:0a", "a file is known by what is in it");
         let told = Row::of(&now, &next, &[]).unwrap();
         let later = |ms, moving| Row::of(&Now { position: Position { ms, at: 100_000, moving }, ..now.clone() }, &next, &[]).unwrap();
         assert!(told.differs(None) && !told.differs(Some(&told)) && !later(5300, true).differs(Some(&told)), "the same");
