@@ -42,7 +42,7 @@ pub enum Shown { Yes, Waiting, Missing }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Align { Left, Center, Right }
 
-pub struct Draw<'a> { pub context: &'a ID2D1DeviceContext, pub assets: &'a Assets, pub scale: f32, brush: ID2D1SolidColorBrush, base: Matrix3x2 }
+pub struct Draw<'a> { pub context: &'a ID2D1DeviceContext, pub assets: &'a Assets, pub scale: f32, brush: ID2D1SolidColorBrush, base: Matrix3x2, part: Option<Rect> }
 
 fn f(r: Rect) -> D2D_RECT_F { D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() } }
 
@@ -55,9 +55,13 @@ impl<'a> Draw<'a> {
             context.SetTransform(&base);
             context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             assets.frame.set(assets.frame.get() + 1);
-            Ok(Draw { context, assets, scale, brush: context.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?, base })
+            Ok(Draw { context, assets, scale, brush: context.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?, base, part: None })
         }
     }
+
+    /// Only this part of the picture is drawn anew: what lies elsewhere needs no work.
+    pub fn only(&mut self, part: Rect) { self.part = Some(part.grow(2.0)); }
+    fn unseen(&self, area: Rect) -> bool { self.part.is_some_and(|p| { let both = p.cut(area); both.w <= 0.0 || both.h <= 0.0 }) }
 
     /// The nearest place on the pixel grid.
     pub fn snap(&self, v: f32) -> f32 { (v * self.scale).round() / self.scale }
@@ -66,6 +70,7 @@ impl<'a> Draw<'a> {
     fn paint(&self, color: Color) -> &ID2D1SolidColorBrush { unsafe { self.brush.SetColor(&color.d2d()); } &self.brush }
 
     pub fn fill(&self, area: Rect, radius: f32, color: Color) {
+        if self.unseen(area) { return; }
         let area = self.snapped(area);
         unsafe {
             if radius > 0.0 { self.context.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: f(area), radiusX: radius, radiusY: radius }, self.paint(color)); }
@@ -80,6 +85,7 @@ impl<'a> Draw<'a> {
     }
 
     pub fn border(&self, area: Rect, radius: f32, width: f32, color: Color) {
+        if self.unseen(area) { return; }
         let inner = self.snapped(area).grow(-width / 2.0);
         unsafe { self.context.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: f(inner), radiusX: radius, radiusY: radius }, self.paint(color), width, None); }
     }
@@ -137,7 +143,7 @@ impl<'a> Draw<'a> {
         let (up, down) = style.face.reach();
         let above = up * style.size(); // the base line lies on whole pixels
         let top = self.snap(area.y + (area.h - (up + down) * style.size()) / 2.0 + above) - above;
-        self.put(&layout, x, top, color);
+        if !self.unseen(rect(x, area.y, width, area.h).grow(style.size())) { self.put(&layout, x, top, color); }
         width
     }
 
@@ -146,10 +152,11 @@ impl<'a> Draw<'a> {
     /// Text in several lines. Returns its height.
     pub fn paragraph(&self, text: &str, style: Style, line: f32, x: f32, y: f32, width: f32, color: Color) -> f32 {
         let Ok(layout) = self.assets.layout(text, style, width, Some(line)) else { return line };
-        if color.1 > 0.0 { self.put(&layout, x, self.snap(y), color); }
         let mut size = DWRITE_TEXT_METRICS::default();
         unsafe { let _ = layout.GetMetrics(&mut size); }
-        size.lineCount.max(1) as f32 * line
+        let high = size.lineCount.max(1) as f32 * line;
+        if color.1 > 0.0 && !self.unseen(rect(x, y, width, high).grow(line)) { self.put(&layout, x, self.snap(y), color); }
+        high
     }
 
     /// The light around words: `text-shadow: 0 0 12px`.
@@ -181,6 +188,7 @@ impl<'a> Draw<'a> {
 
     /// An icon by its name in assets/spotify/icons.txt, `size` units high.
     pub fn icon(&self, name: &str, center: (f32, f32), size: f32, color: Color) {
+        if self.unseen(Rect::around(center, size, size).grow(size / 2.0)) { return; }
         let Some(icon) = self.assets.icons.get(name) else { return };
         let [x, y, w, h] = icon.area;
         let zoom = size / w.max(h);
@@ -216,6 +224,7 @@ impl<'a> Draw<'a> {
                 entry.0 = made.map_or(Picture::Missing, Picture::Ready);
             }
             let bitmap = match &entry.0 { Picture::Ready(bitmap) => bitmap, Picture::Missing => return Shown::Missing, _ => return Shown::Waiting };
+            if self.unseen(area) { return Shown::Yes; }
             let small = 1.0 / self.scale;
             let place = Matrix3x2 { M11: small, M12: 0.0, M21: 0.0, M22: small, M31: area.x, M32: area.y };
             let Ok(brush) = self.context.CreateBitmapBrush(bitmap, Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR }), Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: place })) else { return Shown::Missing };
@@ -235,6 +244,7 @@ impl<'a> Draw<'a> {
 
     /// Draws inside of the area and lets the picture fade at its upper and lower edge (or left and right, with `across`).
     pub fn faded(&self, area: Rect, before: f32, after: f32, across: bool, paint: impl FnOnce()) {
+        if self.unseen(area) { return self.clipped(area, paint); }
         unsafe {
             let long = if across { area.w } else { area.h };
             let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position: position.clamp(0.0, 1.0), color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a } };

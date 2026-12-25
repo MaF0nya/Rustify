@@ -143,6 +143,7 @@ impl App {
             Some(Done::Cuts(song, cuts)) => {
                 self.trial = None;
                 self.store.keep("cuts", &song, &cuts);
+                self.share_cuts(song.clone());
                 if self.state.now.track.as_ref().is_some_and(|t| t.uri == song) { (self.state.cuts, self.state.cutter) = (cuts, None); }
                 self.say(tr!("Куски этого трека снова как были", "The cuts of this track are back as they were"));
             }

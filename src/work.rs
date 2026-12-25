@@ -35,6 +35,9 @@ pub enum Event {
     /// The page of the user: what was played most in this span, and the artists that are followed.
     Tops(usize, Reply<Tops>), Followed(Reply<Vec<Card>>),
     /// What the server of the friends has answered, and what it was told.
+    /// The picture of a song: of a file all of it, else the coarse one that somebody has heard already.
+    Pictured(String, crate::model::Parts, Vec<u8>), Curve(String, Option<crate::model::Curve>),
+    Looks(Vec<(String, Option<(String, String)>)>),
     Friends(crate::friends::Ask, Option<crate::friends::Told>, Option<serde_json::Value>),
     /// What it tells by itself; nothing while it cannot be reached.
     Circle(Option<serde_json::Value>),

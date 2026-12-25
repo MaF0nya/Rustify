@@ -89,7 +89,7 @@ pub fn screens() -> Vec<RECT> {
 /// Everything that is lost when the graphics driver restarts.
 pub struct Layers {
     pub device: ID2D1Device,
-    dxgi: IDXGIDevice3,
+    pub dxgi: IDXGIDevice3,
     pub composition: IDCompositionDesktopDevice,
     target: Option<IDCompositionTarget>,
     pub sky: SkyLayer,

@@ -74,7 +74,7 @@ pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
     inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, left: Vec<String>, checks: Arc<AtomicUsize>, checked: Instant, sure: Option<Instant>, begun: bool, play_when: Option<String>, taken: String, // what was copied last and is used already play_when: a mix that is still being made and plays then; begun: a song was started on the other device and is not heard yet; when Spotify itself has last named the song that is shown
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
-    social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
+    sharing: Option<Vec<String>>, showing: bool, elsewhere: Option<Now>, social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, unseen: bool, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
@@ -113,14 +113,14 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
         #[cfg(feature = "demo")]
-        if !live && crate::friends::server().is_some() { app.state.circle = Circle::default(); app.begin_friends(); }
+        if !live && crate::friends::server().is_some() { app.state.circle = Circle::default(); app.own = app.store.read("own", "files").unwrap_or_default(); app.begin_friends(); }
         #[cfg(feature = "demo")]
         if !live && let Some(file) = std::env::args().skip_while(|a| a != "--hear").nth(1) { app.hear_file(file); }
         app.state.loudness = app.state.now.volume as f32;
@@ -185,7 +185,10 @@ impl App {
 
     /// Tells the media keys and the card in Windows what plays, and Discord.
     pub fn tell_windows(&mut self) {
-        if self.demo.is_none() { self.discord.show(&self.state.now, self.follows() && self.settings.discord_all || self.file.is_some(), &self.api); }
+        if self.demo.is_none() {
+            let here = self.follows() && self.settings.discord_all || self.file.is_some();
+            match &self.elsewhere { Some(far) if !(here && self.state.now.playing) => self.discord.show(far, true, &self.api), _ => self.discord.show(&self.state.now, here, &self.api) }
+        }
         self.tell_friends();
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
@@ -257,7 +260,7 @@ impl App {
     /// Draws a part of the interface anew, at once.
     fn draw_part(&mut self, part: Rect) -> Result<()> {
         let (scale, mut drawn) = (self.scale(), None);
-        self.layers.stage.draw_part(pixels(part, scale), |context| if let Ok(d) = Draw::new(context, &self.assets, scale) { drawn = Some(ui::draw(&self.state, &d, &self.theme)); d.finish(); })?;
+        self.layers.stage.draw_part(pixels(part, scale), |context| if let Ok(mut d) = Draw::new(context, &self.assets, scale) { d.only(part); drawn = Some(ui::draw(&self.state, &d, &self.theme)); d.finish(); })?;
         if let Some(drawn) = drawn {
             let sheets = (self.state.hits.split_off(self.below.0), self.fields.split_off(self.below.1));
             self.take_in(drawn)?;
@@ -590,7 +593,7 @@ impl App {
         let ((x, y), radius) = player::seat(s);
         let color = self.light.filter(|_| s.around == Around::Glow).unwrap_or(pulse::color(s.around, s.cinema, &self.theme).fade(if s.around == Around::Glow && !s.cinema { 0.4 } else { 1.0 }));
         let place = (s.around != Around::None && s.now.track.is_some() && !s.starting()).then(|| pulse::Place { center: (x * scale, y * scale), radius: radius * scale, color, around: s.around });
-        self.layers.ring.put(&self.layers.composition, place)?;
+        self.layers.ring.put(&self.layers.composition, &self.layers.dxgi, place)?;
         self.watch_beat();
         Ok(())
     }
@@ -827,10 +830,16 @@ impl App {
                 Event::Parts(uri, parts, whole) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
                     if whole { self.store.keep("parts", &uri, &parts); self.parts_known = true; }
                     // the guess by the lyrics covers the whole song, what was heard so far does not
-                    if whole || !matches!(&self.state.lyrics, Lyrics::Timed(_)) { self.state.parts.marks = parts.marks; }
+                    if whole || self.state.rough.is_empty() && !matches!(&self.state.lyrics, Lyrics::Timed(_)) { self.state.parts.marks = parts.marks; }
                     self.state.parts.loud = parts.loud;
+                    if whole { self.share_curve(&uri); }
                 },
-                Event::Heard(uri) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.keep_wave(); self.wave_known = true; self.ear = None; },
+                Event::Heard(uri) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.keep_wave(); self.wave_known = true; self.ear = None; self.share_curve(&uri); },
+                Event::Pictured(uri, parts, wave) => {
+                    self.store.keep("parts", &uri, &parts); self.store.keep_bytes("waves", &uri, &wave);
+                    if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { (self.parts_known, self.wave_known, self.ear) = (true, true, None); *self.state.wave.lock().unwrap() = wave; self.state.parts = parts; self.dirty = true; }
+                }
+                Event::Curve(uri, curve) => self.curve_came(uri, curve),
                 Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
                 Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard) }
                 Event::Press(press) => self.media(press),
@@ -899,6 +908,7 @@ impl App {
                 Event::Tops(_, Err(ApiError::Http(403, _))) => self.state.shelves.closed = true,
                 Event::Followed(Ok(followed)) => { self.state.followed = followed; self.keep_profile(); }
                 Event::Followed(Err(ApiError::Http(403, _))) => {}
+                Event::Looks(done) => self.looks_told(done),
                 Event::Friends(what, told, answer) => self.friends_came(what, told, answer),
                 Event::Circle(news) => self.circle_came(news),
                 Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
@@ -981,6 +991,7 @@ impl App {
         if let Some(track) = &mut self.state.now.track { self.own.dress_track(track); }
         self.order_rows();
         self.find_next();
+        self.share_looks();
         self.dirty = true;
     }
 
@@ -1279,6 +1290,8 @@ impl App {
         self.wave_known = listen::complete(&wave, 0);
         self.state.wave = listen::Wave::new(std::sync::Mutex::new(wave));
         self.state.parts = known.unwrap_or_default();
+        self.state.rough = vec![];
+        if !self.wave_known || !self.parts_known { self.picture(&track); }
         self.state.cuts = self.store.read("cuts", &uri).unwrap_or_default();
         self.state.shift = self.store.read("shifts", &uri).unwrap_or(0);
         self.find_words(track.clone(), false);
@@ -1288,6 +1301,15 @@ impl App {
         self.order_rows();
         self.find_next();
         self.send(Command::GetQueue);
+    }
+
+    /// Finds the picture of a song before it was heard: in its file, or with somebody who has heard it.
+    fn picture(&mut self, track: &Track) {
+        if self.demo.is_some() && !track.uri.starts_with("spotify:track:") { return; }
+        if let Some(file) = self.state.files.get(&track.uri).cloned() {
+            let (post, uri, ms) = (self.post.clone(), track.uri.clone(), track.ms);
+            if ms < 15 * 60_000 { std::thread::spawn(move || if let Some((parts, wave)) = listen::whole(&file, ms) { post.send(Event::Pictured(uri, parts, wave)); }); }
+        } else { self.find_curve(&track.uri); }
     }
 
     /// Remembers what was heard of the song that plays, also when it was not all of it.
@@ -1662,7 +1684,7 @@ impl App {
     fn note_cuts(&mut self) { if let Some(track) = &self.state.now.track { self.done.push(edit::Done::Cuts(track.uri.clone(), self.state.cuts.clone())); } }
     fn keep_cuts(&mut self) {
         self.trial = None;
-        if let Some(track) = &self.state.now.track { self.store.keep("cuts", &track.uri, &self.state.cuts); }
+        if let Some(track) = &self.state.now.track { let uri = track.uri.clone(); self.store.keep("cuts", &uri, &self.state.cuts); self.share_cuts(uri); }
     }
 
     /// The moment of the song under the mouse; a mark that is not farther than `reach` units attracts it.
@@ -1908,7 +1930,7 @@ impl App {
         if menu.is_some() && action == Action::CloseMenu { return; }
         match action {
             Action::Home => self.go(Page::Home),
-            Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::Mate(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
+            Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::LinkPhone | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::Mate(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
             Action::Back => self.history(true),
             Action::Forward => self.history(false),
             Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),

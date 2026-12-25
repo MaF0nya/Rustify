@@ -24,7 +24,7 @@ pub struct SkyLayer {
     pub root: IDCompositionVisual2,
     gradient: IDCompositionVisual2,
     before: IDCompositionVisual2, // the colours of the last theme: they fade over the new ones
-    stars: IDCompositionVisual2, // moves with the monitor, not with the window
+    pub stars: IDCompositionVisual2, // moves with the monitor, not with the window; the sky over Discord takes only this
     glows: Vec<IDCompositionVisual2>,
     flyers: Vec<IDCompositionVisual2>,
     beats: Vec<IDCompositionVisual2>, // the stars and two groups of glows once more: they light up with the bass

@@ -244,7 +244,7 @@ fn run() -> Result<()> {
         let store = if live { store } else { store::Store { folder: std::env::temp_dir().join("rustify-demo") } }; // the demonstration never touches the data of the user
         if live && !only_one() { return Ok(()); }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(system::name()));
-        if live { system::open_log(&folder.join("data/rustify.log")); fall::watch(&folder); }
+        if live { system::open_log(&folder.join("data/rustify.log")); fall::watch(&folder); } else { system::open_log(&store.folder.join("rustify.log")); }
         if !setup::own(&folder) { let _ = setup::refresh(&folder); setup::looks(&folder); }
         let settings = if live { store.settings() } else { Default::default() };
         words::choose(settings.english || cfg!(feature = "demo") && has("--english"));

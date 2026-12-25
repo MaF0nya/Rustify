@@ -15,7 +15,11 @@ impl Store {
     pub fn bytes(&self, kind: &str, name: &str) -> Option<Vec<u8>> { std::fs::read(self.file(kind, name)).ok() }
     pub fn keep_bytes(&self, kind: &str, name: &str, bytes: &[u8]) { write(&self.file(kind, name), bytes); }
     pub fn read<T: DeserializeOwned>(&self, kind: &str, name: &str) -> Option<T> { serde_json::from_slice(&self.bytes(kind, name)?).ok() }
+    pub fn forget(&self, kind: &str, name: &str) { let _ = std::fs::remove_file(self.file(kind, name)); }
     pub fn keep<T: Serialize>(&self, kind: &str, name: &str, value: &T) { if let Ok(bytes) = serde_json::to_vec(value) { self.keep_bytes(kind, name, &bytes); } }
+
+    /// The songs of Spotify of which something of this kind is kept.
+    pub fn songs(&self, kind: &str) -> Vec<String> { std::fs::read_dir(self.folder.join(kind)).into_iter().flatten().flatten().filter_map(|f| Some(format!("spotify:track:{}", f.file_name().to_str()?.strip_prefix("spotify_track_").filter(|id| id.len() == 22)?))).collect() }
 
     /// The tracks that were played here, one address in a line.
     pub fn played(&self) -> HashSet<String> { std::fs::read_to_string(self.folder.join("played.txt")).unwrap_or_default().lines().map(str::to_string).collect() }

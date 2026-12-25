@@ -113,9 +113,9 @@ impl Friend {
     /// Since when nothing plays.
     pub fn since(&self) -> u64 { if self.playing { self.end() } else { self.at } }
 }
-/// The friends. `there`: this copy knows their server; `on`: the user wants them; `shown`: they see what plays here; `lost`: the server did not answer; `owner`: the owner of Rustify can be added.
+/// The friends. `link`: the code for another device of the user, `devices`: how many share the friends with this one already. `there`: this copy knows their server; `on`: the user wants them; `shown`: they see what plays here; `lost`: the server did not answer; `owner`: the owner of Rustify can be added.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub owner: bool, pub code: String, pub all: Vec<Friend> }
+pub struct Circle { pub there: bool, pub on: bool, pub shown: bool, pub lost: bool, pub owner: bool, pub code: String, pub link: String, pub devices: u32, pub all: Vec<Friend> }
 
 impl Circle {
     /// As they stand in the top bar: who listens now is first, and nobody changes the place because of a new song.
@@ -274,6 +274,10 @@ pub enum Lyrics { #[default] None, Loading, Missing, Timed(Vec<Line>), Plain(Vec
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Parts { pub marks: Vec<u32>, pub loud: Vec<u8> }
 
+/// How a song sounds, as somebody has heard it: its length, where its parts begin, and a letter for every tenth of a second.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Curve { pub ms: u32, pub marks: Vec<u32>, pub loud: String }
+
 /// A line that is sung from `from` to `to`. Its words with their times, or all of it as one when only the line has a time; no words: a pause.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Line { pub from: u32, pub to: u32, pub words: Vec<(u32, String)> }
@@ -412,7 +416,7 @@ pub enum Action {
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
-    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, AddFriend, AddOwner, PlayFriend(String), Mate(String), FriendMenu(String), DropFriend(String),
+    Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, LinkPhone, AddFriend, AddOwner, PlayFriend(String), Mate(String), FriendMenu(String), DropFriend(String),
     Focus(Field), SaveDetails, CloseMenu, CloseDialog, /** beside an open dialog, which closes it */ Behind, Nothing,
 }
 
@@ -460,7 +464,7 @@ pub struct State {
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
     pub install: Option<Install>, // the window is the one of the installation
     pub update: bool, pub ask_update: bool, // a new version lies ready; the question about it is open
-    pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, // of the song that plays
+    pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, pub rough: Vec<u8>, // of the song that plays
     pub editing: Option<(String, String)>, // the file whose name and cover are being changed: its address and the cover
     pub shift: i32, // milliseconds by which the lyrics of this song come later than written
     pub mouse: (f32, f32), pub hits: Vec<(crate::draw::Rect, Action)>, pub hover: Vec<(Action, f32)>, pub now_ms: u64, // hover: what is lit by the mouse, and how much
@@ -646,7 +650,7 @@ pub fn song() -> State {
     }
     let friend = |n: usize, name: &str, track: Option<usize>, playing, ago: u64| Friend { id: n.to_string(), name: name.into(), cover: if n % 2 == 0 { state.lists["demo"].tracks[n].cover.clone() } else { String::new() }, track: track.map(|t| state.lists["demo"].tracks[t].clone()), playing, ms: 0, at: sky::now_ms() as u64 - ago * 60_000 };
     let all = vec![friend(1, "Лёша", Some(4), true, 0), friend(2, "Аня с очень длинным именем, которое никуда не помещается", Some(8), true, 1), friend(3, "midnight driver", Some(6), false, 12), friend(4, "Кот", Some(9), false, 60 * 30), friend(5, "Новенький", None, false, 0)];
-    state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), owner: true, code: "K7M29QXP4T".into(), all: if step("--friends") { all } else { vec![] } };
+    state.circle = Circle { there: true, on: step("--friends") || step("--alone"), shown: true, lost: step("--lost"), owner: true, code: "K7M29QXP4T".into(), link: if step("--link") { "4HV9ZC2T".into() } else { String::new() }, devices: step("--linked") as u32, all: if step("--friends") { all } else { vec![] } };
     state.update = step("--update");
     if step("--liked") {
         let list = state.lists.remove("demo").unwrap();

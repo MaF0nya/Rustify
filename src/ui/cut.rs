@@ -54,7 +54,7 @@ fn sound(ui: &Ui, cutter: &cuts::Cutter, color: impl Fn(f32) -> Option<Color>) -
     let known = s.wave.lock().unwrap();
     let (mut silent, mut count) = (0, 0);
     // the fine picture where it was heard already, else the coarse one
-    let mut level = |from: f32, to: f32| { count += 1; listen::loudest(&known, from as u32, (to as u32).max(from as u32 + 1)).unwrap_or_else(|| { silent += 1; s.parts.loud.get(from as usize / 1000).copied().unwrap_or(0) }) as f32 / 255.0 };
+    let mut level = |from: f32, to: f32| { count += 1; listen::loudest(&known, from as u32, (to as u32).max(from as u32 + 1)).or_else(|| s.rough.get((from as u32 / listen::COARSE) as usize..((to as u32).div_ceil(listen::COARSE) as usize).min(s.rough.len())).and_then(|r| r.iter().copied().max()).filter(|l| *l > 0)).unwrap_or_else(|| { silent += 1; s.parts.loud.get(from as usize / 1000).copied().unwrap_or(0) }) as f32 / 255.0 };
     d.clipped(wave, || {
         let mut at = (cutter.view.0 / step).floor() * step;
         while at < cutter.view.1.min(length) {

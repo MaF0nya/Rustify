@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{Common::*, *};
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Dxgi::{Common::*, *};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{Interface, Result};
@@ -157,7 +160,65 @@ impl Place {
     fn half(&self) -> f32 { (self.still() * (1.0 + if self.around == Around::Ring { SWELL } else { REACH })).ceil() + 2.0 }
 }
 
-pub struct Ring { pub root: IDCompositionVisual2, line: IDCompositionVisual2, light: IDCompositionVisual2, surface: Option<IDCompositionSurface>, place: Option<Place>, beat: Beat }
+pub struct Ring { pub root: IDCompositionVisual2, line: IDCompositionVisual2, light: IDCompositionVisual2, chain: Option<Chain>, place: Option<Place>, beat: Beat }
+
+/// What `glow.hlsl` is told.
+#[repr(C)]
+struct Look { color: [f32; 4], middle: f32, edge: f32, low: f32, high: f32, turn: f32, ring: u32, unused: [f32; 2], bands: [f32; 12] }
+
+impl Look {
+    fn new(place: &Place, beat: &Beat) -> Look {
+        let (color, ring) = (place.color.d2d(), place.around == Around::Ring);
+        let still = place.still() * if ring { 1.0 + SWELL * beat.bass } else { 1.0 };
+        let edge = if ring { still } else { place.radius * room(place.around) };
+        // the moving line goes in proportion with the strength of the sound: from where it is in silence
+        let (low, high) = if ring { (still * (1.0 - THIN), -still * THICK) } else { (still * (1.0 + REACH * 0.12 * beat.bass) - edge, still * REACH * 0.88) };
+        let mut bands = [0.0; 12];
+        bands[..BANDS].copy_from_slice(&beat.bands);
+        Look { color: [color.r, color.g, color.b, color.a], middle: place.half(), edge, low, high, turn: beat.turn, ring: ring as u32, unused: [0.0; 2], bands }
+    }
+}
+
+/// The picture that moves goes to the screen by itself: drawn on a surface of the composition it would cost almost twice as much.
+struct Chain { chain: IDXGISwapChain1, context: ID3D11DeviceContext, view: Option<ID3D11RenderTargetView>, vertex: Option<ID3D11VertexShader>, pixel: Option<ID3D11PixelShader>, look: Option<ID3D11Buffer>, side: u32 }
+
+impl Chain {
+    fn new(dxgi: &IDXGIDevice3, side: u32) -> Result<Chain> {
+        unsafe {
+            let device: ID3D11Device = dxgi.cast()?;
+            let chain = dxgi.GetAdapter()?.GetParent::<IDXGIFactory2>()?.CreateSwapChainForComposition(&device, &DXGI_SWAP_CHAIN_DESC1 {
+                Width: side, Height: side, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD, AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED, ..Default::default()
+            }, None)?;
+            let (mut view, mut vertex, mut pixel, mut look) = (None, None, None, None);
+            device.CreateRenderTargetView(&chain.GetBuffer::<ID3D11Texture2D>(0)?, None, Some(&mut view))?;
+            device.CreateVertexShader(include_bytes!("../assets/glow_vs.cso"), None, Some(&mut vertex))?;
+            device.CreatePixelShader(include_bytes!("../assets/glow_ps.cso"), None, Some(&mut pixel))?;
+            device.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: size_of::<Look>() as u32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut look))?;
+            Ok(Chain { chain, context: device.GetImmediateContext()?, view, vertex, pixel, look, side })
+        }
+    }
+
+    /// Everything is set anew each time: the interface is drawn with the same device in between.
+    fn show(&self, look: &Look) -> Result<()> {
+        unsafe {
+            let c = &self.context;
+            c.UpdateSubresource(self.look.as_ref().unwrap(), 0, None, look as *const _ as _, 0, 0);
+            c.IASetInputLayout(None);
+            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(self.vertex.as_ref(), None);
+            c.PSSetShader(self.pixel.as_ref(), None);
+            c.PSSetConstantBuffers(0, Some(&[self.look.clone()]));
+            c.RSSetState(None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: self.side as f32, Height: self.side as f32, MaxDepth: 1.0, ..Default::default() }]));
+            c.OMSetBlendState(None, None, u32::MAX);
+            c.OMSetDepthStencilState(None, 0);
+            c.OMSetRenderTargets(Some(&[self.view.clone()]), None);
+            c.Draw(3, 0);
+            self.chain.Present(0, DXGI_PRESENT(0)).ok()
+        }
+    }
+}
 
 impl Ring {
     pub fn create(composition: &IDCompositionDesktopDevice) -> Result<Ring> {
@@ -166,11 +227,11 @@ impl Ring {
             root.AddVisual(&light, false, None)?;
             root.AddVisual(&line, false, None)?;
             opacity(&light, 0.0)?;
-            Ok(Ring { root, line, light, surface: None, place: None, beat: Beat::default() })
+            Ok(Ring { root, line, light, chain: None, place: None, beat: Beat::default() })
         }
     }
 
-    pub fn put(&mut self, composition: &IDCompositionDesktopDevice, place: Option<Place>) -> Result<()> {
+    pub fn put(&mut self, composition: &IDCompositionDesktopDevice, dxgi: &IDXGIDevice3, place: Option<Place>) -> Result<()> {
         if self.place == place { return Ok(()); }
         let same = self.place.zip(place).is_some_and(|(a, b)| (a.radius, a.color, a.around) == (b.radius, b.color, b.around));
         let other = self.place.zip(place).is_some_and(|(a, b)| a.color != b.color);
@@ -178,7 +239,7 @@ impl Ring {
         // the light of another cover comes while that cover rolls to its place
         if other { fade(&self.root, &ease(composition, 0.0, 1.0, 0.75, 0.0)?)?; }
         unsafe {
-            let Some(place) = place else { self.surface = None; self.line.SetContent(None)?; return self.light.SetContent(None); };
+            let Some(place) = place else { self.chain = None; self.line.SetContent(None)?; return self.light.SetContent(None); };
             let (outer, half) = (place.still(), place.half());
             let far = (outer * (1.0 + if place.around == Around::Ring { LIGHT } else { AURA })).ceil();
             for (visual, half) in [(&self.line, half), (&self.light, far)] { visual.SetOffsetX2((place.center.0 - half).round())?; visual.SetOffsetY2((place.center.1 - half).round())?; }
@@ -188,9 +249,9 @@ impl Ring {
             draw_on(&light, |context| result = shine(context, far, outer, place.color, if place.around == Around::Ring { 0.95 } else { 1.0 }))?;
             result?;
             self.light.SetContent(&light)?;
-            let surface = new_surface(composition, half as i32 * 2, half as i32 * 2)?;
-            self.line.SetContent(&surface)?;
-            self.surface = Some(surface);
+            let chain = Chain::new(dxgi, half as u32 * 2)?;
+            self.line.SetContent(&chain.chain)?;
+            self.chain = Some(chain);
         }
         self.show(self.beat)
     }
@@ -199,15 +260,13 @@ impl Ring {
     pub fn show(&mut self, beat: Beat) -> Result<()> {
         self.beat = beat;
         let beat = beat.sized();
-        let (Some(surface), Some(place)) = (&self.surface, &self.place) else { return Ok(()) };
-        let mut result: Result<()> = Ok(());
-        draw_on(surface, |context| result = paint(context, place, &beat, (place.half(), place.half())))?;
-        result?;
+        let (Some(chain), Some(place)) = (&self.chain, &self.place) else { return Ok(()) };
+        chain.show(&Look::new(place, &beat))?;
         opacity(&self.light, if place.around == Around::Ring { 0.25 + 0.75 * beat.bass } else { beat.bass })
     }
 }
 
-/// Draws what moves around the cover, with its middle at a point.
+/// Draws what moves around the cover, with its middle at a point: for the settings, where it stands still. `glow.hlsl` does the same.
 fn paint(context: &ID2D1DeviceContext, place: &Place, beat: &Beat, center: (f32, f32)) -> Result<()> {
     if place.around == Around::Ring { return band(context, place, beat, center); }
     const PARTS: usize = 72; // around the disc: with fewer of them corners are seen

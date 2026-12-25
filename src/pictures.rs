@@ -72,8 +72,10 @@ pub fn light(pixels: &[u8]) -> Option<Color> {
     let shine = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]; // blue looks darker than it is
     Some(Color(color.map(|c| c.round() as u8), 1.0).mix(WHITE, ((55.0 - shine) / (255.0 - shine).max(1.0)).max(0.0)).fade(1.0 - 0.4 * haze))
 }
-/// A cover to keep: the middle square of a picture as a JPEG, at most 640 pixels wide.
-pub fn cover(bytes: &[u8]) -> Result<Vec<u8>> {
+/// A cover to keep.
+pub fn cover(bytes: &[u8]) -> Result<Vec<u8>> { square(bytes, 640) }
+/// The middle square of a picture as a JPEG, at most so many pixels wide.
+pub fn square(bytes: &[u8], most: u32) -> Result<Vec<u8>> {
     unsafe {
         let imaging: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = imaging.CreateStream()?;
@@ -81,7 +83,7 @@ pub fn cover(bytes: &[u8]) -> Result<Vec<u8>> {
         let frame = imaging.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
-        let side = w.min(h).clamp(1, 640);
+        let side = w.min(h).clamp(1, most);
         let pixels: Vec<u8> = fit(&imaging, &frame.cast()?, None, side, side)?.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let into = windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal(Default::default(), true)?;
         let encoder = imaging.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;

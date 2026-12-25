@@ -1,5 +1,6 @@
 //! Friends inside Rustify: a small server (the folder `server`) knows who knows whom and what everybody listens to.
 //! Nothing is sent there until the user turns it on. What comes back was written by others, so only what is known to be harmless is taken.
+use crate::cuts::Cut;
 use crate::model::*;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -15,7 +16,10 @@ pub fn server() -> Option<String> {
 
 /// What is wanted beside the news.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ask { News, On, Off, Hide, Add, Drop }
+pub enum Ask { News, On, Off, Hide, Add, Drop, Link, Cuts }
+
+/// How a file is shown was told to the other devices of the user: its address, what was told, and what the file is known by there.
+pub type Looks = std::collections::BTreeMap<String, (String, String)>;
 
 /// What the friends were told last.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,8 +117,38 @@ pub fn friends(answer: &Value, now_ms: u64) -> Vec<Friend> {
     all
 }
 
-/// "K7M29QXP4T" as "K7M29-QXP4T".
-pub fn code(code: &str) -> String { match code.split_at_checked(5) { Some((a, b)) if !b.is_empty() => format!("{a}-{b}"), _ => code.into() } }
+/// The own file that plays on another device of the user, as if it played here.
+pub fn elsewhere(answer: &Value, now_ms: u64) -> Option<Now> {
+    let track = serde_json::from_str::<Track>(answer["here"]["track"].as_str()?).ok().map(harmless).filter(|t| !t.name.is_empty())?;
+    let position = Position { ms: answer["here"]["ms"].as_u64()? as u32, at: now_ms.saturating_sub(answer["here"]["ago"].as_u64().unwrap_or(0)), moving: true };
+    Some(Now { track: Some(Track { local: true, ..track }), playing: true, position, ..Default::default() })
+}
+/// When it is surely over, even if nothing more was heard.
+pub fn over(now: &Now) -> u64 { now.position.at + now.track.as_ref().map_or(0, |t| t.ms.saturating_sub(now.position.ms)) as u64 + 10_000 }
+
+/// The look of an own file for the other devices. A file is known by what is in it, or by its address at Spotify if it is not here.
+pub fn look(uri: &str, look: &crate::own::Look, ms: u32, cover: Option<Vec<u8>>) -> (String, Value) {
+    use crate::system::{base64url, sha256};
+    let hash = std::fs::read(&look.file).map_or_else(|_| sha256(uri.as_bytes()), |bytes| sha256(&bytes));
+    let cover = cover.and_then(|c| crate::pictures::square(&c, 400).ok()).map_or(String::new(), |c| base64url(&c));
+    let stem = look.file.file_stem().unwrap_or_default().to_string_lossy();
+    (hash[..16].iter().map(|b| format!("{b:02x}")).collect(), json!({ "uri": uri, "file": stem, "ms": ms, "name": look.name, "artist": look.artist, "cover": cover }))
+}
+
+/// What is told of a song that was heard to its end.
+pub fn curve(wave: &[u8], parts: &Parts) -> Option<Curve> { crate::listen::complete(wave, 0).then(|| Curve { ms: wave.len() as u32 * crate::listen::FINE, marks: parts.marks.clone(), loud: crate::listen::letters(&crate::listen::coarse(wave)) }) }
+
+/// What this computer knows of the cuts that are shared with the user's other devices: the number of the last change it has, and the songs whose cuts were changed here since.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Shared { pub at: u64, pub changed: Vec<String> }
+
+/// The cuts in an answer, as far as they are ones: the songs and their parts.
+pub fn cuts(answer: &Value) -> Vec<(String, Vec<Cut>)> {
+    answer["cuts"].as_object().into_iter().flatten().filter(|(song, _)| is_of(song, "track")).filter_map(|(song, parts)| Some((song.clone(), serde_json::from_value::<Vec<Cut>>(parts.clone()).ok()?))).collect()
+}
+
+/// "K7M29QXP4T" as "K7M29-QXP4T", the short code for another device "K7M2-9QXP".
+pub fn code(code: &str) -> String { match code.split_at_checked(if code.len() == 8 { 4 } else { 5 }) { Some((a, b)) if !b.is_empty() => format!("{a}-{b}"), _ => code.into() } }
 
 #[cfg(test)]
 mod tests {
@@ -122,6 +156,13 @@ mod tests {
 
     fn now(uri: &str, ms: u32, at: u64, moving: bool) -> Now { Now { track: Some(Track { uri: uri.into(), name: "N".into(), ms: 200_000, ..Default::default() }), playing: moving, position: Position { ms, at, moving }, ..Default::default() } }
 
+    #[test]
+    fn a_file_of_another_device_plays_here() {
+        let track = serde_json::to_string(&Track { name: "Mine".into(), ms: 60_000, cover: "file:///x".into(), ..Default::default() }).unwrap();
+        let now = elsewhere(&json!({ "here": { "track": track, "ms": 1000, "playing": true, "ago": 500 } }), 100_000).unwrap();
+        assert_eq!((now.position.at, over(&now), now.track.as_ref().unwrap().local, now.track.as_ref().unwrap().cover.as_str()), (99_500, 168_500, true, ""));
+        assert!(elsewhere(&json!({ "friends": [] }), 1).is_none());
+    }
     #[test]
     fn only_news_are_told() {
         let playing = now("spotify:track:a", 1000, 50_000, true);
@@ -187,5 +228,12 @@ mod tests {
     }
 
     #[test]
-    fn a_code_is_easy_to_read() { assert_eq!([code("K7M29QXP4T"), code("K7M"), code("")], ["K7M29-QXP4T", "K7M", ""]); }
+    fn a_code_is_easy_to_read() { assert_eq!([code("K7M29QXP4T"), code("K7M29QXP"), code("K7M"), code("")], ["K7M29-QXP4T", "K7M2-9QXP", "K7M", ""]); }
+
+    #[test]
+    fn only_real_cuts_are_taken() {
+        let all = cuts(&json!({ "cuts": { "spotify:track:1a": [[0, 5000], [7000, 8000]], "spotify:track:2b": [], "spotify:track:../x": [[1, 2]], "spotify:track:3c": [["a", 2]], "C:": [[1, 2]] } }));
+        assert_eq!(all, [("spotify:track:1a".into(), vec![(0, 5000), (7000, 8000)]), ("spotify:track:2b".into(), vec![])]);
+        assert!(cuts(&Value::Null).is_empty());
+    }
 }

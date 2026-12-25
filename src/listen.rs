@@ -252,6 +252,63 @@ impl Fourier {
     }
 }
 
+fn notes(sound: &[f32]) -> Vec<Option<Note>> {
+    let (fourier, hop) = (Fourier::new(WINDOW), (RATE * STEP / 1000) as usize);
+    (0..sound.len() / hop).map(|i| { let middle = i * hop; if middle < WINDOW / 2 || middle + WINDOW / 2 > sound.len() { None } else { Some(fourier.note(&sound[middle - WINDOW / 2..middle + WINDOW / 2], 1.0)) } }).collect()
+}
+
+/// The sound of a file, all of it.
+fn decoded(file: &std::path::Path) -> Result<Vec<f32>> {
+    use windows::Win32::Media::MediaFoundation::*;
+    let mut sound = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+        let reader = MFCreateSourceReaderFromURL(&windows::core::HSTRING::from(file), None)?;
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+        let first = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        reader.SetCurrentMediaType(first, None, &kind)?;
+        let now = reader.GetCurrentMediaType(first)?;
+        let (rate, channels) = (now.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?, now.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?.max(1) as usize);
+        let every = rate as f32 / RATE as f32;
+        let (mut sum, mut many, mut place) = (0.0, 0.0, 0.0f32);
+        loop {
+            let (mut flags, mut sample) = (0, None);
+            reader.ReadSample(first, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { break; }
+            let Some(sample) = sample else { continue };
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let (mut data, mut length) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut data, None, Some(&mut length))?;
+            for frame in std::slice::from_raw_parts(data.cast::<f32>(), length as usize / 4).chunks_exact(channels) {
+                sum += frame.iter().sum::<f32>() / channels as f32; many += 1.0; place += 1.0;
+                if place >= every { while place >= every { place -= every; sound.push(sum / many); } (sum, many) = (0.0, 0.0); }
+            }
+            buffer.Unlock()?;
+        }
+    }
+    Ok(sound)
+}
+
+/// The whole picture of a file at once, and its parts: nobody has to hear it first.
+pub fn whole(file: &std::path::Path, length: u32) -> Option<(Parts, Vec<u8>)> {
+    let sound = decoded(file).inspect_err(|e| crate::system::log(&format!("the picture of a file: {e}"))).ok().filter(|s| !s.is_empty())?;
+    let grain = RATE as f32 * FINE as f32 / 1000.0;
+    let wave = (0..(length / FINE) as usize).map(|n| {
+        let piece = sound.get((n as f32 * grain) as usize..((n + 1) as f32 * grain) as usize).unwrap_or(&[]);
+        level(10.0 * (piece.iter().map(|s| s * s).sum::<f32>() / piece.len().max(1) as f32).max(1e-12).log10())
+    }).collect();
+    Some((parts(&notes(&sound)), wave))
+}
+
+/// A coarser picture for other devices: a number for every tenth of a second. As text one letter each, from '0' (silence) to 'o'.
+pub const COARSE: u32 = 100;
+pub fn coarse(wave: &[u8]) -> Vec<u8> { wave.chunks((COARSE / FINE) as usize).map(|c| c.iter().copied().max().unwrap_or(0)).collect() }
+pub fn letters(coarse: &[u8]) -> String { coarse.iter().map(|l| (b'0' + l / 4) as char).collect() }
+pub fn numbers(letters: &str) -> Vec<u8> { letters.bytes().map(|l| l.saturating_sub(b'0').min(63) * 4).collect() }
+
 /// The places where the song changes, and a bar of loudness for every second.
 fn parts(notes: &[Option<Note>]) -> Parts {
     let per_second = 1000 / STEP as usize;
@@ -347,9 +404,23 @@ mod tests {
     fn music(tones: &[f32], loud: f32, seconds: f32) -> Vec<f32> {
         (0..(seconds * RATE as f32) as usize).map(|i| { let t = i as f32 / RATE as f32; tones.iter().map(|f| (2.0 * PI * f * t).sin()).sum::<f32>() * loud * (1.0 - (t * 2.0).fract() * 0.7) }).collect()
     }
-    pub(super) fn notes(sound: &[f32]) -> Vec<Option<Note>> {
-        let (fourier, hop) = (Fourier::new(WINDOW), (RATE * STEP / 1000) as usize);
-        (0..sound.len() / hop).map(|i| { let middle = i * hop; if middle < WINDOW / 2 || middle + WINDOW / 2 > sound.len() { None } else { Some(fourier.note(&sound[middle - WINDOW / 2..middle + WINDOW / 2], 1.0)) } }).collect()
+    #[test]
+    fn a_file_is_known_at_once() {
+        // two seconds of silence and two of a tone, 8000 samples a second
+        let sound: Vec<u8> = (0..32_000).flat_map(|n| if n < 16_000 { 0i16 } else { ((n as f32 * 0.3).sin() * 16_000.0) as i16 }.to_le_bytes()).collect();
+        let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        for (n, bytes) in [(8000u32, 4), (16_000, 4), (2, 2), (16, 2)] { file.extend(&n.to_le_bytes()[..bytes]); }
+        file.extend(b"data"); file.extend((sound.len() as u32).to_le_bytes()); file.extend(&sound);
+        let size = (file.len() as u32 - 8).to_le_bytes(); file[4..8].copy_from_slice(&size);
+        let path = std::env::temp_dir().join(format!("rustify-{}.wav", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        let (parts, wave) = whole(&path, 4000).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((wave.len(), complete(&wave, 0), parts.loud.len()), (800, true, 4));
+        assert!(wave[100] == 1 && wave[600] > 150, "{} {}", wave[100], wave[600]);
+        let coarse = coarse(&wave);
+        assert_eq!((coarse.len(), numbers(&letters(&coarse))[30]), (40, coarse[30] / 4 * 4));
+        assert!(whole(std::path::Path::new("nothing.mp3"), 4000).is_none());
     }
 
     #[test]
@@ -389,38 +460,10 @@ mod real {
     #[test]
     #[ignore = "needs songs"]
     fn parts_of_songs() {
-        use windows::Win32::Media::MediaFoundation::*;
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); MFStartup(MF_VERSION, 0).unwrap(); }
         for file in std::fs::read_dir(std::env::var("RUSTIFY_SONGS").unwrap()).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "mp3")) {
-            let mut sound: Vec<f32> = Vec::new();
-            unsafe {
-                let reader = MFCreateSourceReaderFromURL(&windows::core::HSTRING::from(file.path().as_path()), None).unwrap();
-                let kind = MFCreateMediaType().unwrap();
-                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).unwrap();
-                kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).unwrap();
-                let first = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-                reader.SetCurrentMediaType(first, None, &kind).unwrap();
-                let now = reader.GetCurrentMediaType(first).unwrap();
-                let (rate, channels) = (now.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap(), now.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap() as usize);
-                let every = rate as f32 / RATE as f32;
-                let (mut sum, mut many, mut place) = (0.0, 0.0, 0.0f32);
-                loop {
-                    let (mut flags, mut sample) = (0, None);
-                    reader.ReadSample(first, 0, None, Some(&mut flags), None, Some(&mut sample)).unwrap();
-                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { break; }
-                    let Some(sample) = sample else { continue };
-                    let buffer = sample.ConvertToContiguousBuffer().unwrap();
-                    let (mut data, mut length) = (std::ptr::null_mut(), 0);
-                    buffer.Lock(&mut data, None, Some(&mut length)).unwrap();
-                    for frame in std::slice::from_raw_parts(data.cast::<f32>(), length as usize / 4).chunks_exact(channels) {
-                        sum += frame.iter().sum::<f32>() / channels as f32; many += 1.0; place += 1.0;
-                        if place >= every { place -= every; sound.push(sum / many); (sum, many) = (0.0, 0.0); }
-                    }
-                    buffer.Unlock().unwrap();
-                }
-            }
+            let sound = decoded(&file.path()).unwrap();
             let begin = std::time::Instant::now();
-            let notes = tests::notes(&sound);
+            let notes = notes(&sound);
             let heard = begin.elapsed();
             let parts = parts(&notes);
             println!("{} {}:{:02} ({heard:?} + {:?})\n  {}\n  {}", file.file_name().to_string_lossy(), sound.len() / RATE as usize / 60, sound.len() / RATE as usize % 60, begin.elapsed() - heard,
