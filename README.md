@@ -26,7 +26,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
 - "Listening to Rustify" status in Discord, for your own files only or for all music
 - Hotkeys that work over games, pause with a fade, a narrow always-on-top player
 - English and Russian, switched with one button at the top
-- Seven themes. Make your own in a plain text file, colors change as soon as you save it
+- Eight themes. Make your own in a plain text file, colors change as soon as you save it
 
 ![Full screen](assets/screens/cinema.png)
 
