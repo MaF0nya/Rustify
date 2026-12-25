@@ -343,6 +343,7 @@ impl App {
             Some(Quick::List(card)) => self.go(Page::List(card.uri)),
             Some(Quick::Song(list, track)) => {
                 if !self.state.can_play(&track) { return self.say(if track.local { no_file() } else { tr!("Этот трек сейчас недоступен в Spotify", "This track isn't available on Spotify right now") }); }
+                self.new_round();
                 self.start(context_of(&list, &self.state.me.uri), Some(track.uri), 0);
             }
             None if words.is_empty() => {}

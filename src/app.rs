@@ -1197,7 +1197,10 @@ impl App {
                 if let Some(ours) = self.ours.clone() { self.expect(ours); }
                 self.send(Command::Next);
             }
-            Heard::Track(track) => { self.left.clear(); if self.follows() && self.start_uri.as_ref().is_none_or(|u| *u == track.uri) { self.set_track(*track); } }
+            Heard::Track(track) => {
+                // another device has chosen a song of the list
+                if self.start_uri.is_none() && self.ours.as_ref() != Some(&track.uri) && self.queued_by_user().is_none_or(|t| t.uri != track.uri) && self.state.now.track.as_ref().is_some_and(|t| t.uri != track.uri) { self.new_round(); }
+                self.left.clear(); if self.follows() && self.start_uri.as_ref().is_none_or(|u| *u == track.uri) { self.set_track(*track); } }
             Heard::Context(context) => if self.follows() && self.start_uri.is_none() { self.set_context(context); },
             Heard::Playing(playing) => if self.follows() && self.start_uri.is_none() { self.set_playing(playing); },
             Heard::Position(position) => if self.follows() && self.left.is_empty() && self.start_uri.is_none() && self.drag != Some(Bar::Progress) { self.state.now.position = self.settled(position); self.catch_up(); },
@@ -1481,11 +1484,14 @@ impl App {
     /// Until this song plays, everything that is heard still belongs to the one before.
     fn expect(&mut self, uri: String) { (self.start_uri, self.started, self.ignored) = (Some(uri), Instant::now(), None); }
 
+    /// A song was chosen by hand: the shuffle begins anew with it. In the old order the songs that were heard lately stand at the end, just as they were heard.
+    fn new_round(&mut self) { if self.state.now.shuffle { self.state.mix.clear(); } }
+
     fn play_row(&mut self, n: usize) {
         let Some(track) = self.state.track_at(n).cloned() else { return };
         if track.local && !self.state.can_play(&track) { return self.say(no_file()); }
         if !track.playable { return self.say(tr!("Этот трек сейчас недоступен в Spotify", "This track isn't available on Spotify right now")); }
-        if let Page::List(uri) = &self.state.page { return self.start(context_of(uri, &self.state.me.uri), Some(track.uri), 0); }
+        if let Page::List(uri) = &self.state.page { let context = context_of(uri, &self.state.me.uri); self.new_round(); return self.start(context, Some(track.uri), 0); }
         // rows of the search and of the home page: this one and the ones below it
         let (top, recent) = self.state.tables();
         let (all, n) = if self.state.page == Page::Search { (&self.state.found.tracks[..], n) } else if n < top.len() { (top, n) } else { (recent, n - top.len()) };

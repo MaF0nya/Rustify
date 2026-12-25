@@ -110,7 +110,7 @@ impl App {
         if new && self.state.lists.get(list).is_some_and(|l| l.tracks.iter().any(|t| t.local && !self.state.files.contains_key(&t.uri))) { self.wanted_file = Some((file.into(), list.into())); return; }
         let lists = [list, OWN].into_iter().filter_map(|uri| self.state.lists.get(uri));
         let found = lists.flat_map(|l| l.tracks.iter().map(move |t| (l, t))).find(|(_, t)| t.local && self.called(&t.uri) == file).map(|(l, t)| (context_of(&l.uri, &self.state.me.uri), t.uri.clone()));
-        match found { Some((context, uri)) => self.start(context, Some(uri), 0), None => { system::log("a file that is wanted there is not here"); self.row_told = None } }
+        match found { Some((context, uri)) => { self.new_round(); self.start(context, Some(uri), 0) } None => { system::log("a file that is wanted there is not here"); self.row_told = None } }
     }
 
     // ---------- the pictures of the songs: whoever hears one first draws it for all ----------
