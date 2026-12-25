@@ -3,7 +3,7 @@ use crate::mixes::{self, MIX, NEW};
 use crate::model::*;
 use crate::soloist::{Command, Playback};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use ureq::Agent;
@@ -433,6 +433,12 @@ impl WebApi {
 
     /// A song of which only the address is known.
     pub fn song(&self, uri: &str) -> Answer<Track> { Ok(Track { uri: uri.into(), ..track(&self.get(&format!("/tracks/{}", uri.rsplit(':').next().unwrap_or("")))?) }) }
+    /// The uris of the liked songs by the newest ones and those that are kept; `None` if that does not fit together.
+    pub fn liked(&self, old: &List) -> Answer<Option<HashSet<String>>> {
+        let first = self.get("/me/tracks?limit=50")?;
+        let top = first["items"].as_array().into_iter().flatten().map(row).collect();
+        Ok(joined(top, first["total"].as_u64().unwrap_or(0) as usize, &old.tracks).map(|all| all.into_iter().map(|t| t.uri).collect()))
+    }
     pub fn is_saved(&self, uri: &str) -> Answer<bool> { Ok(self.get(&format!("/me/library/contains?uris={}", encode(uri)))?[0] == true) }
     pub fn save(&self, uris: &[String], on: bool) -> Answer<()> { uris.chunks(40).try_for_each(|part| self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(&part.join(","))), None).map(|_| ())) }
     /// Adds up to 100 tracks, to the end or before the track that is at `place`. As the next two it answers with the playlist's new snapshot.
@@ -748,6 +754,17 @@ pub(crate) mod tests {
         assert!(api.player("ph").unwrap().active);
         let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (204, String::new(), String::new()) });
         assert!(api.player("pc").unwrap().track.is_none());
+    }
+
+    #[test]
+    fn one_question_tells_all_liked_songs() {
+        let (api, log, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { ok(r#"{"total":3,"items":[{"track":{"uri":"spotify:track:new","name":"N"}},{"track":{"uri":"spotify:track:a","name":"A"}}]}"#) });
+        let song = |uri: &str| Track { uri: uri.into(), ..Default::default() };
+        let old = List { tracks: vec![song("spotify:track:a"), song("spotify:track:b")], ..Default::default() };
+        let all = api.liked(&old).unwrap().unwrap();
+        assert!(all.len() == 3 && all.contains("spotify:track:new") && all.contains("spotify:track:b"));
+        assert!(api.liked(&List::default()).unwrap().is_none(), "too much is missing");
+        assert_eq!(log.lock().unwrap().iter().filter(|p| p.contains("/me/tracks")).count(), 2);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::window::{self, Layers, Needle};
 use crate::course::Course;
 use crate::work::{Event, Pool, Post};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc::Receiver};
 use std::time::{Duration, Instant};
@@ -80,7 +80,7 @@ pub struct App {
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<window::Stand>, before_mini: Option<window::Stand>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>,
-    panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String,
+    panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String, liked: Option<(Instant, Option<HashSet<String>>)>,
     file: Option<FileSound>, file_number: usize, faded: bool,
     glass: [Vec<Rect>; 2], gleam: bool, // where the light follows the mouse, in the window and on the sheets; whether the mouse has moved there
     fields: Vec<ui::Written>, selecting: bool, doubled: Option<Instant>, caret: Option<(Field, Input)>, in_front: bool,
@@ -115,7 +115,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, row_told: None, rowing: false, row_wait: None, carrying: false, todo: false, ids: HashMap::new(), wanted_file: None, carried: None, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), liked: None, file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         if live { app.begin(); }
@@ -794,6 +794,17 @@ impl App {
         self.ask(move |api| api.recent(&known), Event::Recent);
     }
 
+    fn knows_liked(&self) -> bool { self.liked.as_ref().is_some_and(|l| l.0.elapsed() < Duration::from_secs(3600)) }
+
+    /// Whether the song that plays is liked. Spotify answers only so many questions a day: so one an hour for all songs, and one for every song only if the liked ones are not kept here.
+    fn learn_saved(&mut self, uri: String) {
+        let known = self.knows_liked();
+        if known && let Some((_, Some(all))) = &self.liked { self.state.now.saved = all.contains(&uri); return; }
+        let old: Option<List> = if known { None } else { self.state.lists.get(LIKED).cloned().or_else(|| self.store.read("lists", LIKED)) };
+        let name = uri.clone();
+        self.ask(move |api| match old.and_then(|old| api.liked(&old).ok().flatten()) { Some(all) => Ok((all.contains(&uri), Some(all))), None => api.is_saved(&uri).map(|on| (on, None)) }, move |on| Event::Saved(name, on));
+    }
+
     fn refresh(&mut self, uri: &str) {
         let asked = self.edits.get(uri).map_or((0, 0), |e| (e.number, e.open));
         if uri == OWN || asked.1 > 0 { return; } // what is told just now asks again by itself
@@ -808,6 +819,8 @@ impl App {
             self.dirty = true;
             // it did not work: the list is asked for as it is
             if let Event::Changed(uri, Err(_), _) = &event { if let Some(list) = self.state.lists.get_mut(uri) { list.snapshot.clear(); } self.changed.push(uri.clone()); unsafe { SetTimer(Some(self.window), LATER, 3000, None); } }
+            if let Event::Changed(uri, ..) | Event::Edited(uri, _) = &event && uri == LIKED { self.liked = None; }
+            if let Event::List(uri, _, Ok(list)) = &event && uri == LIKED { self.liked = Some((Instant::now(), Some(list.tracks.iter().map(|t| t.uri.clone()).collect()))); }
             if let Event::Edited(uri, answer) = &event { self.edited(uri, answer.as_ref().ok()); }
             // what did not come is asked for again as soon as its page is opened, but not when the limit is used up
             match &event {
@@ -921,7 +934,10 @@ impl App {
                     self.state.lyrics = words; self.state.side_scroll = 0.0; self.side_to = 0.0; },
                 Event::Named(_, Ok(track)) => if !track.name.is_empty() && self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri) { self.set_track(track); },
                 Event::Named(uri, Err(e)) => system::log(&format!("no name for {uri}: {e:?}")),
-                Event::Saved(uri, Ok(on)) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; },
+                Event::Saved(uri, Ok((on, all))) => {
+                    if all.is_some() || !self.knows_liked() { self.liked = Some((Instant::now(), all)); }
+                    if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; }
+                }
                 Event::Devices(Ok(devices)) => self.devices(devices),
                 Event::Changed(uri, Ok(()), change) => {
                     self.say(change.words());
@@ -1313,7 +1329,7 @@ impl App {
         else { self.find_words(track.clone(), false); }
         self.state.now.track = Some(track);
         if self.state.lists.get(LIKED).is_some_and(|l| l.tracks.iter().any(|t| t.uri == uri)) { self.state.now.saved = true; }
-        else if self.state.signed_in && !uri.contains(":local:") { let name = uri.clone(); self.ask(move |api| api.is_saved(&uri), move |on| Event::Saved(name, on)); }
+        else if self.state.signed_in && !uri.contains(":local:") { self.learn_saved(uri); }
         self.order_rows();
         self.find_next();
         self.send(Command::GetQueue);
