@@ -69,7 +69,9 @@ impl App {
         // what only lies there since the start of the program is no news
         if match &row { Some(row) => !row.differs(self.row_told.as_ref()) || self.row_told.is_none() && !self.state.now.playing, None => self.row_told.is_none() } { return; }
         let Some(server) = friends::server() else { return };
-        let words = if row.is_some() { friends::row(&self.state.now, &self.state.upcoming, &self.state.before, sky::now_ms() as u64, |uri| self.called(uri)) } else { Value::Null };
+        let mut words = if row.is_some() { friends::row(&self.state.now, &self.state.upcoming, &self.state.before, sky::now_ms() as u64, |uri| self.called(uri)) } else { Value::Null };
+        // a phone cannot find the mixes of Spotify by itself
+        if row.is_some() { words["mixes"] = self.state.shelves.mixes.iter().map(|m| json!({ "uri": m.uri, "name": m.name, "cover": m.cover })).collect(); }
         let body = json!({ "key": self.friends_key, "name": self.state.me.name, "cover": self.state.me.cover, "row": words });
         self.rowing = true;
         let (agent, post) = (self.agent.clone(), self.post.clone());
