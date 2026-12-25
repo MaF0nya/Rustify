@@ -36,10 +36,10 @@ impl Song {
 pub struct Discord { told: Option<Song>, line: Option<Sender<Option<Song>>> }
 
 impl Discord {
-    /// Tells what plays, if it plays `here` and is not paused.
+    /// Tells what plays, if it plays `here`, is not paused and its name is known.
     pub fn show(&mut self, now: &Now, here: bool, api: &Arc<WebApi>) {
         if here && now.playing && !now.position.moving { return; } // the next song is about to start
-        let song = now.track.as_ref().filter(|_| here && now.playing).map(|t| Song::new(t, now.position.at.saturating_sub(now.position.ms as u64)));
+        let song = now.track.as_ref().filter(|t| here && now.playing && !t.name.is_empty()).map(|t| Song::new(t, now.position.at.saturating_sub(now.position.ms as u64)));
         let same = match (&song, &self.told) { (Some(a), Some(b)) => a.same(b), (a, b) => a.is_none() && b.is_none() };
         if same { return; }
         self.told = song.clone();

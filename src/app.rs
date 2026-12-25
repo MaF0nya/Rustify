@@ -919,6 +919,8 @@ impl App {
                 Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
                     if let (Lyrics::Timed(lines), false) = (&words, self.parts_known) { self.state.parts.marks = cuts::by_lyrics(lines); }
                     self.state.lyrics = words; self.state.side_scroll = 0.0; self.side_to = 0.0; },
+                Event::Named(_, Ok(track)) => if !track.name.is_empty() && self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri) { self.set_track(track); },
+                Event::Named(uri, Err(e)) => system::log(&format!("no name for {uri}: {e:?}")),
                 Event::Saved(uri, Ok(on)) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.state.now.saved = on; },
                 Event::Devices(Ok(devices)) => self.devices(devices),
                 Event::Changed(uri, Ok(()), change) => {
@@ -1269,7 +1271,15 @@ impl App {
     }
 
     fn set_track(&mut self, track: Track) {
-        if let Some(now) = self.state.now.track.as_mut().filter(|t| t.uri == track.uri) { if now.bare() && !track.bare() { *now = track; self.dirty = true; } return; }
+        if let Some(now) = self.state.now.track.as_mut().filter(|t| t.uri == track.uri) {
+            if now.bare() && !track.bare() || now.name.is_empty() && !track.name.is_empty() {
+                let named = now.name.is_empty();
+                *now = track.clone();
+                self.dirty = true;
+                if named { self.find_words(track, true); }
+            }
+            return;
+        }
         // back to the song before: its cover comes from the left
         let is = |t: &Option<Track>| t.as_ref().is_some_and(|t| t.uri == track.uri);
         if is(&self.state.prev) && !is(&self.state.next) { self.toward = -1.0; }
@@ -1298,7 +1308,9 @@ impl App {
         if !self.wave_known || !self.parts_known { self.picture(&track); }
         self.state.cuts = self.store.read("cuts", &uri).unwrap_or_default();
         self.state.shift = self.store.read("shifts", &uri).unwrap_or(0);
-        self.find_words(track.clone(), false);
+        // what another device plays sometimes comes from Soloist without a name
+        if track.name.is_empty() && uri.starts_with("spotify:track:") { let (uri, name) = (uri.clone(), uri.clone()); self.ask(move |api| api.song(&uri), move |song| Event::Named(name, song)); }
+        else { self.find_words(track.clone(), false); }
         self.state.now.track = Some(track);
         if self.state.lists.get(LIKED).is_some_and(|l| l.tracks.iter().any(|t| t.uri == uri)) { self.state.now.saved = true; }
         else if self.state.signed_in && !uri.contains(":local:") { let name = uri.clone(); self.ask(move |api| api.is_saved(&uri), move |on| Event::Saved(name, on)); }

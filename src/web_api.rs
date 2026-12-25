@@ -431,6 +431,8 @@ impl WebApi {
         self.call(method, &format!("/me/player/{path}"), None).map(|_| ())
     }
 
+    /// A song of which only the address is known.
+    pub fn song(&self, uri: &str) -> Answer<Track> { Ok(Track { uri: uri.into(), ..track(&self.get(&format!("/tracks/{}", uri.rsplit(':').next().unwrap_or("")))?) }) }
     pub fn is_saved(&self, uri: &str) -> Answer<bool> { Ok(self.get(&format!("/me/library/contains?uris={}", encode(uri)))?[0] == true) }
     pub fn save(&self, uris: &[String], on: bool) -> Answer<()> { uris.chunks(40).try_for_each(|part| self.call(if on { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", encode(&part.join(","))), None).map(|_| ())) }
     /// Adds up to 100 tracks, to the end or before the track that is at `place`. As the next two it answers with the playlist's new snapshot.
@@ -746,6 +748,14 @@ pub(crate) mod tests {
         assert!(api.player("ph").unwrap().active);
         let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (204, String::new(), String::new()) });
         assert!(api.player("pc").unwrap().track.is_none());
+    }
+
+    #[test]
+    fn a_song_without_a_name_gets_one() {
+        let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else if p.contains("/tracks/1") { ok(r#"{"uri":"spotify:track:other","name":"One","artists":[{"name":"A","uri":"a"}]}"#) } else { (404, String::new(), "{}".into()) });
+        let song = api.song("spotify:track:1").unwrap();
+        assert_eq!((song.uri.as_str(), song.name.as_str(), song.artist_names().as_str()), ("spotify:track:1", "One", "A"), "it stays the one that was asked for");
+        assert!(api.song("spotify:track:2").is_err());
     }
 
     #[test]

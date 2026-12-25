@@ -33,7 +33,7 @@ impl Told {
     }
     /// What has to be told: another song, a pause, another place in the song. What only lies there since the start of the program is no news.
     pub fn news(now: &Now, old: Option<&Told>) -> Option<Told> {
-        Told::of(now).filter(|new| old.map_or(new.playing, |old| old.song != new.song || old.playing != new.playing || old.start.abs_diff(new.start) > 3000))
+        Told::of(now).filter(|_| now.track.as_ref().is_some_and(|t| !t.name.is_empty())).filter(|new| old.map_or(new.playing, |old| old.song != new.song || old.playing != new.playing || old.start.abs_diff(new.start) > 3000))
     }
 }
 
