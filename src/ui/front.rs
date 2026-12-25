@@ -243,18 +243,34 @@ pub fn song(ui: &Ui, cover: &str) {
     pill(ui, tr!("Вставить обложку", "Paste cover"), x - 20.0 + d.width(tr!("Вставить обложку", "Paste cover"), BODY_BOLD) + 40.0, y, false, Action::PasteCover);
 }
 
-/// The question before a new version is put in place.
+const NEWS: f32 = 392.0 - 16.0; // how wide the lines about a new version are
+fn news_high(assets: &Assets, words: &str) -> f32 { assets.rows(words, BODY, NEWS, 21.0) as f32 * 21.0 + 8.0 }
+pub fn update_area(state: &State, assets: &Assets) -> Rect { dialog_area(state, 200.0 + state.news.1.iter().map(|words| news_high(assets, words)).sum::<f32>()) }
+
+/// The question before a new version is put in place, and what is new in it.
 pub fn update(ui: &Ui) {
     let d = ui.d;
     ui.hit(rect(0.0, 0.0, ui.s.width, ui.s.height), Action::Behind);
-    let area = dialog_area(ui.s, 168.0);
+    let area = update_area(ui.s, d.assets);
     d.fill(area, 8.0, ui.t.card.into());
     ui.hit(area, Action::Nothing);
     let (x, wide) = (area.x + 24.0, area.w - 48.0);
-    d.text(tr!("Установить новое обновление?", "Install the new update?"), crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, wide, 32.0), ui.text());
-    d.text(tr!("Rustify закроется и сразу откроется снова", "Rustify will close and open again right away"), BODY, rect(x, area.y + 58.0, wide, 24.0), ui.dim());
-    let next = pill(ui, tr!("Установить", "Install"), area.right() - 24.0, area.y + 104.0, true, Action::InstallUpdate);
-    pill(ui, tr!("Отмена", "Cancel"), next, area.y + 104.0, false, Action::CloseDialog);
+    let (version, news) = &ui.s.news;
+    d.text(&trf!("Что нового в {version}", "What's new in {version}"), crate::assets::style(Face::Title, 24), rect(x, area.y + 20.0, wide, 32.0), ui.text());
+    let mut y = area.y + 64.0;
+    for words in news {
+        d.fill(Rect::around((x + 3.0, y + 10.5), 5.0, 5.0), 2.5, ui.accent());
+        d.paragraph(words, BODY, 21.0, x + 16.0, y, NEWS, ui.text());
+        y += news_high(d.assets, words);
+    }
+    let all = tr!("Все изменения на GitHub", "All changes on GitHub");
+    let link = rect(x, y, d.width(all, BODY_BOLD) + 2.0, 24.0);
+    d.text(all, BODY_BOLD, link, ui.accent().mix(ui.text(), ui.on(&Action::AllNews)));
+    ui.hit(link, Action::AllNews);
+    d.text(tr!("Rustify закроется и сразу откроется снова", "Rustify will close and open again right away"), SMALL, rect(x, y + 32.0, wide, 20.0), ui.dim());
+    let y = area.bottom() - 64.0;
+    let next = pill(ui, tr!("Установить", "Install"), area.right() - 24.0, y, true, Action::InstallUpdate);
+    pill(ui, tr!("Отмена", "Cancel"), next, y, false, Action::CloseDialog);
 }
 
 /// What stands under the lines of a step.

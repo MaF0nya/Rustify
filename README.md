@@ -47,7 +47,7 @@ A lightweight Spotify client for Windows. Written in Rust with no browser inside
    You can invite a friend in the settings, on the "App" tab: Rustify makes a file for them and opens the page where you add the email of their Spotify. Spotify allows up to five people for one app
 4. Open Spotify on this computer or on a phone in the same network, press the devices icon and choose Rustify. You only do this once: this is how Spotify lets Rustify play music
 
-When a new version is out, a red line "Update available" appears at the top. Click it and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".
+When a new version is out, a red line "Update available" appears at the top. Click it to see in a few lines what's new; press "Install" and Rustify updates itself. You can uninstall it like any other program, in Windows "Apps".
 
 If Rustify ever closes because of an error, a window offers to send a report. It contains the error and the end of the log, without keys or song titles.
 

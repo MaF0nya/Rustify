@@ -2161,7 +2161,8 @@ impl App {
                 if let Some(sound) = &self.sound { sound.key(key); }
             }
             Action::ForgetKey => { (self.state.no_key, self.state.first, self.state.unpaired) = (true, true, false); if let Some(sound) = &self.sound { sound.key(String::new()); } }
-            Action::Update => self.state.ask_update = true,
+            Action::Update => { self.state.news = crate::update::news(&self.folder, crate::words::english()); self.state.ask_update = true; }
+            Action::AllNews => system::open(crate::update::PAGE),
             Action::InstallUpdate => { self.state.ask_update = false; if crate::update::begin() { self.act(Action::Quit); } else { self.say(tr!("Обновление не запустилось, попробуй ещё раз", "The update didn't start, try again")); } }
             Action::OpenSpotify => if let Some(app) = crate::setup::spotify_app() { system::open(&app); },
             Action::Dashboard => self.open_site(),

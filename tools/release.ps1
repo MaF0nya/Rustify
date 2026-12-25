@@ -6,6 +6,8 @@ Set-Location (Split-Path $PSScriptRoot)
 if (git status --porcelain) { throw 'Есть незаписанные правки: сначала git commit' }
 if ($Notes) {
     if ((git branch --show-current) -ne 'main') { throw 'На GitHub уходит только ветка main' }
+    # сверху невидимый на странице короткий список для окна обновления, ниже всё подробно
+    if ($Notes -notmatch '(?s)^\s*<!--\s*en\s*\n- .+?\nru\s*\n- .+?-->\s*\S') { throw 'В -Notes сверху нужен короткий список: <!--, en, строки «- …», ru, строки «- …», -->, и после него полный' }
     gh auth status *> $null; if ($LASTEXITCODE) { throw 'Нет входа в GitHub: gh auth login' }
 }
 $toml = [IO.File]::ReadAllText("$PWD\Cargo.toml")

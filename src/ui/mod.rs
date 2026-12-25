@@ -158,7 +158,7 @@ pub fn sheet_area(state: &State, assets: &Assets, n: usize) -> Option<(Rect, boo
     match n {
         0 => (!state.message.is_empty()).then(|| (front::message_area(state, assets), false)),
         1 => state.dialog.then(|| (front::dialog_area(state, 260.0), true)),
-        2 => state.ask_update.then(|| (front::dialog_area(state, 168.0), true)),
+        2 => state.ask_update.then(|| (front::update_area(state, assets), true)),
         3 => state.cutter.as_ref().filter(|c| c.open).map(|_| (cut::window_area(state), true)),
         4 => state.editing.as_ref().map(|_| (front::dialog_area(state, front::SONG), true)),
         5 => state.finder.as_ref().map(|finder| (front::finder_area(state, finder), true)),
