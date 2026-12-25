@@ -1,8 +1,10 @@
 //! The page of the user, and the friends on it: when the server is asked, and what its answers change.
 use super::*;
+use crate::carry;
 use crate::cuts::Cut;
 use crate::friends::{self, Ask, Shared, Told};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const SOON: u32 = 1000; // songs that are only skipped are not told
 const RARELY: u32 = 60_000; // after a failure
@@ -32,7 +34,7 @@ impl App {
     pub(super) fn circle_came(&mut self, news: Option<Value>) {
         if !self.state.circle.on { return; } // they were turned off meanwhile
         self.state.circle.lost = news.is_none();
-        if let Some(news) = news { self.see_friends(&news); }
+        if let Some(news) = news { if news["do"].is_object() { self.steered_from(&news["do"]); } else { self.see_friends(&news); } }
     }
     fn see_friends(&mut self, news: &Value) {
         let circle = &mut self.state.circle;
@@ -46,12 +48,53 @@ impl App {
         self.elsewhere = friends::elsewhere(news, sky::now_ms() as u64).map(|now| self.dressed_like_here(now));
         if old != self.elsewhere.is_some() { system::log(if old { "no own file plays on another device any more" } else { "an own file plays on another device" }); }
         self.friend_ended();
-        if joined { self.say(tr!("Телефон подключён, друзья, вырезанные куски и названия своих файлов теперь общие", "The phone is connected, friends, cuts and the names of your own files are shared now")); }
-        if self.state.circle.devices == 0 { for name in ["shared cuts", "shared looks"] { self.store.forget("lists", name); } } // another device would begin anew
+        if joined { self.say(tr!("Телефон подключён, друзья, вырезанные куски, очередь и свои файлы теперь общие", "The phone is connected, friends, cuts, the queue and your own files are shared now")); }
+        if self.state.circle.devices == 0 { self.forget_shared(); } // another device would begin anew
         self.sync_cuts(news["cut"].as_u64().unwrap_or(0));
         self.share_looks();
+        self.todo |= news["todo"] == true;
+        self.share_files();
         self.share_heard();
         self.tell_windows();
+    }
+
+    // ---------- what plays here, on the user's other devices ----------
+
+    /// Tells them what plays here and what comes, in the order of this client: Spotify itself does not know it.
+    pub(super) fn tell_row(&mut self) {
+        if self.state.circle.devices == 0 || !self.state.circle.on { self.row_told = None; return; }
+        if self.rowing || self.row_wait.is_some_and(|w| w.elapsed() < Duration::from_secs(10)) { return; }
+        let here = self.state.away.is_none() && (self.active || self.file.is_some() || cfg!(feature = "demo"));
+        let row = friends::Row::of(&self.state.now, &self.state.upcoming, &self.state.before).filter(|_| here);
+        // what only lies there since the start of the program is no news
+        if match &row { Some(row) => !row.differs(self.row_told.as_ref()) || self.row_told.is_none() && !self.state.now.playing, None => self.row_told.is_none() } { return; }
+        let Some(server) = friends::server() else { return };
+        let words = if row.is_some() { friends::row(&self.state.now, &self.state.upcoming, &self.state.before, sky::now_ms() as u64) } else { Value::Null };
+        let body = json!({ "key": self.friends_key, "name": self.state.me.name, "cover": self.state.me.cover, "row": words });
+        self.rowing = true;
+        let (agent, post) = (self.agent.clone(), self.post.clone());
+        self.social.run(move || post.send(Event::RowTold(row, friends::ask(&agent, &server, &body).is_some())));
+    }
+    pub(super) fn row_told(&mut self, row: Option<friends::Row>, good: bool) {
+        self.rowing = false;
+        self.row_wait = (!good).then(Instant::now);
+        if good { self.row_told = row; self.tell_row(); } // something may have changed meanwhile
+    }
+
+    /// Another device of the user wants something of what plays here.
+    fn steered_from(&mut self, wish: &Value) {
+        if self.state.away.is_some() { return; }
+        self.dirty = true;
+        if let Some(to) = wish["to"].as_str() {
+            let is = |t: &Track| friends::known_as(&t.uri) == to;
+            if self.state.now.track.as_ref().is_some_and(is) { return; }
+            if let Some(n) = self.state.upcoming.iter().position(|n| is(&n.0)) { return self.play_next(n); }
+            let before = self.state.prev.iter().chain(self.trail.iter().rev()).find(|t| is(t)).cloned().or_else(|| self.in_order(true, 30).into_iter().find(is));
+            match before { Some(track) => { self.toward = -1.0; self.start(self.state.now.context.clone(), Some(track.uri), 0); } None => self.row_told = None } // it sees an old order
+        }
+        if let Some(by) = wish["skip"].as_i64() { if by < 0 { self.act(Action::Before); } else { self.skip(false); } }
+        if let Some(play) = wish["play"].as_bool() && play != self.state.now.playing { self.play_pause(); }
+        if let Some(ms) = wish["ms"].as_u64() { self.seek(ms as u32); }
     }
 
     // ---------- the pictures of the songs: whoever hears one first draws it for all ----------
@@ -134,6 +177,49 @@ impl App {
         for (uri, look) in done { match look { Some(look) => told.insert(uri, look), None => told.remove(&uri) }; }
         self.store.keep("lists", "shared looks", &told);
         self.share_looks();
+    }
+
+    // ---------- the own files on all devices of the user ----------
+
+    fn forget_shared(&mut self) {
+        for name in ["shared cuts", "shared looks", "shared files"] { self.store.forget("lists", name); }
+        self.carried = None;
+    }
+    /// Gives the files that were added here to the other devices, and takes theirs. Does nothing while all is the same everywhere.
+    pub(super) fn share_files(&mut self) {
+        let Some(server) = friends::server().filter(|_| self.state.circle.devices > 0 && !self.carrying) else { return };
+        let Some(folder) = own::folder() else { return };
+        let mut files: BTreeMap<PathBuf, bool> = self.state.files.values().map(|f| (f.clone(), false)).collect();
+        files.extend(self.own.songs.iter().map(|s| (s.file.clone(), true)));
+        if self.carried.as_ref() == Some(&files) && !self.todo { return; }
+        let (first, looked) = (self.carried.is_none(), files.clone()); // since the start
+        (self.carrying, self.todo) = (true, false);
+        let known = self.store.read("lists", "shared files").unwrap_or_default();
+        let carrier = carry::Carrier { agent: self.agent.clone(), server, key: self.friends_key.clone(), name: self.state.me.name.clone(), cover: self.state.me.cover.clone() };
+        let (post, store) = (self.post.clone(), self.store.clone());
+        Pool::new(1, false).run(move || {
+            if first { // the playlists that were not opened yet have local tracks too
+                let tracks = store.local_tracks();
+                if !tracks.is_empty() { for file in crate::disk::find(&tracks).into_values() { files.entry(file).or_insert(false); } }
+            }
+            post.send(Event::Carried(looked, Box::new(carrier.go(known, &files, &folder, sky::now_ms() as u64, |address, bytes| store.keep_bytes("pictures", address, bytes)))));
+        });
+    }
+    pub(super) fn carried(&mut self, files: BTreeMap<PathBuf, bool>, done: carry::Carried) {
+        self.carrying = false;
+        if self.state.circle.devices == 0 { return; }
+        let Some(known) = done.known else { return }; // the next news tries it again
+        self.store.keep("lists", "shared files", &known);
+        self.carried = Some(files);
+        self.todo |= done.more;
+        let new: Vec<own::Song> = done.taken.songs.into_iter().filter(|s| !self.own.songs.iter().any(|o| o.file == s.file)).collect();
+        match &new[..] {
+            [] => return self.share_files(),
+            [song] => self.say(&trf!("С другого устройства пришёл трек: {}", "A song came from your other device: {}", song.track.name)),
+            _ => self.say(&trf!("С другого устройства пришло: {}", "Came from your other device: {}", tracks(new.len() as u32))),
+        }
+        self.own.songs.extend(new);
+        self.own_files(); // tells the server that they are here
     }
 
     // ---------- the cuts on all devices of the user ----------
@@ -241,7 +327,7 @@ impl App {
                 self.state.circle = Circle { there: true, shown: true, ..Default::default() };
                 (self.told, self.settings.friends) = (None, None);
                 self.friends_key.clear();
-                for name in ["shared cuts", "shared looks"] { self.store.forget("lists", name); }
+                self.forget_shared();
                 self.elsewhere = None;
                 system::keep_secret(&App::friends_name(), "");
                 self.keep_settings();

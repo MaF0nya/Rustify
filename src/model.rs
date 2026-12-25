@@ -444,7 +444,7 @@ pub struct State {
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
     pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 5], pub rows: Vec<usize>, pub gap: Option<(Vec<usize>, f32)>,
     pub cards: Vec<Card>, pub recent: Vec<Track>, pub shelves: Shelves, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
-    pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub away: Option<String>, pub tier: String,
+    pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub before: Vec<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub away: Option<String>, pub tier: String,
     // away: another device plays what is shown; its name, empty until it is known
     pub line: Vec<Track>, // what the user has put in between here
     pub mix: Vec<String>, pub mix_of: (String, bool), // another order of the list that plays, by chance or by hand; of which list, and whether by chance

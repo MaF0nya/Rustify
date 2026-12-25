@@ -18,7 +18,7 @@ const say = async (who, more = {}) => (await raw(JSON.stringify({ key: key(who),
 const song = (name, more = {}) => ({ track: JSON.stringify({ name }), length: 200_000, ms: 1000, playing: true, ...more });
 
 before(async () => {
-  server = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", PORT, "--persist-to", memory, "--var", `OWNER:${OWNER}`], { stdio: "ignore" });
+  server = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", PORT, "--persist-to", memory, "--var", `OWNER:${OWNER}`, "--var", "WEEK:3000"], { stdio: "ignore" });
   for (let i = 0; i < 150; i++) { try { await raw(undefined, "GET"); return; } catch { await new Promise((r) => setTimeout(r, 200)); } }
   throw new Error("the server does not start");
 }, { timeout: 40_000 });
@@ -223,4 +223,104 @@ test("nonsense is refused", async () => {
   assert.equal((await raw(undefined, "GET")).status, 405);
   const strange = await say("j", { name: { a: 1 }, cover: 7, add: ["x"], drop: {}, song: { track: 5, length: "long", ms: -1 } });
   assert.deepEqual([strange.friends, strange.wrong], [[], "code"]);
+});
+
+// ---------- own files that go to the other device ----------
+const MB = 1 << 20;
+const bytes = (n, size) => new Uint8Array(size).fill(n);
+const part = (who, file, n, body) => fetch(`http://127.0.0.1:${PORT}/`, { method: body ? "PUT" : "GET", body, headers: { "rustify-key": key(who), file, part: String(n) } });
+const id = (n) => String(n).padStart(32, "0");
+
+test("a file goes to the other device and leaves the server again", async () => {
+  await say("home", { songs: { have: { [id(1)]: ["Ёж.mp3", MB + 5], [id(2)]: ["both.mp3", 7] } } });
+  assert.deepEqual((await say("home", { songs: {} })).songs, { get: [], want: [] }, "there is nobody to give it to");
+  await say("pocket", { join: (await say("home", { link: true })).link });
+  assert.deepEqual((await say("home", { songs: {} })).songs.want, [], "the new device has not said what it has");
+  assert.equal((await say("pocket")).songs, undefined);
+  await say("pocket", { songs: { have: { [id(2)]: ["both.mp3", 7] } } });
+
+  assert.equal((await say("home", {})).todo, true);
+  assert.deepEqual((await say("home", { songs: {} })).songs, { get: [], want: [id(1)] });
+  assert.equal((await part("home", id(1), 0, bytes(1, 5))).status, 400, "the first part is a whole one");
+  assert.equal((await part("home", id(9), 0, bytes(1, 5))).status, 400, "nobody has told of this one");
+  assert.equal((await part("home", id(1), 0, bytes(1, MB))).status, 200);
+  assert.deepEqual((await say("pocket", { songs: {} })).songs.get, [], "not complete");
+  assert.equal((await part("home", id(1), 1, bytes(2, 5))).status, 200);
+  assert.equal((await say("home")).todo, undefined);
+
+  assert.equal((await say("pocket")).todo, true);
+  assert.deepEqual((await say("pocket", { songs: {} })).songs.get, [{ file: id(1), name: "Ёж.mp3", size: MB + 5, parts: 2 }]);
+  assert.equal((await part("stranger", id(1), 0)).status, 404);
+  assert.equal((await (await part("pocket", id(1), 0)).arrayBuffer()).byteLength, MB);
+  assert.deepEqual([...new Uint8Array(await (await part("pocket", id(1), 1)).arrayBuffer())], [2, 2, 2, 2, 2]);
+  const after = await say("pocket", { songs: { have: { [id(1)]: ["Ёж.mp3", MB + 5] } } });
+  assert.deepEqual([after.songs, after.todo], [{ get: [], want: [] }, undefined]);
+  assert.equal((await part("pocket", id(1), 0)).status, 404, "nothing stays");
+});
+
+test("a file that was taken out does not come back", async () => {
+  await say("home", { songs: { have: { [id(3)]: ["three.mp3", 5] } } });
+  await part("home", id(3), 0, bytes(3, 5));
+  await say("pocket", { songs: { have: { [id(3)]: ["three.mp3", 5] } } });
+  await say("pocket", { songs: { gone: [id(3)] } });
+  assert.deepEqual((await say("home", { songs: {} })).songs.want, []);
+  assert.deepEqual((await say("pocket", { songs: {} })).songs.get, []);
+});
+
+test("a third device gets what the others have, and nonsense is left out", async () => {
+  await say("third", { join: (await say("home", { link: true })).link });
+  await say("third", { songs: { have: { nonsense: ["a.mp3", 5], [id(4)]: ["huge.mp3", 60 * MB], [id(5)]: ["a.mp3", "5"] } } });
+  assert.deepEqual((await say("home", { songs: {} })).songs.want.sort(), [id(1), id(2), id(3)]);
+  assert.deepEqual((await say("pocket", { songs: {} })).songs.want.sort(), [id(1), id(2)], "it has no longer the third one");
+  assert.deepEqual((await say("home", { songs: {} })).songs.get, []);
+  await say("third", { leave: true });
+  assert.deepEqual((await say("home", { songs: {} })).songs.want, []);
+});
+
+test("the other device hears at once that there is something for it", async () => {
+  const socket = await new Promise((done) => { const s = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { "rustify-key": key("pocket") } }); s.heard = []; s.onmessage = (m) => { s.heard.push(JSON.parse(m.data)); done(s); }; });
+  await say("home", { songs: { have: { [id(6)]: ["six.mp3", 5] } } });
+  await part("home", id(6), 0, bytes(6, 5));
+  for (let i = 0; i < 40 && !socket.heard.at(-1).todo; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(socket.heard.at(-1).todo, true);
+  socket.close();
+});
+
+test("what nobody fetches does not stay, and comes again with the other device", async () => {
+  await say("desk", { songs: { have: { [id(7)]: ["seven.mp3", 5] } } });
+  await say("bag", { join: (await say("desk", { link: true })).link });
+  await say("bag", { songs: {} });
+  await part("desk", id(7), 0, bytes(7, 5));
+  assert.equal((await say("bag", { songs: {} })).songs.get.length, 1);
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.deepEqual((await say("bag", { songs: {} })).songs.get, []);
+  assert.deepEqual((await say("desk", { songs: {} })).songs.want, [], "not again and again for a device that is away");
+  const socket = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { "rustify-key": key("bag") } });
+  await new Promise((done) => { socket.onmessage = done; });
+  assert.deepEqual((await say("desk", { songs: {} })).songs.want, [id(7)]);
+  socket.close();
+});
+
+test("one device shows what the other plays, and steers it", async () => {
+  await say("sofa", { join: (await say("tower", { link: true })).link });
+  await say("guest", { add: (await say("tower")).code });
+  const [tower, sofa] = [await watch("tower"), await watch("sofa")];
+  await tower.news(); await sofa.news();
+  await say("tower", { row: { song: { name: "A" }, playing: true, next: [{ name: "B" }] } });
+  const { row } = await sofa.news();
+  assert.deepEqual([row.song.name, row.playing, row.next.length, row.ago < 3000], ["A", true, 1, true]);
+  assert.equal((await say("tower")).row, undefined, "not to itself");
+  assert.equal((await say("guest")).row, undefined, "nor to friends");
+  assert.equal((await say("sofa", { do: { to: "spotify:track:b", bad: 1, ms: "x" } })).done, true);
+  assert.deepEqual(await tower.news(), { do: { to: "spotify:track:b" } });
+  assert.equal((await say("guest", { do: { skip: 1 } })).done, false, "only the own devices");
+  await say("sofa", { row: null });
+  assert.equal((await say("sofa")).row.song.name, "A", "only who plays takes it back");
+  const long = { name: "A long name of a song (feat. Somebody Else) - Slowed + Reverb", uri: "spotify:track:" + "a".repeat(22), cover: "https://i.scdn.co/image/" + "a".repeat(40), cover_large: "https://i.scdn.co/image/" + "b".repeat(40), artists: Array(8).fill({ name: "Some Artist Name", uri: "spotify:artist:" + "a".repeat(22) }), album: { name: "The Album With A Long Name", uri: "spotify:album:" + "a".repeat(22) } };
+  await say("tower", { row: { song: long, playing: true, prev: Array(5).fill(long), next: Array(20).fill(long) } });
+  assert.equal((await say("sofa")).row.next.length, 20, "a whole queue of real songs fits");
+  await say("tower", { row: null });
+  assert.equal((await say("sofa")).row, undefined);
+  assert.equal((await say("sofa", { do: { skip: 1 } })).done, false);
+  tower.socket.close(); sofa.socket.close();
 });

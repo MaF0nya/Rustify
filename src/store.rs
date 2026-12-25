@@ -21,6 +21,13 @@ impl Store {
     /// The songs of Spotify of which something of this kind is kept.
     pub fn songs(&self, kind: &str) -> Vec<String> { std::fs::read_dir(self.folder.join(kind)).into_iter().flatten().flatten().filter_map(|f| Some(format!("spotify:track:{}", f.file_name().to_str()?.strip_prefix("spotify_track_").filter(|id| id.len() == 22)?))).collect() }
 
+    /// The tracks in all kept playlists that lie on the disk as files.
+    pub fn local_tracks(&self) -> Vec<Track> {
+        let lists = std::fs::read_dir(self.folder.join("lists")).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("spotify_playlist_"));
+        let texts = lists.filter_map(|f| std::fs::read_to_string(f.path()).ok()).filter(|words| words.contains("spotify:local:")); // most have none and need not be read further
+        texts.filter_map(|words| serde_json::from_str::<List>(&words).ok()).flat_map(|l| l.tracks).filter(|t| t.local && t.uri.starts_with("spotify:local:")).collect()
+    }
+
     /// The tracks that were played here, one address in a line.
     pub fn played(&self) -> HashSet<String> { std::fs::read_to_string(self.folder.join("played.txt")).unwrap_or_default().lines().map(str::to_string).collect() }
     pub fn add_played(&self, uri: &str) {

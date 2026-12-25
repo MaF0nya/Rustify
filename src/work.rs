@@ -37,7 +37,8 @@ pub enum Event {
     /// What the server of the friends has answered, and what it was told.
     /// The picture of a song: of a file all of it, else the coarse one that somebody has heard already.
     Pictured(String, crate::model::Parts, Vec<u8>), Curve(String, Option<crate::model::Curve>),
-    Looks(Vec<(String, Option<(String, String)>)>),
+    Looks(Vec<(String, Option<(String, String)>)>), Carried(std::collections::BTreeMap<PathBuf, bool>, Box<crate::carry::Carried>),
+    RowTold(Option<crate::friends::Row>, bool),
     Friends(crate::friends::Ask, Option<crate::friends::Told>, Option<serde_json::Value>),
     /// What it tells by itself; nothing while it cannot be reached.
     Circle(Option<serde_json::Value>),

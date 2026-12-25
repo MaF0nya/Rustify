@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod backdrop;
 mod course;
+mod carry;
 mod cuts;
 mod discord;
 mod disk;

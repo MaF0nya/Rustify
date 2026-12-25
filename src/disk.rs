@@ -49,7 +49,10 @@ impl FileSound {
 impl Drop for FileSound { fn drop(&mut self) { let _ = self.0.Close(); } }
 
 /// The folders where Spotify looks for files too: "Music" and "Downloads".
-pub fn folders() -> Vec<PathBuf> { [FOLDERID_Music, FOLDERID_Downloads].iter().filter_map(known).collect() }
+pub fn folders() -> Vec<PathBuf> {
+    if cfg!(feature = "demo") && let Ok(trial) = std::env::var("RUSTIFY_MUSIC") { return vec![trial.into()]; } // a trial copy leaves the real music alone
+    [FOLDERID_Music, FOLDERID_Downloads].iter().filter_map(known).collect()
+}
 /// A folder of this user, wherever Windows has it.
 pub fn known(id: &GUID) -> Option<PathBuf> {
     unsafe {

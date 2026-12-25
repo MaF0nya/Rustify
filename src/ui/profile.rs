@@ -110,7 +110,7 @@ fn circle(f: &mut Flow) {
         else if circle.devices > 0 { d.text(tr!("подключён", "connected"), BODY, rect(c.left + d.width(words, BODY) + 12.0, f.y, 120.0, 36.0), GREEN); }
         pill(f, press, c.right - d.width(press, BODY_BOLD) - 32.0, f.y, false, Action::LinkPhone);
         f.y += 46.0;
-        if !circle.link.is_empty() { f.y += d.paragraph(tr!("Впиши этот код на телефоне: Профиль → Подключить к компьютеру. Друзья, вырезанные куски и названия своих файлов станут общими. Код действует 10 минут", "Enter this code on the phone: Profile → Connect to the computer. Friends, cuts and the names of your own files will be shared. The code is good for 10 minutes"), BODY, 20.0, c.left, f.y, wide, ui.dim()) + 12.0; }
+        if !circle.link.is_empty() { f.y += d.paragraph(tr!("Впиши этот код на телефоне: Профиль → Подключить к компьютеру. Друзья, вырезанные куски, очередь и свои файлы станут общими: файлы до 50 МБ передаются через сервер и сразу после этого там удаляются. Код действует 10 минут", "Enter this code on the phone: Profile → Connect to the computer. Friends, cuts, the queue and your own files will be shared: files of up to 50 MB go through the server and are deleted there right after. The code is good for 10 minutes"), BODY, 20.0, c.left, f.y, wide, ui.dim()) + 12.0; }
     }
     let add = tr!("Добавить", "Add");
     let left = c.right - d.width(add, BODY_BOLD) - 32.0;

@@ -43,6 +43,37 @@ pub fn song(now: &Now, now_ms: u64) -> Value {
     json!({ "track": serde_json::to_string(&harmless(track.clone())).unwrap_or_default(), "length": track.ms, "ms": now.position.now(now_ms, track.ms), "playing": now.playing })
 }
 
+/// How the other devices of the user call a song: where a file lies is not told.
+pub fn known_as(uri: &str) -> String {
+    if is_of(uri, "track") { return uri.into(); }
+    format!("rustify:there:{}", crate::system::sha256(uri.as_bytes())[..16].iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// What the user's other devices know of what plays here: the song, whether it plays and since when (0: it is about to), how it goes on, and the songs around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row { song: String, playing: bool, start: u64, shuffle: bool, repeat: Repeat, context: String, around: Vec<String> }
+
+impl Row {
+    pub fn of(now: &Now, next: &[(Track, bool)], before: &[Track]) -> Option<Row> {
+        let start = if now.playing && now.position.moving { now.position.at.saturating_sub(now.position.ms as u64) } else if now.playing { 0 } else { now.position.ms as u64 };
+        let around = before.iter().chain(next.iter().take(AROUND).map(|n| &n.0)).map(|t| t.uri.clone()).collect();
+        Some(Row { song: now.track.as_ref()?.uri.clone(), playing: now.playing, start, shuffle: now.shuffle, repeat: now.repeat, context: now.context.clone(), around })
+    }
+    /// Whether the others have to hear of it: clocks that differ by a moment are the same.
+    pub fn differs(&self, old: Option<&Row>) -> bool {
+        old.is_none_or(|old| Row { start: self.start, ..old.clone() } != *self || self.start != 0 && old.start.abs_diff(self.start) > 700)
+    }
+}
+const AROUND: usize = 20; // songs that come
+
+/// The same in words.
+pub fn row(now: &Now, next: &[(Track, bool)], before: &[Track], now_ms: u64) -> Value {
+    let song = |t: &Track| Track { uri: known_as(&t.uri), local: t.local, playable: true, ..harmless(t.clone()) };
+    let Some(track) = &now.track else { return Value::Null };
+    json!({ "song": song(track), "ms": now.position.now(now_ms, track.ms), "playing": now.playing, "shuffle": now.shuffle, "repeat": match now.repeat { Repeat::Off => "Off", Repeat::Context => "All", Repeat::Track => "One" },
+        "context": if now.context.starts_with("spotify:") { &now.context } else { "" }, "prev": before.iter().map(song).collect::<Vec<_>>(), "next": next.iter().take(AROUND).map(|n| song(&n.0)).collect::<Vec<_>>() })
+}
+
 /// The answer of the server, or nothing.
 pub fn ask(agent: &ureq::Agent, server: &str, body: &Value) -> Option<Value> {
     let mut answer = agent.post(server).header("Content-Type", "application/json").send(body.to_string()).ok()?;
@@ -155,6 +186,22 @@ mod tests {
     use super::*;
 
     fn now(uri: &str, ms: u32, at: u64, moving: bool) -> Now { Now { track: Some(Track { uri: uri.into(), name: "N".into(), ms: 200_000, ..Default::default() }), playing: moving, position: Position { ms, at, moving }, ..Default::default() } }
+
+    #[test]
+    fn other_devices_hear_what_comes_but_not_where_files_lie() {
+        let song = |uri: &str| Track { uri: uri.into(), name: "S".into(), ms: 200_000, local: uri.contains("local"), ..Default::default() };
+        let now = Now { track: Some(song("spotify:track:a")), playing: true, position: Position { ms: 5000, at: 100_000, moving: true }, ..Default::default() };
+        let next = [(song("rustify:local:secret"), false)];
+        let words = row(&now, &next, &[], 101_000).to_string();
+        assert!(!words.contains("secret") && words.contains(&known_as("rustify:local:secret")) && words.contains("spotify:track:a"));
+        let told = Row::of(&now, &next, &[]).unwrap();
+        let later = |ms, moving| Row::of(&Now { position: Position { ms, at: 100_000, moving }, ..now.clone() }, &next, &[]).unwrap();
+        assert!(told.differs(None) && !told.differs(Some(&told)) && !later(5300, true).differs(Some(&told)), "the same");
+        assert!(later(30_000, true).differs(Some(&told)), "another place");
+        assert!(told.differs(Some(&later(0, false))), "it has begun");
+        assert!(!later(0, false).differs(Some(&told)), "and is not about to begin again");
+        assert!(Row::of(&now, &[], &[]).unwrap().differs(Some(&told)), "something else comes");
+    }
 
     #[test]
     fn a_file_of_another_device_plays_here() {

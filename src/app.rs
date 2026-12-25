@@ -74,7 +74,7 @@ pub struct App {
     pub window: HWND, assets: Assets, pub layers: Layers, theme: Theme, pub state: State, zoom: f32, pub dirty: bool,
     inbox: Receiver<Event>, post: Post, files: Pool, net: Pool, player: Pool, writer: Pool, edits: HashMap<String, edit::Edits>, wish: Arc<AtomicUsize>, louder: Arc<AtomicUsize>, left: Vec<String>, checks: Arc<AtomicUsize>, checked: Instant, sure: Option<Instant>, begun: bool, play_when: Option<String>, taken: String, // what was copied last and is used already play_when: a mix that is still being made and plays then; begun: a song was started on the other device and is not heard yet; when Spotify itself has last named the song that is shown
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
-    sharing: Option<Vec<String>>, showing: bool, elsewhere: Option<Now>, social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
+    sharing: Option<Vec<String>>, showing: bool, carrying: bool, todo: bool, carried: Option<std::collections::BTreeMap<PathBuf, bool>>, elsewhere: Option<Now>, social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, row_told: Option<crate::friends::Row>, rowing: bool, row_wait: Option<Instant>, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, unseen: bool, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
@@ -113,7 +113,7 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { window, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, row_told: None, rowing: false, row_wait: None, carrying: false, todo: false, carried: None, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
@@ -190,6 +190,7 @@ impl App {
             match &self.elsewhere { Some(far) if !(here && self.state.now.playing) => self.discord.show(far, true, &self.api), _ => self.discord.show(&self.state.now, here, &self.api) }
         }
         self.tell_friends();
+        self.tell_row();
         let Some(panel) = &mut self.panel else { return };
         let (store, now) = (&self.store, &self.state.now);
         let has = now.track.as_ref().is_some_and(|t| self.disc.faces[1].as_ref().is_some_and(|f| f.picture == t.cover_large)); // it is on the disc, so it is on the disk
@@ -843,7 +844,7 @@ impl App {
                 Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
                 Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard) }
                 Event::Press(press) => self.media(press),
-                Event::Files(files) => { self.state.files.extend(files); self.find_next(); }
+                Event::Files(files) => { self.state.files.extend(files); self.find_next(); self.share_files(); }
                 Event::FileDone(number, ended) => if number == self.file_number && self.file.is_some() {
                     if !ended { self.file = None; self.stop_clock(); self.say(tr!("Этот файл не получилось проиграть", "Couldn't play this file")); }
                     else if self.state.now.repeat == Repeat::Track { self.seek(0); self.file.iter().for_each(FileSound::play); }
@@ -909,6 +910,8 @@ impl App {
                 Event::Followed(Ok(followed)) => { self.state.followed = followed; self.keep_profile(); }
                 Event::Followed(Err(ApiError::Http(403, _))) => {}
                 Event::Looks(done) => self.looks_told(done),
+                Event::Carried(files, done) => self.carried(files, *done),
+                Event::RowTold(row, good) => self.row_told(row, good),
                 Event::Friends(what, told, answer) => self.friends_came(what, told, answer),
                 Event::Circle(news) => self.circle_came(news),
                 Event::Artist(uri, Ok(artist)) => { self.state.artists.insert(uri, artist); }
@@ -992,6 +995,7 @@ impl App {
         self.order_rows();
         self.find_next();
         self.share_looks();
+        self.share_files();
         self.dirty = true;
     }
 
@@ -1357,7 +1361,9 @@ impl App {
         // while a file plays, Spotify's own order stands still
         let queue: Vec<(Track, bool)> = self.state.queue.iter().filter(|q| q.1 || self.file.is_none()).cloned().collect();
         self.state.upcoming = upcoming(&queue, [self.ours.as_deref(), self.stale.as_deref()], &self.state.line, self.in_order(false, 50));
-        self.state.prev = self.next_in_order(true).or_else(|| self.trail.last().cloned());
+        self.state.before = self.in_order(true, 5);
+        if self.state.before.is_empty() { self.state.before = self.trail.iter().rev().take(5).cloned().collect(); }
+        self.state.prev = self.state.before.first().cloned();
         self.state.next = if self.state.now.repeat == Repeat::Track { self.state.now.track.clone() } else { self.queued_by_user().cloned().or_else(|| self.next_ours()).or_else(|| queue.first().map(|q| q.0.clone())) };
         self.fetch_next();
     }
