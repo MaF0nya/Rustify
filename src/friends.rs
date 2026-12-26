@@ -135,7 +135,7 @@ fn is_of(uri: &str, kind: &str) -> bool { uri.strip_prefix("spotify:").and_then(
 fn harmless(track: Track) -> Track {
     let named = |n: Named, kind| Named { uri: if is_of(&n.uri, kind) { n.uri } else { String::new() }, name: n.name };
     let picture = |address: String| if is_picture(&address) { address } else { String::new() };
-    let uri = if is_of(&track.uri, "track") && !track.local { track.uri } else { String::new() };
+    let uri = if (is_of(&track.uri, "track") || is_of(&track.uri, "episode")) && !track.local { track.uri } else { String::new() }; // an episode can be heard together too
     Track { playable: !uri.is_empty(), uri, name: track.name, artists: track.artists.into_iter().take(10).map(|a| named(a, "artist")).collect(), album: named(track.album, "album"), cover: picture(track.cover), cover_large: picture(track.cover_large), ms: track.ms, explicit: track.explicit, ..Default::default() }
 }
 
