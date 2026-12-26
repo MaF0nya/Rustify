@@ -167,7 +167,7 @@ pub fn search(ui: &Ui) {
             return f.note(if ui.s.unfound { tr!("Поиск не ответил, нажми Enter, чтобы повторить", "The search didn't answer, press Enter to try again") } else { tr!("Ищу…", "Searching…") });
         }
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
-        if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() && found.shows.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
+        if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() && found.shows.is_empty() && found.artists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
         if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
         f.tracks(&found.tracks, 0);
         if ui.s.add_to.is_some() { return; }
