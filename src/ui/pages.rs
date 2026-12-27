@@ -166,7 +166,7 @@ pub fn search(ui: &Ui) {
             if ui.s.unfound && let Some(words) = limit(ui.s) { return f.note(&words); }
             return f.note(if ui.s.unfound { tr!("Поиск не ответил, нажми Enter, чтобы повторить", "The search didn't answer, press Enter to try again") } else { tr!("Ищу…", "Searching…") });
         }
-        if found.words.is_empty() && !ui.s.searches.is_empty() { return searched(f); }
+        if found.words.is_empty() && !ui.s.opened.is_empty() { return opened(f); }
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
         if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() && found.shows.is_empty() && found.artists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
         if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
@@ -176,19 +176,30 @@ pub fn search(ui: &Ui) {
     });
 }
 
-/// The empty search page: what was searched before, a press searches for it again.
-fn searched(f: &mut Flow) {
+/// The empty search page: what was opened or played from the search before, the newest first.
+fn opened(f: &mut Flow) {
     let (d, c) = (f.ui.d, columns(f.ui.s));
-    f.head_with(tr!("Недавние запросы", "Recent searches"), tr!("Очистить", "Clear"), Action::ForgetSearches);
-    for words in &f.ui.s.searches {
-        if f.sees(40.0) {
-            let (area, action) = (rect(c.left, f.y, c.right - c.left, 40.0), Action::Searched(words.clone()));
-            f.ui.glass(area, 8.0, &action);
-            d.text_at(words, BODY, rect(area.x + 12.0, area.y, area.w - 24.0, area.h), f.ui.text(), Align::Left);
+    f.head(tr!("Недавние поиски", "Recent searches"), HEAD);
+    for one in &f.ui.s.opened {
+        let card = &one.card;
+        if f.sees(56.0) {
+            let (area, action) = (rect(c.left, f.y, c.right - c.left, 56.0), Action::Recent(card.uri.clone()));
+            f.ui.glass(area, 6.0, &action);
+            f.ui.cover(&card.cover, rect(area.x + 8.0, area.y + 8.0, 40.0, 40.0), if card.round { 20.0 } else { 4.0 });
+            let kind = match card.uri.split(':').nth(1) { Some("track") => tr!("Трек", "Song"), Some("album") => tr!("Альбом", "Album"), Some("artist") => tr!("Исполнитель", "Artist"), Some("show") => tr!("Подкаст", "Podcast"), _ => tr!("Плейлист", "Playlist") };
+            let below = if card.below.is_empty() { kind.to_string() } else { format!("{kind} • {}", card.below) };
+            d.text(&card.name, NAME, rect(area.x + 60.0, area.y + 8.0, area.w - 104.0, 22.0), f.ui.text());
+            d.text(&below, BODY, rect(area.x + 60.0, area.y + 30.0, area.w - 104.0, 20.0), f.ui.dim());
             f.ui.hit(area.cut(f.seen), action);
+            // over the row, so that the cross is pressed and not the row
+            if f.y + 44.0 <= f.seen.bottom() && f.y + 12.0 >= f.seen.y { f.ui.button("cross16", (area.right() - 22.0, area.y + 28.0), 14.0, 32.0, f.ui.dim(), Action::Unrecent(card.uri.clone())); }
         }
-        f.y += 44.0;
+        f.y += 60.0;
     }
+    f.y += 12.0;
+    let words = tr!("Очистить недавние", "Clear recent searches");
+    if f.sees(32.0) { front::pill(f.ui, words, c.left + d.width(words, BODY_BOLD) + 40.0, f.y, true, Action::ForgetRecent); }
+    f.y += 48.0;
 }
 
 /// In the place of a page whose contents are not there.

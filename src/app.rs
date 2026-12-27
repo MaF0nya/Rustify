@@ -151,7 +151,7 @@ impl App {
         self.begin_friends();
         (self.state.around, self.state.stars_beat) = (self.settings.around, self.settings.stars_beat);
         self.past = self.store.read("lists", "past").unwrap_or_default();
-        self.state.searches = self.store.read("lists", "searches").unwrap_or_default();
+        self.state.opened = self.store.read("lists", "opened").unwrap_or_default();
         self.state.places = self.store.read("lists", "places").unwrap_or_default();
         self.state.lyrics_folded = self.settings.folded;
         self.state.now.volume = self.settings.volume;
@@ -1607,11 +1607,17 @@ impl App {
         if !track.playable { return self.say(tr!("Этот трек сейчас недоступен в Spotify", "This track isn't available on Spotify right now")); }
         if let Page::List(uri) = &self.state.page { let context = context_of(uri, &self.state.me.uri); self.new_round(); return self.start(context, Some(track.uri), 0); }
         // rows of the search and of the home page: this one and the ones below it
-        if self.state.page == Page::Search { self.remember_search(); }
+        if self.state.page == Page::Search { self.remember(Opened { card: card_of(&track), track: Some(track.clone()) }); }
         let (top, recent) = self.state.tables();
         let (all, n) = if self.state.page == Page::Search { (&self.state.found.tracks[..], n) } else if n < top.len() { (top, n) } else { (recent, n - top.len()) };
         (self.file, self.play_when, self.resume) = (None, None, None);
         let uris: Vec<String> = all[n..].iter().filter(|t| t.playable && !t.local).map(|t| t.uri.clone()).collect();
+        self.play_these(track, uris);
+    }
+
+    /// Songs that are in no list: the first of them is shown at once.
+    fn play_these(&mut self, track: Track, uris: Vec<String>) {
+        (self.file, self.play_when, self.resume) = (None, None, None);
         self.unsoften();
         self.leave_song();
         self.set_track(track.clone());
@@ -1798,11 +1804,9 @@ impl App {
         self.state.find_owned();
     }
 
-    /// Kept for the empty search page. Only what was asked for with Enter or led somewhere, not every half typed word.
-    fn remember_search(&mut self) {
-        let words = self.state.typed(Field::Search).trim().to_string();
-        remember(&mut self.state.searches, &words);
-        self.store.keep("lists", "searches", &self.state.searches);
+    fn remember(&mut self, one: Opened) {
+        remember(&mut self.state.opened, one);
+        self.store.keep("lists", "opened", &self.state.opened);
     }
 
     pub fn search(&mut self) {
@@ -2125,11 +2129,15 @@ impl App {
         let menu = self.state.menu.take();
         if menu.is_some() && action == Action::CloseMenu { return; }
         // whatever of the results is opened or played: an artist and an album are opened by ways of their own
-        if self.state.page == Page::Search && let Action::Open(uri) | Action::PlayList(uri) = &action && found_has(&self.state.found, uri) { self.remember_search(); }
+        if self.state.page == Page::Search && let Action::Open(uri) | Action::PlayList(uri) = &action && let Some(card) = found_card(&self.state.found, uri) { self.remember(Opened { card, track: None }); }
         match action {
             Action::Home => self.go(Page::Home),
-            Action::Searched(words) => { self.state.inputs.insert(Field::Search, Input::with(&words)); self.search(); self.remember_search(); }
-            Action::ForgetSearches => { self.state.searches.clear(); self.store.keep("lists", "searches", &self.state.searches); }
+            Action::Recent(uri) => if let Some(one) = self.state.opened.iter().find(|o| o.card.uri == uri).cloned() {
+                self.remember(one.clone());
+                match one.track { Some(track) => self.play_these(track, vec![uri]), None => self.act(Action::Open(uri)) /* an artist has a page of its own kind */ }
+            },
+            Action::Unrecent(uri) => { self.state.opened.retain(|o| o.card.uri != uri); self.store.keep("lists", "opened", &self.state.opened); }
+            Action::ForgetRecent => { self.state.opened.clear(); self.store.keep("lists", "opened", &self.state.opened); }
             Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::LinkPhone | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::With(_) | Action::Mate(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
             Action::Keep(_) | Action::NewPlaylist(_) | Action::DropList(_) | Action::DropListNow(_) => self.library(action),
             Action::Jump(seconds) => { let end = self.state.now.track.as_ref().map_or(0, |t| t.ms.saturating_sub(1000)); self.seek(self.state.position().saturating_add_signed(seconds * 1000).min(end)); }
@@ -2351,7 +2359,7 @@ impl App {
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
             Action::CacheFolder => system::open(&crate::soloist::cache(&self.folder.join("soloist")).to_string_lossy()),
             Action::Account => { let name = if self.state.me.name.is_empty() { tr!("Аккаунт", "Account") } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), (tr!("Выйти из аккаунта", "Log out"), "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
-            Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; self.act(Action::ForgetSearches); }
+            Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; self.act(Action::ForgetRecent); }
             Action::SignIn => {
                 let client = self.state.typed(Field::Client).trim().to_string();
                 if client.len() != 32 { return self.say(tr!("Client ID это 32 буквы и цифры со страницы приложения", "A Client ID is 32 letters and digits from your app's page")); }
@@ -2476,7 +2484,7 @@ impl App {
                 (TAB, ..) if self.state.editing.is_some() => self.state.focus = Some(if field == Field::Song { Field::Singer } else { Field::Song }),
                 (TAB, ..) if self.state.dialog => self.state.focus = Some(if field == Field::Name { Field::About } else { Field::Name }),
                 (TAB, ..) if self.state.install.is_some() => self.state.focus = Some(if field == Field::Place { Field::Cache } else { Field::Place }),
-                (ENTER, ..) => match field { Field::Theme | Field::Hex => { self.name_theme(); self.state.focus = None; } Field::Place | Field::Cache => self.act(Action::PutHere), Field::Quick => { let n = self.state.finder.as_ref().map_or(0, |f| f.at); self.quick_take(n) } Field::Search => { self.remember_search(); self.search() } Field::Client => self.act(Action::SignIn), Field::Friend => self.act(Action::AddFriend), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Song | Field::Singer => self.act(Action::SaveSong), Field::Find => self.state.focus = None },
+                (ENTER, ..) => match field { Field::Theme | Field::Hex => { self.name_theme(); self.state.focus = None; } Field::Place | Field::Cache => self.act(Action::PutHere), Field::Quick => { let n = self.state.finder.as_ref().map_or(0, |f| f.at); self.quick_take(n) } Field::Search => self.search(), Field::Client => self.act(Action::SignIn), Field::Friend => self.act(Action::AddFriend), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Song | Field::Singer => self.act(Action::SaveSong), Field::Find => self.state.focus = None },
                 (ESCAPE, ..) => { if field == Field::Find { self.state.inputs.remove(&field); self.order_rows(); } self.state.focus = None; self.state.dialog = false; (self.state.editing, self.state.finder) = (None, None); return true; }
                 _ => return false,
             }
@@ -2614,18 +2622,22 @@ fn picture(agent: &ureq::Agent, store: &Store, address: &str) -> Option<Vec<u8>>
     Some(bytes)
 }
 
-/// Whether this is one of the results or named by one: what is opened from elsewhere says nothing about the search.
-fn found_has(found: &Found, uri: &str) -> bool {
-    [&found.artists, &found.albums, &found.playlists, &found.shows].into_iter().flatten().any(|c| c.uri == uri)
-        || found.tracks.iter().any(|t| t.album.uri == uri || t.artists.iter().any(|a| a.uri == uri))
+/// How a result looks among the last ones: also an artist or an album that is only named by a song of the results.
+fn found_card(found: &Found, uri: &str) -> Option<Card> {
+    [&found.artists, &found.albums, &found.playlists, &found.shows].into_iter().flatten().find(|c| c.uri == uri).cloned().or_else(|| found.tracks.iter().find_map(|t| {
+        let card = |name: &str, round| Card { uri: uri.into(), name: name.into(), cover: t.cover.clone(), round, ..Default::default() };
+        if t.album.uri == uri { return Some(card(&t.album.name, false)); }
+        t.artists.iter().find(|a| a.uri == uri).map(|a| card(&a.name, true))
+    }))
 }
 
-/// The words move to the front of the last searches, which are few and each there once.
-fn remember(searches: &mut Vec<String>, words: &str) {
-    if words.is_empty() { return; }
-    searches.retain(|w| w.to_lowercase() != words.to_lowercase());
-    searches.insert(0, words.to_string());
-    searches.truncate(8);
+fn card_of(track: &Track) -> Card { Card { uri: track.uri.clone(), name: track.name.clone(), below: track.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", "), cover: track.cover.clone(), ..Default::default() } }
+
+/// It moves to the front of the last ones, which are few and each there once.
+fn remember(opened: &mut Vec<Opened>, one: Opened) {
+    opened.retain(|o| o.card.uri != one.card.uri);
+    opened.insert(0, one);
+    opened.truncate(10);
 }
 
 #[cfg(test)]
