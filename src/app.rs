@@ -119,7 +119,7 @@ impl App {
         let layers = Layers::create(window, &assets.factory)?;
         let (post, inbox) = Post::new(window);
         let secret = if demo.is_some() { String::new() } else { system::read_secret(&system::name()).unwrap_or_default() };
-        let api = Arc::new(WebApi::new(&settings.client, &secret, |s| system::keep_secret(&system::name(), s)));
+        let api = Arc::new(WebApi::new(&settings.client, &secret, |s| system::keep_secret(&system::name(), s)).keeping(store.folder.join("half")));
         let picture = demo.is_some().then(|| Arc::new(std::fs::read(folder.join("assets/demo.png")).unwrap_or_default()));
         let live = demo.is_none();
         let mut state = demo.unwrap_or_default();

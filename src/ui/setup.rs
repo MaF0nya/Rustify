@@ -81,7 +81,7 @@ fn sound(page: &mut Page) {
     page.head(tr!("Качество звука", "Sound quality"));
     let tier = match ui.s.tier.as_str() { "low" => tr!("низкое", "low"), "normal" => tr!("обычное", "normal"), "high" => tr!("высокое", "high"), "very_high" => tr!("очень высокое", "very high"), "lossless" => tr!("без потерь", "lossless"), _ => "" };
     if !tier.is_empty() { page.note(&trf!("Сейчас играет: {tier}", "Playing now: {tier}")); }
-    for (n, words) in [(4, tr!("Очень высокое, 320 кбит/с", "Very high, 320 kbps")), (3, tr!("Высокое, 160 кбит/с", "High, 160 kbps")), (2, tr!("Обычное, 96 кбит/с", "Normal, 96 kbps"))] { page.choice(words, setup.quality == n, Action::SetQuality(n)); }
+    for (n, words) in [(5, tr!("Без потерь, если он есть в подписке", "Lossless, if your plan has it")), (4, tr!("Очень высокое, 320 кбит/с", "Very high, 320 kbps")), (3, tr!("Высокое, 160 кбит/с", "High, 160 kbps")), (2, tr!("Обычное, 96 кбит/с", "Normal, 96 kbps"))] { page.choice(words, setup.quality == n, Action::SetQuality(n)); }
     page.y += 24.0;
     page.switch(tr!("Выравнивать громкость треков", "Play all songs equally loud"), setup.normalize, Action::Normalize);
     if setup.normalize {

@@ -3,6 +3,7 @@ use crate::mixes::{self, MIX, NEW};
 use crate::model::*;
 use crate::soloist::{Command, Playback};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -39,7 +40,7 @@ pub fn agent() -> Agent {
 
 struct Access { client: String, refresh: String, token: String, until: Option<Instant> }
 
-pub struct WebApi { agent: Agent, base: String, accounts: String, access: Mutex<Access>, spent: Mutex<HashMap<String, Instant>>, keep: Box<dyn Fn(&str) + Send + Sync> }
+pub struct WebApi { agent: Agent, base: String, accounts: String, access: Mutex<Access>, spent: Mutex<HashMap<String, Instant>>, keep: Box<dyn Fn(&str) + Send + Sync>, /** where the rows of a long list wait that could not be read to its end; empty: they do not */ half: PathBuf }
 
 impl WebApi {
     /// `keep` stores the refresh token whenever Spotify gives a new one.
@@ -50,11 +51,11 @@ impl WebApi {
     }
     fn at(base: &str, accounts: &str, client: &str, refresh: &str, keep: impl Fn(&str) + Send + Sync + 'static) -> WebApi {
         let access = Access { client: client.into(), refresh: refresh.into(), token: String::new(), until: None };
-        WebApi { agent: agent(), base: base.into(), accounts: accounts.into(), access: Mutex::new(access), spent: Mutex::default(), keep: Box::new(keep) }
+        WebApi { agent: agent(), base: base.into(), accounts: accounts.into(), access: Mutex::new(access), spent: Mutex::default(), keep: Box::new(keep), half: PathBuf::new() }
     }
 
     pub fn signed_in(&self) -> bool { !self.access.lock().unwrap().refresh.is_empty() }
-    pub fn sign_out(&self) { let mut a = self.access.lock().unwrap(); (a.refresh, a.token, a.until) = (String::new(), String::new(), None); }
+    pub fn sign_out(&self) { let mut a = self.access.lock().unwrap(); (a.refresh, a.token, a.until) = (String::new(), String::new(), None); self.forget_half(); }
 
     fn token(&self) -> Answer<String> {
         let mut access = self.access.lock().unwrap();
@@ -116,8 +117,13 @@ impl WebApi {
         let mut access = self.access.lock().unwrap();
         access.client = client.into();
         self.spent.lock().unwrap().clear(); // another app of Spotify may have a limit of its own
+        self.forget_half(); // and another account other lists
         self.accept(&mut access, &answer).map(|_| true)
     }
+
+    /// Where to keep what was read of a long list.
+    pub fn keeping(mut self, folder: PathBuf) -> WebApi { self.half = folder; self }
+    fn forget_half(&self) { if !self.half.as_os_str().is_empty() { let _ = std::fs::remove_dir_all(&self.half); } }
 
     pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer<Value> {
         // Spotify wants no more questions of a kind whose limit is used up; the other kinds still work
@@ -157,14 +163,39 @@ impl WebApi {
     /// All rows of a list that comes in pages.
     fn rows(&self, path: &str, page: usize) -> Answer<Vec<Value>> {
         let mut rows = Vec::new();
+        // a library of thousands of songs takes hundreds of requests: what was read before something failed is not asked for again
+        let file = (!self.half.as_os_str().is_empty()).then(|| self.half.join(path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()));
+        let kept = file.as_ref().and_then(|f| serde_json::from_slice::<(usize, Vec<Value>)>(&std::fs::read(f).ok()?).ok());
+        let mut before = None;
+        if let Some((total, half)) = kept { (before, rows) = (Some(total), half); }
+        let mut total = before.unwrap_or(0);
         loop {
-            let mut answer = self.get(&format!("{path}{}limit={page}&offset={}", if path.contains('?') { '&' } else { '?' }, rows.len()))?;
-            let total = answer["total"].as_u64().unwrap_or(0) as usize;
-            let Value::Array(items) = answer["items"].take() else { return Ok(rows) };
-            if items.is_empty() { return Ok(rows); }
+            let mut answer = match self.patient(&format!("{path}{}limit={page}&offset={}", if path.contains('?') { '&' } else { '?' }, rows.len())) {
+                Ok(answer) => answer,
+                Err(e) => {
+                    if let Some(file) = file && !rows.is_empty() && let Ok(bytes) = serde_json::to_vec(&(total, &rows)) { let _ = std::fs::create_dir_all(&self.half).and_then(|_| std::fs::write(file, bytes)); }
+                    return Err(e);
+                }
+            };
+            total = answer["total"].as_u64().unwrap_or(0) as usize;
+            // the list has changed meanwhile, the places of its rows too: from the beginning
+            if before.take().is_some_and(|old| old != total) { rows.clear(); continue; }
+            let items = match answer["items"].take() { Value::Array(items) => items, _ => vec![] };
+            let end = items.is_empty();
             rows.extend(items);
-            if rows.len() >= total { return Ok(rows); }
+            if end || rows.len() >= total {
+                if let Some(file) = file { let _ = std::fs::remove_file(file); }
+                return Ok(rows);
+            }
         }
+    }
+
+    /// A short failure of the net or of Spotify does not end the reading of a long list.
+    fn patient(&self, path: &str) -> Answer<Value> {
+        for wait in [1, 3] {
+            match self.get(path) { Err(ApiError::Offline | ApiError::Http(500..=504, _)) => std::thread::sleep(Duration::from_secs(wait)), answer => return answer }
+        }
+        self.get(path)
     }
 
     /// The account: `uri` is its id, `below` the large picture.
@@ -642,6 +673,19 @@ pub(crate) mod tests {
             _ => json!({ "added_by": { "id": if i == 9 { "friend" } else { "me" } }, "item": { "uri": format!("t{i}"), "name": format!("n{i}"), "is_playable": i != 5, "duration_ms": 1000, "artists": [{ "name": "A", "uri": "a" }] } }),
         }).collect();
         ok(json!({ "total": 457, "items": rows }).to_string())
+    }
+
+    #[test]
+    fn a_long_list_goes_on_where_it_stopped() {
+        let (api, log, _) = server(|p, n| if p.starts_with("POST") { ok(TOKEN) } else if p.contains("offset=0") { ok(r#"{"total":2,"items":[1]}"#) }
+            else if n < 4 { (429, "Retry-After: 0\r\n".into(), r#"{"error":{"reason":"QUOTA_EXCEEDED"}}"#.into()) } else { ok(r#"{"total":2,"items":[2]}"#) });
+        let folder = std::env::temp_dir().join(format!("rustify-half-{}", std::process::id()));
+        let api = api.keeping(folder.clone());
+        assert!(api.rows("/me/tracks", 1).is_err());
+        assert_eq!(api.rows("/me/tracks", 1).unwrap().len(), 2);
+        assert_eq!(log.lock().unwrap().iter().filter(|p| p.contains("offset=0")).count(), 1);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
