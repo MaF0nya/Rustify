@@ -1036,7 +1036,7 @@ impl App {
                 Event::Steered(command, Err(e)) => self.unsteered(command, e),
                 Event::Steered(Command::Next | Command::Previous, Ok(())) => self.check(&[700, 2500]),
                 Event::There(there) => self.there(there),
-                Event::Unseen => self.send(Command::Activate),
+                Event::Unseen => if let Some(sound) = &self.sound { sound.send(Command::Activate) }, // this computer, whatever plays elsewhere
                 Event::Started(Ok(())) if self.state.away.is_none() => self.started = Instant::now().checked_sub(Duration::from_secs(8)).unwrap_or(self.started), // the song comes at once or not at all
                 Event::Started(Ok(())) => if self.state.away.is_some() {
                     self.begun = true;
@@ -1575,11 +1575,12 @@ impl App {
         let (api, post, wish) = (self.api.clone(), self.post.clone(), self.wish.clone());
         let (own, mut there) = (self.device.clone(), self.state.away.is_some());
         self.player.run(move || {
+            let mut asked = false;
             for turn in 0.. {
                 if wish.load(Ordering::Relaxed) != number { return; }
                 match run(&api, if there { "" } else { &own }) { Err(ApiError::Http(404, _)) if there => there = false, Err(ApiError::Http(code @ (404 | 500..=504), _)) if turn < 7 => {
                     // right after Windows starts, Spotify may not see the device until it says that it is the active one
-                    if code == 404 && turn == 0 { post.send(Event::Unseen); }
+                    if code == 404 && !std::mem::replace(&mut asked, true) { post.send(Event::Unseen); }
                     std::thread::sleep(Duration::from_secs(1))
                 }
                 answer => return post.send(Event::Started(answer)) }
@@ -2124,7 +2125,7 @@ impl App {
         let menu = self.state.menu.take();
         if menu.is_some() && action == Action::CloseMenu { return; }
         // whatever of the results is opened or played: an artist and an album are opened by ways of their own
-        if self.state.page == Page::Search && matches!(action, Action::Open(_) | Action::PlayList(_)) { self.remember_search(); }
+        if self.state.page == Page::Search && let Action::Open(uri) | Action::PlayList(uri) = &action && found_has(&self.state.found, uri) { self.remember_search(); }
         match action {
             Action::Home => self.go(Page::Home),
             Action::Searched(words) => { self.state.inputs.insert(Field::Search, Input::with(&words)); self.search(); self.remember_search(); }
@@ -2350,7 +2351,7 @@ impl App {
             Action::Autostart => { system::autostart(Some(!system::autostart(None))); self.fill_setup(); }
             Action::CacheFolder => system::open(&crate::soloist::cache(&self.folder.join("soloist")).to_string_lossy()),
             Action::Account => { let name = if self.state.me.name.is_empty() { tr!("Аккаунт", "Account") } else { &self.state.me.name }.to_string(); self.open_menu(vec![(&name, "person16", false, Action::Nothing), (tr!("Выйти из аккаунта", "Log out"), "exitfull16", false, Action::SignOut), (&format!("v{}", crate::update::MINE), "", false, Action::Nothing)]); }
-            Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; }
+            Action::SignOut => { self.api.sign_out(); system::keep_secret(&system::name(), ""); self.state.signed_in = false; self.act(Action::ForgetSearches); }
             Action::SignIn => {
                 let client = self.state.typed(Field::Client).trim().to_string();
                 if client.len() != 32 { return self.say(tr!("Client ID это 32 буквы и цифры со страницы приложения", "A Client ID is 32 letters and digits from your app's page")); }
@@ -2611,6 +2612,12 @@ fn picture(agent: &ureq::Agent, store: &Store, address: &str) -> Option<Vec<u8>>
     })?;
     store.keep_bytes("pictures", address, &bytes);
     Some(bytes)
+}
+
+/// Whether this is one of the results or named by one: what is opened from elsewhere says nothing about the search.
+fn found_has(found: &Found, uri: &str) -> bool {
+    [&found.artists, &found.albums, &found.playlists, &found.shows].into_iter().flatten().any(|c| c.uri == uri)
+        || found.tracks.iter().any(|t| t.album.uri == uri || t.artists.iter().any(|a| a.uri == uri))
 }
 
 /// The words move to the front of the last searches, which are few and each there once.
