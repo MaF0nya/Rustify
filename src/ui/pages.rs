@@ -169,11 +169,39 @@ pub fn search(ui: &Ui) {
         if found.words.is_empty() && !ui.s.opened.is_empty() { return opened(f); }
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
         if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() && found.shows.is_empty() && found.artists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
-        if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
-        f.tracks(&found.tracks, 0);
-        if ui.s.add_to.is_some() { return; }
-        for (words, cards) in [(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists), (tr!("Подкасты", "Podcasts"), &found.shows)] { if !cards.is_empty() { f.head(words, HEAD); f.cards(cards, 156.0); } }
+        if ui.s.add_to.is_some() { return f.tracks(&found.tracks, 0); }
+        kinds(f);
+        let only = ui.s.only;
+        if only <= 1 {
+            if only == 0 { f.head(tr!("Треки", "Tracks"), HEAD); }
+            f.tracks(&found.tracks, 0);
+        }
+        for (kind, (words, cards)) in (2..).zip([(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists), (tr!("Подкасты", "Podcasts"), &found.shows)]) { if (only == 0 || only == kind) && !cards.is_empty() { f.head(words, HEAD); f.cards(cards, 156.0); } }
+        if only > 0 && found.more[only - 1] {
+            let words = if ui.s.seeking { tr!("Загружаю…", "Loading…") } else { tr!("Показать ещё", "Show more") };
+            if f.sees(36.0) { profile::pill(f, words, columns(ui.s).left, f.y, false, Action::MoreFound); }
+            f.y += 52.0;
+        }
     });
+}
+
+/// Above the results: all of them, or one kind alone.
+fn kinds(f: &mut Flow) {
+    let (d, c) = (f.ui.d, columns(f.ui.s));
+    let mut x = c.left;
+    for (kind, words) in [tr!("Всё", "All"), tr!("Треки", "Songs"), tr!("Исполнители", "Artists"), tr!("Альбомы", "Albums"), tr!("Плейлисты", "Playlists"), tr!("Подкасты", "Podcasts")].into_iter().enumerate() {
+        let wide = d.width(words, BODY) + 24.0;
+        if x + wide > c.right && x > c.left { (x, f.y) = (c.left, f.y + 39.0); }
+        let (area, open, action) = (rect(x, f.y, wide, 32.0), f.ui.s.only == kind, Action::Only(kind));
+        if f.sees(32.0) {
+            d.fill(area, 16.0, if open { f.ui.accent() } else { f.ui.text().fade(0.1) });
+            if open { f.ui.bright_glass(area, 16.0, &action); } else { f.ui.glass(area, 16.0, &action); }
+            d.text_at(words, BODY, area, if open { BLACK } else { f.ui.text() }, Align::Center);
+            f.ui.hit(area.cut(f.seen), action);
+        }
+        x += wide + 7.0;
+    }
+    f.y += 48.0;
 }
 
 /// The empty search page: what was opened or played from the search before, the newest first.
@@ -216,7 +244,12 @@ pub fn artist(ui: &Ui, uri: &str) {
         f.head(&card.name, style(Face::Heavy, 32));
         let kept = ui.s.is_kept(uri);
         let (words, action) = if ui.s.renew { (tr!("Войти снова, чтобы подписаться", "Log in again to follow"), Action::SignIn) } else { (if kept { tr!("В подписках", "Following") } else { tr!("Подписаться", "Follow") }, Action::Keep(uri.into())) };
-        profile::pill(f, words, columns(ui.s).left, f.y, !kept, action);
+        let right = profile::pill(f, words, columns(ui.s).left, f.y, !kept, action);
+        if let Some(id) = uri.strip_prefix("spotify:artist:") {
+            let right = profile::pill(f, tr!("Радио", "Radio"), right + 8.0, f.y, false, Action::Open(format!("{}{id}+", crate::mixes::MIX)));
+            let words = if ui.s.blocked.iter().any(|b| b == uri) { tr!("Снова включать", "Play again") } else { tr!("Не включать", "Don't play") };
+            profile::pill(f, words, right + 8.0, f.y, false, Action::Block(uri.into()));
+        }
         f.y += 60.0;
         f.head(tr!("Альбомы и синглы", "Albums and singles"), HEAD);
         f.cards(albums, 156.0);

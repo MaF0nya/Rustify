@@ -87,7 +87,8 @@ pub struct App {
     agent: ureq::Agent, demo: Option<Arc<Vec<u8>>>,
     sharing: Option<Vec<String>>, showing: bool, carrying: bool, todo: bool, ids: HashMap<PathBuf, String>, wanted_file: Option<(String, String)>, carried: Option<std::collections::BTreeMap<PathBuf, bool>>, elsewhere: Option<Now>, social: Pool, friends_key: String, told: Option<crate::friends::Told>, telling: bool, row_told: Option<crate::friends::Row>, rowing: bool, row_wait: Option<Instant>, watching: Option<Arc<AtomicBool>>, // what the friends know; whether they are told something just now; ends the connection to them
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
-    asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, unseen: bool, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
+    /// the last song that was gone past, and how many in a row
+    skipped: (String, u32), asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, unseen: bool, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
     scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<window::Stand>, before_mini: Option<window::Stand>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, resume: Option<(String, u32)>, sets: u32, ready: u32, /* how often Soloist was started anew for a setting, and how often that is done */ flow: u32, changing: Option<crate::account::Follow>, // what is being written for the account and is not in its file yet // how long the songs flow into each other, as it is set in the account
@@ -126,7 +127,7 @@ impl App {
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
         let mut app = App { spell: None, pair: Default::default(), worn_out: false, thumbs: None, button: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarButtonCreated")) }, window, hidden: false, helping: false, beside: None, led: false, taskbar: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) }, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, row_told: None, rowing: false, row_wait: None, carrying: false, todo: false, ids: HashMap::new(), wanted_file: None, carried: None, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
-            folder, store, settings, api, sound: None, device, active: false, asked: 0, fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
+            folder, store, settings, api, sound: None, device, active: false, asked: 0, skipped: Default::default(), fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, sets: 0, ready: 0, flow: 0, changing: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), liked: None, file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
@@ -152,6 +153,7 @@ impl App {
         (self.state.around, self.state.stars_beat) = (self.settings.around, self.settings.stars_beat);
         self.past = self.store.read("lists", "past").unwrap_or_default();
         self.state.opened = self.store.read("lists", "opened").unwrap_or_default();
+        self.state.blocked = self.store.read("lists", "blocked").unwrap_or_default();
         self.state.places = self.store.read("lists", "places").unwrap_or_default();
         self.state.lyrics_folded = self.settings.folded;
         self.state.now.volume = self.settings.volume;
@@ -904,7 +906,7 @@ impl App {
                 }
                 Event::Curve(uri, curve) => self.curve_came(uri, curve),
                 Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
-                Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard) }
+                Event::Sound(heard) => { system::log(&heard.short()); self.heard(heard); self.skip_blocked() }
                 Event::Press(press) => self.media(press),
                 Event::Files(files) => { self.state.files.extend(files); self.find_next(); self.share_files(); if let Some((file, list)) = self.wanted_file.take() { self.start_file(&file, &list); } }
                 Event::FileDone(number, ended) => if number == self.file_number && self.file.is_some() {
@@ -1036,6 +1038,20 @@ impl App {
                 Event::Steered(command, Err(e)) => self.unsteered(command, e),
                 Event::Steered(Command::Next | Command::Previous, Ok(())) => self.check(&[700, 2500]),
                 Event::There(there) => self.there(there),
+                Event::More(words, kind, more) => {
+                    self.state.seeking = false;
+                    match more {
+                        Ok(more) if words == self.state.found.words => {
+                            let found = &mut self.state.found;
+                            found.more[kind] = more.more[kind];
+                            found.tracks.extend(more.tracks);
+                            for (all, new) in [(&mut found.artists, more.artists), (&mut found.albums, more.albums), (&mut found.playlists, more.playlists), (&mut found.shows, more.shows)] { all.extend(new); }
+                            self.state.find_owned();
+                        }
+                        Ok(_) => {}
+                        Err(e) => self.say(&e.to_string()),
+                    }
+                }
                 Event::Unseen => if let Some(sound) = &self.sound { sound.send(Command::Activate) }, // this computer, whatever plays elsewhere
                 Event::Started(Ok(())) if self.state.away.is_none() => self.started = Instant::now().checked_sub(Duration::from_secs(8)).unwrap_or(self.started), // the song comes at once or not at all
                 Event::Started(Ok(())) => if self.state.away.is_some() {
@@ -1366,6 +1382,18 @@ impl App {
         self.know(&context);
         self.state.now.context = context;
         self.send(Command::GetQueue);
+    }
+
+    /// Goes past a song of an artist that is never to be played, when this computer plays it on its own account.
+    fn skip_blocked(&mut self) {
+        let Some(track) = self.state.now.track.as_ref() else { return };
+        if !self.state.is_blocked(track) { self.skipped = (String::new(), 0); return; }
+        if !self.state.now.playing || !self.active || self.start_uri.is_some() || self.state.away.is_some() || self.pair.led || self.skipped.0 == track.uri { return; }
+        self.skipped = (track.uri.clone(), self.skipped.1 + 1);
+        // a list of nothing but them would go on for ever
+        if self.skipped.1 > 10 { return self.act(Action::PlayPause); }
+        self.say(tr!("Этого исполнителя ты не включаешь, пропускаю", "You don't play this artist, skipping"));
+        self.act(Action::Next);
     }
 
     fn set_track(&mut self, track: Track) {
@@ -1818,7 +1846,7 @@ impl App {
             return self.act(Action::Open(uri));
         }
         // other results, or the last ones in their place, are read from the top
-        if words != self.state.found.words && self.state.page == Page::Search { (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
+        if words != self.state.found.words && self.state.page == Page::Search { (self.state.scroll, self.scroll_to) = (0.0, 0.0); self.state.only = 0; }
         if words.is_empty() { self.state.found = Found::default(); self.dirty = true; } else if words != self.state.found.words { self.state.unfound = false; self.ask(move |api| api.search(&words), Event::Found); }
     }
 
@@ -2112,6 +2140,11 @@ impl App {
         items.push(if saved { (tr!("Убрать из любимых", "Remove from Liked Songs"), "saved16", false, Action::Save) } else { (tr!("В любимые", "Add to Liked Songs"), "save16", false, Action::SaveTrack(vec![track.uri.clone()])) });
         if let Some(list) = self.state.list() && list.mine && list.uri.contains(":playlist:") { items.push((tr!("Убрать из этого плейлиста", "Remove from this playlist"), "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
         if let Some(artist) = track.artists.first() && !artist.uri.is_empty() { items.push((tr!("Исполнитель", "Artist"), "artist16", false, Action::Open(artist.uri.clone()))); }
+        if let Some(artist) = track.artists.first().and_then(|a| a.uri.strip_prefix("spotify:artist:")) && let Some(song) = track.uri.strip_prefix("spotify:track:") { items.push((tr!("Радио по треку", "Song radio"), "shuffle16", false, Action::Open(format!("{}{artist}+{song}", mixes::MIX)))); }
+        if let Some(artist) = track.artists.first() && !artist.uri.is_empty() {
+            let words = if self.state.blocked.contains(&artist.uri) { tr!("Снова включать исполнителя", "Play this artist again") } else { tr!("Не включать этого исполнителя", "Don't play this artist") };
+            items.push((words, "cross16", false, Action::Block(artist.uri.clone())));
+        }
         if !track.album.uri.is_empty() { items.push((tr!("Альбом", "Album"), "album16", false, Action::Open(track.album.uri.clone()))); }
         items.push((tr!("Копировать ссылку", "Copy link"), "link16", false, Action::Copy(track.uri.clone())));
         if track.episode() {
@@ -2139,6 +2172,21 @@ impl App {
                 self.remember(one.clone());
                 match one.track { Some(track) => self.play_these(track, vec![uri]), None => self.act(Action::Open(uri)) /* an artist has a page of its own kind */ }
             },
+            Action::Only(kind) => { self.state.only = kind; (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
+            Action::MoreFound => if !self.state.seeking && self.state.only > 0 {
+                let (words, kind, found) = (self.state.found.words.clone(), self.state.only - 1, &self.state.found);
+                let from = [found.tracks.len(), found.artists.len(), found.albums.len(), found.playlists.len(), found.shows.len()][kind];
+                self.state.seeking = true;
+                self.ask(move |api| api.found(&words, ["track", "artist", "album", "playlist", "show"][kind], from), {
+                    let words = self.state.found.words.clone();
+                    move |answer| Event::More(words, kind, answer)
+                });
+            },
+            Action::Block(uri) => {
+                if let Some(at) = self.state.blocked.iter().position(|b| *b == uri) { self.state.blocked.remove(at); } else { self.state.blocked.push(uri); }
+                self.store.keep("lists", "blocked", &self.state.blocked);
+                self.skip_blocked();
+            }
             Action::Unrecent(uri) => { self.state.opened.retain(|o| o.card.uri != uri); self.store.keep("lists", "opened", &self.state.opened); }
             Action::ForgetRecent => { self.state.opened.clear(); self.store.keep("lists", "opened", &self.state.opened); }
             Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::LinkPhone | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::With(_) | Action::Mate(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),

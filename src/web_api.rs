@@ -281,11 +281,14 @@ impl WebApi {
     fn mix(&self, uri: &str, old: Option<&List>) -> Answer<List> {
         let day = mixes::today();
         if let Some(old) = old && old.snapshot == day { return Ok(old.clone()); }
+        // a radio is the mix of one artist under its own name; after a plus stands the song it starts with, or nothing for the artist itself
+        let (mix, radio) = match uri.split_once('+') { Some((mix, song)) => (mix, Some(song)), None => (uri, None) };
+        let first = match radio { Some(song) if !song.is_empty() => Some(track(&self.get(&format!("/tracks/{song}"))?)), _ => None };
         let (name, cover, names) = if uri == NEW { (tr!("Открытия дня", "Discoveries of the day").to_string(), String::new(), self.unheard(&self.top_artists()?)?) } else {
-            let Card { name, cover, .. } = self.singer(&uri[MIX.len()..])?;
+            let Card { name, cover, .. } = self.singer(&mix[MIX.len()..])?;
             let mut names = vec![name.clone()];
             names.extend(self.similar(&name).unwrap_or_default());
-            (trf!("Микс: {}", "{} Mix", name), cover, names)
+            (if radio.is_some() { trf!("Радио: {}", "{} Radio", first.as_ref().map_or(&name, |t| &t.name)) } else { trf!("Микс: {}", "{} Mix", name) }, cover, names)
         };
         let seed = uri.bytes().chain(day.bytes()).fold(7u64, |sum, b| sum.wrapping_mul(31).wrapping_add(b as u64));
         let mut dice = crate::order::Dice::new(seed);
@@ -297,7 +300,12 @@ impl WebApi {
         }
         let order = crate::order::shuffled(&tracks.iter().collect::<Vec<_>>(), tracks.first().map_or("", |t| &t.uri), &[], &mut dice);
         let tracks: Vec<Track> = order.iter().filter_map(|uri| tracks.iter().find(|t| t.uri == *uri).cloned()).collect();
-        let cover = if cover.is_empty() { tracks.first().map_or(String::new(), |t| t.cover_large.clone()) } else { cover };
+        let mut tracks = tracks;
+        if let Some(first) = first {
+            tracks.retain(|t| t.uri != first.uri && !mixes::same(&t.name, &first.name));
+            tracks.insert(0, first);
+        }
+        let cover = if radio.is_some_and(|song| !song.is_empty()) { tracks.first().map_or(String::new(), |t| t.cover_large.clone()) } else if cover.is_empty() { tracks.first().map_or(String::new(), |t| t.cover_large.clone()) } else { cover };
         // without the similar artists it is asked for again the next time
         Ok(List { uri: uri.into(), name, kind: "Плейлист".into(), description: tr!("Собран из похожей музыки, завтра будет другой", "Made of similar music, a new one comes tomorrow").into(), cover, people: vec![Named { name: "Rustify".into(), uri: String::new() }], snapshot: if names.len() > 1 { day } else { String::new() }, total: tracks.len() as u32, tracks, ..Default::default() })
     }
@@ -432,10 +440,12 @@ impl WebApi {
         Ok((about, cards))
     }
 
-    pub fn search(&self, words: &str) -> Answer<Found> {
-        let answer = self.get(&format!("/search?q={}&type=track,album,playlist,artist,show&limit=10", encode(words)))?;
+    pub fn search(&self, words: &str) -> Answer<Found> { self.found(words, "track,album,playlist,artist,show", 0) }
+    /// The next ten of one kind of what was searched: `kind` as Spotify names it, `from` how many are there already.
+    pub fn found(&self, words: &str, kind: &str, from: usize) -> Answer<Found> {
+        let answer = self.get(&format!("/search?q={}&type={kind}&limit=10{}", encode(words), if from > 0 { format!("&offset={from}") } else { String::new() }))?;
         let cards = |kind: &str| answer[kind]["items"].as_array().into_iter().flatten().filter(|c| c["uri"].is_string()).map(card).collect();
-        Ok(Found { words: words.into(), tracks: answer["tracks"]["items"].as_array().into_iter().flatten().map(track).collect(), albums: cards("albums"), playlists: cards("playlists"), artists: cards("artists"), shows: cards("shows") })
+        Ok(Found { words: words.into(), tracks: answer["tracks"]["items"].as_array().into_iter().flatten().map(track).collect(), albums: cards("albums"), playlists: cards("playlists"), artists: cards("artists"), shows: cards("shows"), more: ["tracks", "artists", "albums", "playlists", "shows"].map(|kind| answer[kind]["next"].is_string()) })
     }
 
     /// Starts the track inside of its playlist; without a track, the playlist from its beginning.
@@ -632,6 +642,16 @@ pub(crate) mod tests {
             _ => json!({ "added_by": { "id": if i == 9 { "friend" } else { "me" } }, "item": { "uri": format!("t{i}"), "name": format!("n{i}"), "is_playable": i != 5, "duration_ms": 1000, "artists": [{ "name": "A", "uri": "a" }] } }),
         }).collect();
         ok(json!({ "total": 457, "items": rows }).to_string())
+    }
+
+    #[test]
+    fn a_radio_starts_with_its_song() {
+        let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else if p.contains("/tracks/s1") { ok(r#"{"uri":"spotify:track:s1","name":"One","artists":[{"name":"A","uri":"spotify:artist:a"}]}"#) }
+            else if p.contains("/artists/a") { ok(r#"{"name":"A","uri":"spotify:artist:a"}"#) } else if p.contains("/search?") { ok(r#"{"tracks":{"items":[{"uri":"spotify:track:s2","name":"Two","artists":[{"name":"A"}]},{"uri":"spotify:track:s1","name":"One","artists":[{"name":"A"}]}]}}"#) } else { (404, String::new(), "{}".into()) });
+        let list = api.list("rustify:mix:a+s1", None, "me").unwrap();
+        assert_eq!(list.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["spotify:track:s1", "spotify:track:s2"]);
+        assert!(list.name.ends_with("One"));
+        assert!(api.list("rustify:mix:a+", None, "me").unwrap().name.ends_with('A'));
     }
 
     #[test]

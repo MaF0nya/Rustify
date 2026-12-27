@@ -134,7 +134,7 @@ pub fn row(ui: &Ui, track: &Track, n: usize, y: f32, seen: Rect, table: &Table) 
     let light = 0.16 * on + if chosen { 0.2 } else { 0.0 };
     if light > 0.0 { d.fill(area, 8.0, Color(ui.t.row, light)); }
     let playing = if let Page::List(_) = ui.s.page { ui.s.playing_row == Some(n) } else { ui.s.now.track.as_ref().is_some_and(|t| t.uri == track.uri) };
-    let pale = if ui.s.can_play(track) { 1.0 } else { 0.4 };
+    let pale = if ui.s.can_play(track) && !ui.s.is_blocked(track) { 1.0 } else { 0.4 };
     let pale = if track.uri.starts_with("demo") { 1.0 } else { pale };
 
     let number = (57.7, y + 27.3);
