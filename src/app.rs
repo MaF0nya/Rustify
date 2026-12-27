@@ -1388,10 +1388,10 @@ impl App {
     fn skip_blocked(&mut self) {
         let Some(track) = self.state.now.track.as_ref() else { return };
         if !self.state.is_blocked(track) { self.skipped = (String::new(), 0); return; }
-        if !self.state.now.playing || !self.active || self.start_uri.is_some() || self.state.away.is_some() || self.pair.led || self.skipped.0 == track.uri { return; }
+        if !self.state.now.playing || !self.active || self.start_uri.is_some() || self.state.away.is_some() || self.state.with.is_some() /* a friend chooses then, and a skip would end it */ || self.skipped.0 == track.uri { return; }
         self.skipped = (track.uri.clone(), self.skipped.1 + 1);
         // a list of nothing but them would go on for ever
-        if self.skipped.1 > 10 { return self.act(Action::PlayPause); }
+        if self.skipped.1 > 10 { self.skipped.1 = 0; return self.act(Action::PlayPause); }
         self.say(tr!("Этого исполнителя ты не включаешь, пропускаю", "You don't play this artist, skipping"));
         self.act(Action::Next);
     }
