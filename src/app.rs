@@ -2123,6 +2123,8 @@ impl App {
         if self.install(&action) { return; }
         let menu = self.state.menu.take();
         if menu.is_some() && action == Action::CloseMenu { return; }
+        // whatever of the results is opened or played: an artist and an album are opened by ways of their own
+        if self.state.page == Page::Search && matches!(action, Action::Open(_) | Action::PlayList(_)) { self.remember_search(); }
         match action {
             Action::Home => self.go(Page::Home),
             Action::Searched(words) => { self.state.inputs.insert(Field::Search, Input::with(&words)); self.search(); self.remember_search(); }
@@ -2142,7 +2144,7 @@ impl App {
             Action::Forward => self.history(false),
             Action::Open(uri) if uri.starts_with(mixes::RELEASE) => { let old = uri.clone(); self.ask(move |api| api.find_release(&uri), move |found| Event::ReleaseIs(old, found)); }
             Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),
-            Action::Open(uri) if !uri.is_empty() => { if self.state.page == Page::Search { self.remember_search(); } self.go(Page::List(uri)) }
+            Action::Open(uri) if !uri.is_empty() => self.go(Page::List(uri)),
             Action::Focus(field) => {
                 if field == Field::Search { if self.state.page != Page::Search { self.go(Page::Search); } }
                 self.state.inputs.entry(field).or_default().select_all();
