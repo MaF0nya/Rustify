@@ -1816,6 +1816,8 @@ impl App {
             self.state.inputs.remove(&Field::Search);
             return self.act(Action::Open(uri));
         }
+        // other results, or the last ones in their place, are read from the top
+        if words != self.state.found.words && self.state.page == Page::Search { (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
         if words.is_empty() { self.state.found = Found::default(); self.dirty = true; } else if words != self.state.found.words { self.state.unfound = false; self.ask(move |api| api.search(&words), Event::Found); }
     }
 
