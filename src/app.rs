@@ -151,6 +151,7 @@ impl App {
         self.begin_friends();
         (self.state.around, self.state.stars_beat) = (self.settings.around, self.settings.stars_beat);
         self.past = self.store.read("lists", "past").unwrap_or_default();
+        self.state.searches = self.store.read("lists", "searches").unwrap_or_default();
         self.state.places = self.store.read("lists", "places").unwrap_or_default();
         self.state.lyrics_folded = self.settings.folded;
         self.state.now.volume = self.settings.volume;
@@ -1605,6 +1606,7 @@ impl App {
         if !track.playable { return self.say(tr!("Этот трек сейчас недоступен в Spotify", "This track isn't available on Spotify right now")); }
         if let Page::List(uri) = &self.state.page { let context = context_of(uri, &self.state.me.uri); self.new_round(); return self.start(context, Some(track.uri), 0); }
         // rows of the search and of the home page: this one and the ones below it
+        if self.state.page == Page::Search { self.remember_search(); }
         let (top, recent) = self.state.tables();
         let (all, n) = if self.state.page == Page::Search { (&self.state.found.tracks[..], n) } else if n < top.len() { (top, n) } else { (recent, n - top.len()) };
         (self.file, self.play_when, self.resume) = (None, None, None);
@@ -1793,6 +1795,13 @@ impl App {
         self.state.playing_row = self.state.list().zip(self.state.now.track.as_ref()).and_then(|(l, now)| rows.iter().position(|n| l.tracks[*n].uri == now.uri));
         self.state.rows = rows;
         self.state.find_owned();
+    }
+
+    /// Kept for the empty search page. Only what was asked for with Enter or led somewhere, not every half typed word.
+    fn remember_search(&mut self) {
+        let words = self.state.typed(Field::Search).trim().to_string();
+        remember(&mut self.state.searches, &words);
+        self.store.keep("lists", "searches", &self.state.searches);
     }
 
     pub fn search(&mut self) {
@@ -2116,6 +2125,8 @@ impl App {
         if menu.is_some() && action == Action::CloseMenu { return; }
         match action {
             Action::Home => self.go(Page::Home),
+            Action::Searched(words) => { self.state.inputs.insert(Field::Search, Input::with(&words)); self.search(); self.remember_search(); }
+            Action::ForgetSearches => { self.state.searches.clear(); self.store.keep("lists", "searches", &self.state.searches); }
             Action::Profile | Action::Span(_) | Action::FriendsOn | Action::FriendsOff | Action::FriendsShown | Action::CopyCode | Action::LinkPhone | Action::AddFriend | Action::AddOwner | Action::PlayFriend(_) | Action::With(_) | Action::Mate(_) | Action::FriendMenu(_) | Action::DropFriend(_) => self.social(action),
             Action::Keep(_) | Action::NewPlaylist(_) | Action::DropList(_) | Action::DropListNow(_) => self.library(action),
             Action::Jump(seconds) => { let end = self.state.now.track.as_ref().map_or(0, |t| t.ms.saturating_sub(1000)); self.seek(self.state.position().saturating_add_signed(seconds * 1000).min(end)); }
@@ -2131,7 +2142,7 @@ impl App {
             Action::Forward => self.history(false),
             Action::Open(uri) if uri.starts_with(mixes::RELEASE) => { let old = uri.clone(); self.ask(move |api| api.find_release(&uri), move |found| Event::ReleaseIs(old, found)); }
             Action::Open(uri) if uri.contains(":artist:") => self.go(Page::Artist(uri)),
-            Action::Open(uri) if !uri.is_empty() => self.go(Page::List(uri)),
+            Action::Open(uri) if !uri.is_empty() => { if self.state.page == Page::Search { self.remember_search(); } self.go(Page::List(uri)) }
             Action::Focus(field) => {
                 if field == Field::Search { if self.state.page != Page::Search { self.go(Page::Search); } }
                 self.state.inputs.entry(field).or_default().select_all();
@@ -2462,7 +2473,7 @@ impl App {
                 (TAB, ..) if self.state.editing.is_some() => self.state.focus = Some(if field == Field::Song { Field::Singer } else { Field::Song }),
                 (TAB, ..) if self.state.dialog => self.state.focus = Some(if field == Field::Name { Field::About } else { Field::Name }),
                 (TAB, ..) if self.state.install.is_some() => self.state.focus = Some(if field == Field::Place { Field::Cache } else { Field::Place }),
-                (ENTER, ..) => match field { Field::Theme | Field::Hex => { self.name_theme(); self.state.focus = None; } Field::Place | Field::Cache => self.act(Action::PutHere), Field::Quick => { let n = self.state.finder.as_ref().map_or(0, |f| f.at); self.quick_take(n) } Field::Search => self.search(), Field::Client => self.act(Action::SignIn), Field::Friend => self.act(Action::AddFriend), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Song | Field::Singer => self.act(Action::SaveSong), Field::Find => self.state.focus = None },
+                (ENTER, ..) => match field { Field::Theme | Field::Hex => { self.name_theme(); self.state.focus = None; } Field::Place | Field::Cache => self.act(Action::PutHere), Field::Quick => { let n = self.state.finder.as_ref().map_or(0, |f| f.at); self.quick_take(n) } Field::Search => { self.remember_search(); self.search() } Field::Client => self.act(Action::SignIn), Field::Friend => self.act(Action::AddFriend), Field::Key => self.act(Action::SaveKey), Field::Name | Field::About => self.act(Action::SaveDetails), Field::Song | Field::Singer => self.act(Action::SaveSong), Field::Find => self.state.focus = None },
                 (ESCAPE, ..) => { if field == Field::Find { self.state.inputs.remove(&field); self.order_rows(); } self.state.focus = None; self.state.dialog = false; (self.state.editing, self.state.finder) = (None, None); return true; }
                 _ => return false,
             }
@@ -2598,6 +2609,14 @@ fn picture(agent: &ureq::Agent, store: &Store, address: &str) -> Option<Vec<u8>>
     })?;
     store.keep_bytes("pictures", address, &bytes);
     Some(bytes)
+}
+
+/// The words move to the front of the last searches, which are few and each there once.
+fn remember(searches: &mut Vec<String>, words: &str) {
+    if words.is_empty() { return; }
+    searches.retain(|w| w.to_lowercase() != words.to_lowercase());
+    searches.insert(0, words.to_string());
+    searches.truncate(8);
 }
 
 #[cfg(test)]

@@ -166,6 +166,7 @@ pub fn search(ui: &Ui) {
             if ui.s.unfound && let Some(words) = limit(ui.s) { return f.note(&words); }
             return f.note(if ui.s.unfound { tr!("Поиск не ответил, нажми Enter, чтобы повторить", "The search didn't answer, press Enter to try again") } else { tr!("Ищу…", "Searching…") });
         }
+        if found.words.is_empty() && !ui.s.searches.is_empty() { return searched(f); }
         if found.words.is_empty() { return f.note(tr!("Введи название, исполнителя или альбом в поле сверху", "Type a title, artist or album in the field above")); }
         if found.tracks.is_empty() && found.albums.is_empty() && found.playlists.is_empty() && found.shows.is_empty() && found.artists.is_empty() { return f.note(&trf!("По запросу «{}» ничего нет", "Nothing found for \"{}\"", found.words)); }
         if ui.s.add_to.is_none() { f.head(tr!("Треки", "Tracks"), HEAD); }
@@ -173,6 +174,21 @@ pub fn search(ui: &Ui) {
         if ui.s.add_to.is_some() { return; }
         for (words, cards) in [(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists), (tr!("Подкасты", "Podcasts"), &found.shows)] { if !cards.is_empty() { f.head(words, HEAD); f.cards(cards, 156.0); } }
     });
+}
+
+/// The empty search page: what was searched before, a press searches for it again.
+fn searched(f: &mut Flow) {
+    let (d, c) = (f.ui.d, columns(f.ui.s));
+    f.head_with(tr!("Недавние запросы", "Recent searches"), tr!("Очистить", "Clear"), Action::ForgetSearches);
+    for words in &f.ui.s.searches {
+        if f.sees(40.0) {
+            let (area, action) = (rect(c.left, f.y, c.right - c.left, 40.0), Action::Searched(words.clone()));
+            f.ui.glass(area, 8.0, &action);
+            d.text_at(words, BODY, rect(area.x + 12.0, area.y, area.w - 24.0, area.h), f.ui.text(), Align::Left);
+            f.ui.hit(area.cut(f.seen), action);
+        }
+        f.y += 44.0;
+    }
 }
 
 /// In the place of a page whose contents are not there.

@@ -428,7 +428,7 @@ pub enum Action {
     RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, StartWith(Start), PickStart, KeepStart, DropStart, MovePick, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder, Paint, NewTheme, PaintPart(usize), PaintStars, PaintDone, PaintBack, DropTheme(String), SendTheme(String), TakeTheme, CopyWords(&'static str),
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate, AllNews,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
-    EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
+    /** one of the last searches again */ Searched(String), ForgetSearches, EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
     Profile, Span(usize), FriendsOn, FriendsOff, FriendsShown, CopyCode, LinkPhone, AddFriend, AddOwner, PlayFriend(String), /** listen together with a friend, or alone again */ With(String), Mate(String), FriendMenu(String), DropFriend(String),
     /** an album, a playlist or an artist in the library */ Keep(String), NewPlaylist(Vec<String>), DropList(String), DropListNow(String),
     /** seconds */ Jump(i32), /** older episodes */ Older(String),
@@ -463,7 +463,7 @@ pub struct State {
     pub width: f32, pub height: f32, pub mini: bool, pub cinema: bool, // the window in units
     pub page: Page, pub back: Vec<Page>, pub forward: Vec<Page>,
     pub lists: HashMap<String, List>, pub loudness: f32, pub order: Sort, pub columns: [bool; 6], pub rows: Vec<usize>, pub gap: Option<(Vec<usize>, f32)>,
-    pub cards: Vec<Card>, pub recent: Vec<Track>, pub shelves: Shelves, pub found: Found, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
+    pub cards: Vec<Card>, pub recent: Vec<Track>, pub shelves: Shelves, pub found: Found, /** what was searched before, the newest first */ pub searches: Vec<String>, pub artists: HashMap<String, (Card, Vec<Card>)>, pub add_to: Option<Named>,
     pub now: Now, pub next: Option<Track>, pub prev: Option<Track>, pub before: Vec<Track>, pub playing_row: Option<usize>, pub queue: Vec<(Track, bool)>, pub upcoming: Vec<(Track, bool)>, pub left_at: String, pub devices: Vec<Device>, pub away: Option<String>, pub tier: String,
     // away: another device plays what is shown; its name, empty until it is known
     pub line: Vec<Track>, // what the user has put in between here
