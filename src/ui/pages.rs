@@ -177,7 +177,7 @@ pub fn search(ui: &Ui) {
             f.tracks(&found.tracks, 0);
         }
         for (kind, (words, cards)) in (2..).zip([(tr!("Исполнители", "Artists"), &found.artists), (tr!("Альбомы", "Albums"), &found.albums), (tr!("Плейлисты", "Playlists"), &found.playlists), (tr!("Подкасты", "Podcasts"), &found.shows)]) { if (only == 0 || only == kind) && !cards.is_empty() { f.head(words, HEAD); f.cards(cards, 156.0); } }
-        if only > 0 && found.more[only - 1] {
+        if only > 0 && found.more[only - 1] > 0 {
             let words = if ui.s.seeking { tr!("Загружаю…", "Loading…") } else { tr!("Показать ещё", "Show more") };
             if f.sees(36.0) { profile::pill(f, words, columns(ui.s).left, f.y, false, Action::MoreFound); }
             f.y += 52.0;

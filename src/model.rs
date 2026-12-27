@@ -141,7 +141,7 @@ impl Circle {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card>, pub shows: Vec<Card>, /** Spotify has more: of songs, artists, albums, playlists, podcasts */ pub more: [bool; 5] }
+pub struct Found { pub words: String, pub tracks: Vec<Track>, pub albums: Vec<Card>, pub playlists: Vec<Card>, pub artists: Vec<Card>, pub shows: Vec<Card>, /** from where Spotify has more, 0 for no more: of songs, artists, albums, playlists, podcasts. Not the number that is shown: some come empty */ pub more: [usize; 5] }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device { pub id: String, pub name: String, pub kind: String, pub active: bool, pub volume: Option<u8> } // no volume: it cannot be changed from here

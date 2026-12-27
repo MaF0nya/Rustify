@@ -445,7 +445,7 @@ impl WebApi {
     pub fn found(&self, words: &str, kind: &str, from: usize) -> Answer<Found> {
         let answer = self.get(&format!("/search?q={}&type={kind}&limit=10{}", encode(words), if from > 0 { format!("&offset={from}") } else { String::new() }))?;
         let cards = |kind: &str| answer[kind]["items"].as_array().into_iter().flatten().filter(|c| c["uri"].is_string()).map(card).collect();
-        Ok(Found { words: words.into(), tracks: answer["tracks"]["items"].as_array().into_iter().flatten().map(track).collect(), albums: cards("albums"), playlists: cards("playlists"), artists: cards("artists"), shows: cards("shows"), more: ["tracks", "artists", "albums", "playlists", "shows"].map(|kind| answer[kind]["next"].is_string()) })
+        Ok(Found { words: words.into(), tracks: answer["tracks"]["items"].as_array().into_iter().flatten().map(track).collect(), albums: cards("albums"), playlists: cards("playlists"), artists: cards("artists"), shows: cards("shows"), more: ["tracks", "artists", "albums", "playlists", "shows"].map(|kind| if answer[kind]["next"].is_string() { from + 10 } else { 0 }) })
     }
 
     /// Starts the track inside of its playlist; without a track, the playlist from its beginning.

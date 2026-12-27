@@ -2175,7 +2175,7 @@ impl App {
             Action::Only(kind) => { self.state.only = kind; (self.state.scroll, self.scroll_to) = (0.0, 0.0); }
             Action::MoreFound => if !self.state.seeking && self.state.only > 0 {
                 let (words, kind, found) = (self.state.found.words.clone(), self.state.only - 1, &self.state.found);
-                let from = [found.tracks.len(), found.artists.len(), found.albums.len(), found.playlists.len(), found.shows.len()][kind];
+                let from = found.more[kind];
                 self.state.seeking = true;
                 self.ask(move |api| api.found(&words, ["track", "artist", "album", "playlist", "show"][kind], from), {
                     let words = self.state.found.words.clone();
