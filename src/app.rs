@@ -1617,6 +1617,7 @@ impl App {
 
     /// Songs that are in no list: the first of them is shown at once.
     fn play_these(&mut self, track: Track, uris: Vec<String>) {
+        self.alone(); // a song of my own ends the listening together
         (self.file, self.play_when, self.resume) = (None, None, None);
         self.unsoften();
         self.leave_song();
