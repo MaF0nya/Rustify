@@ -475,7 +475,7 @@ impl WebApi {
             Command::Shuffle(on) => ("PUT", format!("shuffle?state={on}")),
             Command::Repeat(mode) => ("PUT", format!("repeat?state={}", match mode { Repeat::Off => "off", Repeat::Context => "context", Repeat::Track => "track" })),
             Command::Queue(uri) => ("POST", format!("queue?uri={}", encode(uri))),
-            Command::GetQueue => return Ok(()),
+            Command::GetQueue | Command::Activate => return Ok(()),
         };
         self.call(method, &format!("/me/player/{path}"), None).map(|_| ())
     }

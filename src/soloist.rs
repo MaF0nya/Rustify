@@ -14,7 +14,7 @@ use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Command { Play(Option<String>), Pause, Next, Previous, Seek(u32), Volume(u8), Shuffle(bool), Repeat(Repeat), Queue(String), GetQueue }
+pub enum Command { Play(Option<String>), Pause, Next, Previous, Seek(u32), Volume(u8), Shuffle(bool), Repeat(Repeat), Queue(String), GetQueue, Activate }
 
 impl Command {
     fn messages(&self) -> Vec<String> {
@@ -39,6 +39,8 @@ impl Command {
             }
             Command::Queue(uri) => vec![one("add_to_queue", json!({ "uri": uri }))],
             Command::GetQueue => vec![one("get_queue", json!({ "limit": 0 }))],
+            // makes this computer the active device; it goes on by itself then, so it is told to stand still
+            Command::Activate => vec![one("activate", Value::Null), one("pause", Value::Null)],
         }
     }
 }

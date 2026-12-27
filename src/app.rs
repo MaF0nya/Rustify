@@ -1035,6 +1035,7 @@ impl App {
                 Event::Steered(command, Err(e)) => self.unsteered(command, e),
                 Event::Steered(Command::Next | Command::Previous, Ok(())) => self.check(&[700, 2500]),
                 Event::There(there) => self.there(there),
+                Event::Unseen => self.send(Command::Activate),
                 Event::Started(Ok(())) if self.state.away.is_none() => self.started = Instant::now().checked_sub(Duration::from_secs(8)).unwrap_or(self.started), // the song comes at once or not at all
                 Event::Started(Ok(())) => if self.state.away.is_some() {
                     self.begun = true;
@@ -1575,7 +1576,12 @@ impl App {
         self.player.run(move || {
             for turn in 0.. {
                 if wish.load(Ordering::Relaxed) != number { return; }
-                match run(&api, if there { "" } else { &own }) { Err(ApiError::Http(404, _)) if there => there = false, Err(ApiError::Http(404 | 500..=504, _)) if turn < 7 => std::thread::sleep(Duration::from_secs(1)), answer => return post.send(Event::Started(answer)) }
+                match run(&api, if there { "" } else { &own }) { Err(ApiError::Http(404, _)) if there => there = false, Err(ApiError::Http(code @ (404 | 500..=504), _)) if turn < 7 => {
+                    // right after Windows starts, Spotify may not see the device until it says that it is the active one
+                    if code == 404 && turn == 0 { post.send(Event::Unseen); }
+                    std::thread::sleep(Duration::from_secs(1))
+                }
+                answer => return post.send(Event::Started(answer)) }
             }
         });
     }
