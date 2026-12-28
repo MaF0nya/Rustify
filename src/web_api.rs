@@ -161,19 +161,25 @@ impl WebApi {
     fn get(&self, path: &str) -> Answer<Value> { self.call("GET", path, None) }
 
     /// All rows of a list that comes in pages.
-    fn rows(&self, path: &str, page: usize) -> Answer<Vec<Value>> {
+    fn rows(&self, path: &str, page: usize) -> Answer<Vec<Value>> { self.rows_of(path, page, "") }
+
+    /// `version` changes with the list, where Spotify tells one: what was read of another version is of no use.
+    fn rows_of(&self, path: &str, page: usize, version: &str) -> Answer<Vec<Value>> {
         let mut rows = Vec::new();
         // a library of thousands of songs takes hundreds of requests: what was read before something failed is not asked for again
         let file = (!self.half.as_os_str().is_empty()).then(|| self.half.join(path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()));
-        let kept = file.as_ref().and_then(|f| serde_json::from_slice::<(usize, Vec<Value>)>(&std::fs::read(f).ok()?).ok());
+        // without a version only a fresh half is trusted: a list can change and keep its length
+        let fresh = Duration::from_secs(if version.is_empty() { 3600 } else { 2 * 86400 });
+        let kept = file.as_ref().filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < fresh)))
+            .and_then(|f| serde_json::from_slice::<(String, usize, Vec<Value>)>(&std::fs::read(f).ok()?).ok()).filter(|k| k.0 == version);
         let mut before = None;
-        if let Some((total, half)) = kept { (before, rows) = (Some(total), half); }
+        if let Some((_, total, half)) = kept { (before, rows) = (Some(total), half); }
         let mut total = before.unwrap_or(0);
         loop {
             let mut answer = match self.patient(&format!("{path}{}limit={page}&offset={}", if path.contains('?') { '&' } else { '?' }, rows.len())) {
                 Ok(answer) => answer,
                 Err(e) => {
-                    if let Some(file) = file && !rows.is_empty() && let Ok(bytes) = serde_json::to_vec(&(total, &rows)) { let _ = std::fs::create_dir_all(&self.half).and_then(|_| std::fs::write(file, bytes)); }
+                    if let Some(file) = file && !rows.is_empty() && self.signed_in() /* not after a sign out in the meantime */ && let Ok(bytes) = serde_json::to_vec(&(version, total, &rows)) { let _ = std::fs::create_dir_all(&self.half).and_then(|_| std::fs::write(file, bytes)); }
                     return Err(e);
                 }
             };
@@ -389,7 +395,7 @@ impl WebApi {
             let snapshot = format!("{} {}", first["total"], first["items"][0]["added_at"]);
             if let Some(old) = old && old.snapshot == snapshot && dated(old) { return Ok(old.clone()); }
             let top = first["items"].take().as_array().into_iter().flatten().map(row).collect();
-            let tracks = match joined(top, first["total"].as_u64().unwrap_or(0) as usize, old.filter(|l| dated(l)).map_or(&[], |l| &l.tracks)) { Some(tracks) => tracks, None => self.rows("/me/tracks", 50)?.iter().map(row).collect() };
+            let tracks = match joined(top, first["total"].as_u64().unwrap_or(0) as usize, old.filter(|l| dated(l)).map_or(&[], |l| &l.tracks)) { Some(tracks) => tracks, None => self.rows_of("/me/tracks", 50, &snapshot)?.iter().map(row).collect() };
             return Ok(List { uri: LIKED.into(), name: "Любимые треки".into(), kind: "Плейлист".into(), total: tracks.len() as u32, snapshot, tracks, ..Default::default() });
         }
         if uri.contains(":album:") {
@@ -438,7 +444,7 @@ impl WebApi {
         // Spotify names an old snapshot for minutes after a change, but its rows are always the new ones
         let known = old.filter(|old| !snapshot.is_empty() && dated(old) && (old.snapshot == snapshot || revision(&old.snapshot).zip(revision(&snapshot)).is_some_and(|(mine, named)| mine >= named)));
         let snapshot = known.map_or(snapshot, |old| old.snapshot.clone());
-        let tracks = match known { Some(old) => old.tracks.clone(), None => self.rows(&format!("/playlists/{id}/items"), 100)?.iter().map(row).collect() };
+        let tracks = match known { Some(old) => old.tracks.clone(), None => self.rows_of(&format!("/playlists/{id}/items"), 100, &snapshot)?.iter().map(row).collect() };
         let owner = Named { name: words(&about["owner"]["display_name"]), uri: words(&about["owner"]["id"]) };
         let mut people = vec![owner.clone()];
         for t in &tracks { if !t.added_by.is_empty() && !people.iter().any(|p| p.uri == t.added_by) { people.push(Named { name: String::new(), uri: t.added_by.clone() }); } }
@@ -685,6 +691,9 @@ pub(crate) mod tests {
         assert_eq!(api.rows("/me/tracks", 1).unwrap().len(), 2);
         assert_eq!(log.lock().unwrap().iter().filter(|p| p.contains("offset=0")).count(), 1);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        // what was read of another version of the list is thrown away
+        let _ = std::fs::write(folder.join("_me_tracks"), r#"["old",2,[9]]"#);
+        assert_eq!(api.rows_of("/me/tracks", 1, "new").unwrap(), [1, 2]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
