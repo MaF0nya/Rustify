@@ -380,13 +380,14 @@ impl Verses {
     /// Returns how far the lyrics are scrolled and in how many milliseconds something changes.
     pub fn follow(&mut self, composition: &IDCompositionDesktopDevice, assets: &Assets, clock: Clock, free: bool, first: bool) -> Result<(f32, Option<f64>)> {
         let Some(song) = &mut self.song else { return Ok((0.0, None)) };
-        let ms = clock.ms();
         let same = match (song.clock, clock) { (Clock::Runs { zero: a }, Clock::Runs { zero: b }) => (a - b).abs() < 0.012, (a, b) => a == b };
         if !same || first {
             song.clock = clock;
             for verse in song.shown.values_mut() { if verse.sung { verse.again = true; verse.light = Glide::still(song.look.dim); } }
         }
-        let current = current(&song.lines, song.clock.ms());
+        // one clock and one moment for the line that is sung and the wait for the next: a clock that is a little behind the new one would leave no next line to wait for
+        let ms = song.clock.ms();
+        let current = current(&song.lines, ms);
         let old = song.scroll;
         let changed = current != song.current;
         song.current = current;
@@ -472,5 +473,21 @@ mod tests {
             assert!(shown[&new].sung && !shown[&old].sung);
             assert!(shown[&old].light.ends() > motion::now(), "line {old} was left as it was at {ms}"); // it goes dark
         }
+    }
+
+    #[test]
+    fn the_lyrics_go_on_when_two_clocks_differ_a_little() {
+        let assets = Assets::load(std::path::Path::new("assets/spotify")).unwrap();
+        let composition = device(&assets);
+        let lines: Vec<Line> = (0..5).map(|n| Line { from: n * 3000, to: n * 3000 + 2900, words: vec![(n * 3000, "one".into())] }).collect();
+        let mut verses = Verses::create(&composition).unwrap();
+        verses.show(&composition, &assets, "a", &lines, &[], LOOK, at(1000.0)).unwrap();
+        verses.follow(&composition, &assets, at(1000.0), false, true).unwrap();
+        // the clock that is kept is a hundredth of a second behind the new one, and the next line is just about due
+        let kept = at(3000.0 - EARLY as f64 - 8.0);
+        let Clock::Runs { zero } = kept else { unreachable!() };
+        verses.song.as_mut().unwrap().clock = kept;
+        let (_, next) = verses.follow(&composition, &assets, Clock::Runs { zero: zero - 0.010 }, false, false).unwrap();
+        assert!(next.is_some(), "nothing would wake the lyrics again");
     }
 }
