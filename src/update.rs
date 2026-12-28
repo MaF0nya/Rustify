@@ -10,13 +10,18 @@ const LATEST: &str = "https://api.github.com/repos/Midasikkk/Rustify/releases/la
 /// All versions with everything that has changed in them.
 pub const PAGE: &str = "https://github.com/Midasikkk/Rustify/releases";
 const FILE: &str = "Rustify-Setup.exe";
-pub const MINE: &str = env!("CARGO_PKG_VERSION");
+/// `1.2.3`, a hotfix `1.2.3.1` (in Cargo.toml it is `1.2.3+1`, build.rs puts the point).
+pub const MINE: &str = env!("RUSTIFY_VERSION");
 const PAUSE: Duration = Duration::from_secs(30 * 60);
 const TRIAL: u32 = 100; // tenths of a second in which a new version must not fall over
 
 type Problem = Box<dyn std::error::Error + Send + Sync>;
 
-pub fn number(version: &str) -> Option<[u32; 3]> { version.trim().split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?.try_into().ok() }
+pub fn number(version: &str) -> Option<[u32; 4]> {
+    let mut parts = version.trim().split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?;
+    if parts.len() == 3 { parts.push(0); } // no hotfix
+    parts.try_into().ok()
+}
 
 /// The newest `Rustify-1.2.3.exe` in a folder.
 fn newest(folder: &Path) -> Option<(String, PathBuf)> {
@@ -142,6 +147,9 @@ mod tests {
         assert!(number("0.10.0") > number("0.9.9") && number("1.0.0") > number("0.99.99"));
         assert_eq!((number("1.2"), number("1.2.x"), number("Setup"), number("")), (None, None, None, None));
         assert!(number(MINE).is_some());
+        // hotfixes
+        assert!(number("1.3.8.1") > number("1.3.8") && number("1.3.8.1") < number("1.3.9") && number("1.3.8.10") > number("1.3.8.9"));
+        assert_eq!((number("1.3.8.0"), number("1.3.8.1.1")), (number("1.3.8"), None));
     }
 
     #[test]
