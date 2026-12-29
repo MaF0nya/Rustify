@@ -1035,11 +1035,12 @@ impl App {
                     self.say(&e.to_string());
                 }
                 // the network was gone, and Spotify does not know the device of Soloist any more though Soloist thinks it is there: anew, and then what was asked for
-                Event::Started(Err(ApiError::Http(404, _))) if self.sound.is_some() && self.revived.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) => {
-                    (self.start_uri, self.revived) = (None, Some(Instant::now()));
+                Event::Started(Err(ApiError::Http(404, _))) if self.sound.is_some() && self.state.now.playing /* not paused meanwhile */ && !self.state.no_key && self.revived.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) => {
+                    let asked = self.start_uri.take(); // none: a list whose songs are not known yet, it has to be pressed again
+                    self.revived = Some(Instant::now());
                     self.here();
                     self.restart_sound(None);
-                    self.resume = self.state.now.track.as_ref().map(|t| (t.uri.clone(), self.state.position()));
+                    self.resume = asked.map(|uri| (uri, self.state.position()));
                 }
                 Event::Started(Err(e)) => { self.start_uri = None; self.state.now.playing = false; self.say(&if matches!(e, ApiError::Http(404, _)) { tr!("Звук ещё не подключился к Spotify, попробуй через пару секунд", "The sound is still connecting to Spotify, try again in a few seconds").to_string() } else { e.to_string() }); }
                 Event::Steered(command, Err(e)) => self.unsteered(command, e),
