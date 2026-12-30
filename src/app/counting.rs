@@ -16,7 +16,10 @@ impl App {
     }
     /// The song is over, or the program ends.
     pub(super) fn count_up(&mut self) {
-        let Some(entry) = self.spell.take().and_then(|s| s.entry()) else { return };
+        let Some(mut entry) = self.spell.take().and_then(|s| s.entry()) else { return };
+        // the pieces that the user has cut out are not missed
+        let cut: u32 = self.store.read::<Vec<(u32, u32)>>("cuts", &entry.track.uri).unwrap_or_default().iter().map(|(from, to)| to.saturating_sub(*from)).sum();
+        entry.counts |= cut > 0 && stats::most(entry.ms + cut, entry.track.ms);
         stats::add(&self.store.folder, &entry);
         if self.finding && liked_it(entry.track.ms, entry.ms, stats::plays(&entry.track.uri)) {
             self.load_liked();

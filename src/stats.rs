@@ -9,7 +9,7 @@ use std::sync::RwLock;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
 const FILE: &str = "heard.txt";
-const LEAST: u32 = 30_000; // milliseconds: as with Spotify, less is not a play; or half of a song that is shorter than a minute
+const LEAST: u32 = 30_000; // milliseconds that make a play of a song whose length is not known; else most of it has to be heard
 
 /// How often every song was played: the numbers of its address, 12 bytes for a song.
 static PLAYS: RwLock<Option<HashMap<u64, u32>>> = RwLock::new(None);
@@ -19,8 +19,11 @@ pub fn plays(uri: &str) -> u32 { PLAYS.read().ok().and_then(|p| p.as_ref()?.get(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry { pub at: u64, pub ms: u32, pub counts: bool, pub track: Track } // seconds since 1970; how long it was heard
 
+/// A song that was skipped before its end was not listened to; the very end of one may be left out.
+pub fn most(heard: u32, length: u32) -> bool { heard as u64 * 5 >= length as u64 * 4 }
+
 impl Entry {
-    pub fn new(track: &Track, ms: u32, at: u64) -> Entry { Entry { at, ms, counts: ms >= LEAST || track.ms > 0 && ms >= track.ms / 2, track: track.clone() } }
+    pub fn new(track: &Track, ms: u32, at: u64) -> Entry { Entry { at, ms, counts: if track.ms > 0 { most(ms, track.ms) } else { ms >= LEAST }, track: track.clone() } }
     fn line(&self) -> String {
         let t = &self.track;
         let fields = [self.at.to_string(), self.ms.to_string(), (self.counts as u8).to_string(), t.uri.clone(), t.name.clone(), t.artist_names(), t.album.uri.clone(), if t.cover_large.is_empty() { t.cover.clone() } else { t.cover_large.clone() }];
@@ -107,26 +110,29 @@ mod tests {
     use super::*;
     fn song(uri: &str, artist: &str) -> Track { Track { uri: uri.into(), name: format!("name\tof {uri}"), ms: 200_000, artists: vec![Named { name: artist.into(), uri: String::new() }], ..Default::default() } }
 
+    fn short(uri: &str, artist: &str) -> Track { Track { ms: 50_000, ..song(uri, artist) } }
+
     #[test]
     fn lines_come_back() {
-        let e = Entry::new(&song("a", "X"), 40_000, 77);
+        let e = Entry::new(&short("a", "X"), 40_000, 77);
         let back = Entry::parse(e.line().trim_end_matches('\n')).unwrap();
         assert_eq!((back.at, back.ms, back.counts, back.track.uri.as_str(), back.track.name.as_str(), back.track.artist_names().as_str()), (77, 40_000, true, "a", "name of a", "X"));
-        assert!(!Entry::new(&song("a", "X"), 20_000, 0).counts && Entry::new(&Track { ms: 30_000, ..song("a", "X") }, 16_000, 0).counts);
+        assert!(!Entry::new(&Track { ms: 200_000, ..song("a", "X") }, 150_000, 0).counts && Entry::new(&Track { ms: 200_000, ..song("a", "X") }, 160_000, 0).counts);
+        assert!(Entry::new(&Track { ms: 0, ..song("a", "X") }, 30_000, 0).counts);
         assert_eq!(Entry::parse("broken"), None);
     }
 
     #[test]
     fn a_week_is_summed() {
         let now = 100 * 86_400 + 3600; // an hour after midnight
-        let text: String = [("old", 92, 60_000), ("a", 94, 100_000), ("b", 100, 60_000), ("a", 100, 60_000), ("c", 100, 9_000)].map(|(uri, day, ms)| Entry::new(&song(uri, if uri == "b" { "Y" } else { "X, Z" }), ms, day * 86_400 + 60).line()).concat();
+        let text: String = [("old", 92, 60_000), ("a", 94, 100_000), ("b", 100, 60_000), ("a", 100, 60_000), ("c", 100, 9_000)].map(|(uri, day, ms)| Entry::new(&short(uri, if uri == "b" { "Y" } else { "X, Z" }), ms, day * 86_400 + 60).line()).concat();
         let s = sum(&text, 0, now, 0);
         assert_eq!((s.ms, s.plays, s.songs, s.bars.clone()), (229_000, 3, 2, vec![100_000, 0, 0, 0, 0, 0, 129_000]));
         assert_eq!(s.tracks.iter().map(|t| (t.0.uri.as_str(), t.1)).collect::<Vec<_>>(), [("a", 2), ("b", 1)]);
         assert_eq!(s.artists, [("X".to_string(), 2), ("Z".to_string(), 2), ("Y".to_string(), 1)]);
         assert_eq!((sum(&text, 3, now, 0).plays, sum("", 3, now, 0).ms), (4, 0));
         // three hours to the east the day has begun earlier
-        assert_eq!(sum(&Entry::new(&song("a", "X"), 60_000, 99 * 86_400 + 79_000).line(), 0, now, 10_800).bars[6], 60_000);
+        assert_eq!(sum(&Entry::new(&short("a", "X"), 60_000, 99 * 86_400 + 79_000).line(), 0, now, 10_800).bars[6], 60_000);
         count(&text);
         assert_eq!([plays("a"), plays("c"), plays("none")], [2, 0, 0]);
     }
