@@ -116,7 +116,10 @@ pub fn chorus(lines: &[Line], loud: &[u8]) -> Option<(u32, u32)> {
     let texts: Vec<Vec<char>> = lines.iter().map(plain).collect();
     // in how many places of the song a line is sung: again and again in a row is one place
     let times: Vec<usize> = texts.iter().map(|t| if t.is_empty() { 0 } else { (0..texts.len()).filter(|n| texts[*n] == *t && (*n == 0 || texts[n - 1] != *t)).count() }).collect();
-    let volume = |from: u32, to: u32| { let part = loud.get((from / 1000) as usize..(to.div_ceil(1000) as usize).min(loud.len())).unwrap_or(&[]); if part.is_empty() { 1.0 } else { part.iter().map(|l| *l as f32).sum::<f32>() / part.len() as f32 } };
+    // while much of the song was not heard yet, loudness says nothing: the mark would jump as it is heard
+    let heard = loud.iter().filter(|l| **l == 0).count() * 10 <= loud.len();
+    let loud_known: &[u8] = if heard { loud } else { &[] };
+    let volume = |from: u32, to: u32| { let part = loud_known.get((from / 1000) as usize..(to.div_ceil(1000) as usize).min(loud_known.len())).unwrap_or(&[]); if part.is_empty() { 1.0 } else { part.iter().map(|l| *l as f32).sum::<f32>() / part.len() as f32 } };
     let mut best: Option<(f32, u32, u32)> = None;
     let mut i = 0;
     while i < lines.len() {
