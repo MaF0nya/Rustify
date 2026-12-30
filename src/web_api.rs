@@ -249,7 +249,10 @@ impl WebApi {
     /// A list that Spotify has made itself, with its first songs as its widget shows them to everybody.
     fn made(&self, uri: &str, old: Option<&List>) -> Option<List> {
         let begin = Instant::now();
-        let page = self.agent.get(format!("{}/embed/{}", self.outside("https://open.spotify.com"), uri.strip_prefix("spotify:")?.replace(':', "/"))).header("Accept-Language", tr!("ru", "en")).call().and_then(|mut a| Ok((a.status().as_u16(), a.body_mut().read_to_string()?)));
+        let path = uri.strip_prefix("spotify:")?.replace(':', "/");
+        let ask = || self.agent.get(format!("{}/embed/{}", self.outside("https://open.spotify.com"), path)).header("Accept-Language", tr!("ru", "en")).call().and_then(|mut a| Ok((a.status().as_u16(), a.body_mut().read_to_string()?)));
+        let mut page = ask();
+        if page.as_ref().map_or(true, |p| p.0 >= 500) { page = ask(); } // the public page has bad moments
         let list = page.as_ref().ok().and_then(|p| mixes::widget(&p.1, uri));
         crate::system::log(&format!("widget {} {} songs {} ms", match &page { Ok(page) => page.0.to_string(), Err(error) => error.to_string() }, list.as_ref().map_or(0, |l| l.tracks.len()), begin.elapsed().as_millis()));
         let mut list = list?;
@@ -416,7 +419,11 @@ impl WebApi {
             return Ok(list);
         }
         // of the lists that Spotify has made itself it refuses either everything or only the songs
-        match self.playlist(uri, id, old, me) { Err(ApiError::Http(403 | 404, _)) if let Some(list) = self.made(uri, old) => Ok(list), list => list }
+        match self.playlist(uri, id, old, me) {
+            // the songs of another day are better than none
+            Err(error @ ApiError::Http(403 | 404, _)) => self.made(uri, old).or_else(|| old.filter(|l| !l.tracks.is_empty()).cloned()).ok_or(error),
+            list => list,
+        }
     }
 
     /// A podcast with its newest episodes. The older ones that were asked for already stay.
@@ -852,6 +859,22 @@ pub(crate) mod tests {
         }
         let (api, _, _) = server(|p, _| if p.starts_with("POST") { ok(TOKEN) } else { (404, String::new(), "{}".into()) });
         assert!(matches!(api.list("spotify:playlist:x", None, "me"), Err(ApiError::Http(404, _))));
+    }
+
+    #[test]
+    fn a_public_page_that_fails_does_not_lose_a_mix() {
+        let page = json!({ "props": { "pageProps": { "state": { "data": { "entity": { "name": "Daily Mix 1", "trackList": [{ "uri": "spotify:track:1", "title": "One", "subtitle": "A", "duration": 1000, "entityType": "track" }] } } } } } });
+        let html = format!(r#"<html><script id="__NEXT_DATA__" type="application/json">{page}</script></html>"#);
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (api, _, _) = server(move |p, _| if p.starts_with("POST") { ok(TOKEN) } else if p.contains("/embed/") {
+            // fails once, answers once, then fails for good
+            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 { ok(html.clone()) } else { (504, String::new(), String::new()) }
+        } else if p.contains("/tracks?ids=") { ok(r#"{"tracks":[]}"#) } else { (404, String::new(), "{}".into()) });
+        let uri = "spotify:playlist:37i9dQZF1E35inxxG3M2aK";
+        let list = api.list(uri, None, "me").unwrap();
+        assert_eq!(list.tracks.len(), 1);
+        let old = List { snapshot: "another day".into(), ..list };
+        assert_eq!(api.list(uri, Some(&old), "me").unwrap().tracks.len(), 1);
     }
 
     #[test]
