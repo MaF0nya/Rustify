@@ -900,12 +900,13 @@ impl App {
                     // the guess by the lyrics covers the whole song, what was heard so far does not
                     if whole || self.state.rough.is_empty() && !matches!(&self.state.lyrics, Lyrics::Timed(_)) { self.state.parts.marks = parts.marks; }
                     self.state.parts.loud = parts.loud;
+                    self.find_chorus();
                     if whole { self.share_curve(&uri); }
                 },
                 Event::Heard(uri) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.keep_wave(); self.wave_known = true; self.ear = None; self.share_curve(&uri); },
                 Event::Pictured(uri, parts, wave) => {
                     self.store.keep("parts", &uri, &parts); self.store.keep_bytes("waves", &uri, &wave);
-                    if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { (self.parts_known, self.wave_known, self.ear) = (true, true, None); *self.state.wave.lock().unwrap() = wave; self.state.parts = parts; self.dirty = true; }
+                    if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { (self.parts_known, self.wave_known, self.ear) = (true, true, None); *self.state.wave.lock().unwrap() = wave; self.state.parts = parts; self.find_chorus(); self.dirty = true; }
                 }
                 Event::Curve(uri, curve) => self.curve_came(uri, curve),
                 Event::Idle => { self.asked -= 1; self.state.busy = self.asked > 0; self.set_timer(); }
@@ -996,7 +997,7 @@ impl App {
                 Event::Found(Ok(found)) => if found.words == self.state.typed(Field::Search).trim() { self.state.found = found; self.state.find_owned(); },
                 Event::Lyrics(uri, words) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) {
                     if let (Lyrics::Timed(lines), false) = (&words, self.parts_known) { self.state.parts.marks = cuts::by_lyrics(lines); }
-                    self.state.lyrics = words; self.state.side_scroll = 0.0; self.side_to = 0.0; self.find_under(); },
+                    self.state.lyrics = words; self.find_chorus(); self.state.side_scroll = 0.0; self.side_to = 0.0; self.find_under(); },
                 Event::Under(uri, under, refusal) => self.under_came(&uri, under, refusal),
                 Event::Named(_, Ok(track)) => if !track.name.is_empty() && self.state.now.track.as_ref().is_some_and(|t| t.uri == track.uri) { self.set_track(track); },
                 Event::Named(uri, Err(e)) => system::log(&format!("no name for {uri}: {e:?}")),
@@ -1442,6 +1443,7 @@ impl App {
         self.wave_known = listen::complete(&wave, 0);
         self.state.wave = listen::Wave::new(std::sync::Mutex::new(wave));
         self.state.parts = known.unwrap_or_default();
+        self.state.chorus = cuts::chorus(&[], &self.state.parts.loud);
         self.state.rough = vec![];
         if !self.wave_known || !self.parts_known { self.picture(&track); }
         self.state.cuts = self.store.read("cuts", &uri).unwrap_or_default();
@@ -1456,6 +1458,11 @@ impl App {
         self.order_rows();
         self.find_next();
         self.send(Command::GetQueue);
+    }
+
+    fn find_chorus(&mut self) {
+        let lines = match &self.state.lyrics { Lyrics::Timed(lines) => &lines[..], _ => &[] };
+        self.state.chorus = cuts::chorus(lines, &self.state.parts.loud);
     }
 
     /// Finds the picture of a song before it was heard: in its file, or with somebody who has heard it.

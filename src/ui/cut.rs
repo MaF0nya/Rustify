@@ -33,6 +33,8 @@ pub fn line(ui: &Ui, area: Rect, over: bool) {
     let color = if over { ui.text().mix(ui.accent(), ui.on(&Action::Slide(Bar::Progress))) } else { ui.text().fade(0.3) };
     let ends: Vec<u32> = s.parts.marks.iter().copied().filter(|m| *m < length).chain([length]).collect();
     let mut left = area.x;
+    // the chorus stands out: thicker, and what has played covers only its middle
+    if !over && let Some((from, to)) = s.chorus { d.fill(rect(x(from), area.y - 2.5, (x(to) - x(from)).max(3.0), area.h + 5.0), (area.h + 5.0) / 2.0, ui.accent().fade(0.75)); }
     for (n, end) in ends.iter().enumerate() {
         let right = x(*end) - if n + 1 < ends.len() { 1.0 } else { 0.0 };
         if right > left { d.fill(rect(left, area.y, right - left, area.h), (area.h / 2.0).min((right - left) / 2.0), color); }

@@ -510,7 +510,7 @@ pub struct State {
     pub spotify: bool, pub slow: bool, // the app of Spotify is on this computer; it was not connected for a minute
     pub install: Option<Install>, // the window is the one of the installation
     pub update: bool, pub ask_update: bool, pub news: (String, Vec<String>), // a new version lies ready; the question about it is open; its number and what is new in it
-    pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, pub rough: Vec<u8>, // of the song that plays
+    pub chorus: Option<(u32, u32)>, pub parts: Parts, pub cuts: Vec<crate::cuts::Cut>, pub cutter: Option<crate::cuts::Cutter>, pub wave: crate::listen::Wave, pub rough: Vec<u8>, // of the song that plays
     pub editing: Option<(String, String)>, // the file whose name and cover are being changed: its address and the cover
     pub sleep: Sleep,
     pub with: Option<String>, // the friend whose music is played here too
