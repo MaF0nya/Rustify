@@ -42,13 +42,14 @@ pub fn light(pixels: &[u8]) -> Option<Color> {
         let [b, g, r] = [0, 1, 2].map(|i| pixels[at + i] as f32);
         let (max, min) = (r.max(g).max(b), r.min(g).min(b));
         let strong = max - min;
-        for (sum, c) in all.iter_mut().zip([r, g, b]) { *sum += c; }
+        let (lit, dull) = (rise(max, 16.0, 48.0), (r + g + b) / 3.0); // the tint of an almost black pixel is not seen
+        for (sum, c) in all.iter_mut().zip([r, g, b]) { *sum += dull + (c - dull) * lit; }
         (seen, bright) = (seen + 1.0, bright + max);
-        if strong < 1.0 { continue; }
+        if strong < 1.0 || lit == 0.0 { continue; }
         let hue = if max == r { ((g - b) / strong).rem_euclid(6.0) } else if max == g { (b - r) / strong + 2.0 } else { (r - g) / strong + 4.0 };
         let sum = &mut hues[(hue / 6.0 * HUES as f32 + 0.5) as usize % HUES]; // pure red is in the middle of the first one
-        let weight = strong * strong / max;
-        for (sum, v) in sum.iter_mut().zip([r * weight, g * weight, b * weight, weight, max * ((strong / max - 0.2) / 0.3).clamp(0.0, 1.0)]) { *sum += v; }
+        let weight = strong * strong / max * lit;
+        for (sum, v) in sum.iter_mut().zip([r * weight, g * weight, b * weight, weight, max * lit * ((strong / max - 0.2) / 0.3).clamp(0.0, 1.0)]) { *sum += v; }
     } }
     // the ones beside a hue help it to win, but do not change its colour
     let beside = |n: usize| [hues[(n + HUES - 1) % HUES], hues[(n + 1) % HUES]];
@@ -129,6 +130,15 @@ unsafe fn fit(imaging: &IWICImagingFactory, source: &IWICBitmapSource, piece: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hue_that_no_eye_sees_gives_no_colour() {
+        // an almost black cover whose shadows lean to yellow
+        let cover: Vec<u8> = (0..100 * 100).flat_map(|n| { let [b, g, r] = if n % 2 == 0 { [5, 7, 7] } else { [2, 3, 3] }; [b, g, r, 255] }).collect();
+        let light = light(&cover).unwrap();
+        let [r, g, b] = light.0;
+        assert!(r.abs_diff(g) < 8 && g.abs_diff(b) < 8 && light.1 < 0.7, "{r} {g} {b} {}", light.1);
+    }
 
     #[test]
     fn the_light_has_the_colour_of_the_cover() {

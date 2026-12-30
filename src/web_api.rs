@@ -421,7 +421,7 @@ impl WebApi {
         // of the lists that Spotify has made itself it refuses either everything or only the songs
         match self.playlist(uri, id, old, me) {
             // the songs of another day are better than none
-            Err(error @ ApiError::Http(403 | 404, _)) => self.made(uri, old).or_else(|| old.filter(|l| !l.tracks.is_empty()).cloned()).ok_or(error),
+            Err(error @ ApiError::Http(403 | 404, _)) => self.made(uri, old).or_else(|| old.filter(|l| mixes::is_made(uri) && !l.tracks.is_empty()).cloned()).ok_or(error),
             list => list,
         }
     }

@@ -1582,7 +1582,7 @@ impl App {
         }
         self.begin = if self.state.away.is_none() { ms } else { 0 };
         let songs: Vec<String> = match (&uri, self.state.lists.get(&context)) {
-            (Some(uri), Some(list)) if mixes::is_shown_otherwise(&context) => std::iter::once(uri).chain(list.tracks.iter().map(|t| &t.uri).skip_while(|u| *u != uri).skip(1)).cloned().collect(),
+            (Some(uri), Some(list)) if mixes::is_shown_otherwise(&context) => std::iter::once(uri).chain(list.tracks.iter().map(|t| &t.uri).skip_while(|u| *u != uri).skip(1).filter(|u| !self.state.avoided(&list.uri, u))).cloned().collect(),
             _ => uri.iter().cloned().collect(),
         };
         self.play(move |api, device| match &uri { Some(_) if context.is_empty() || mixes::is_shown_otherwise(&context) => api.play_tracks(&songs, ms, device), uri => api.play(&context, uri.as_deref(), ms, device) });
@@ -1722,7 +1722,7 @@ impl App {
         let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
         let good: Vec<&Track> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t)).collect();
         // the lists that Spotify itself has made come without their songs: such a one is started as a whole
-        if good.is_empty() && (list.kind != "Плейлист" || uri == LIKED) { return self.say(tr!("Здесь пока нечего играть", "Nothing to play here yet")); }
+        if good.is_empty() && (list.kind != "Плейлист" || uri == LIKED || uri == FINDS) { return self.say(tr!("Здесь пока нечего играть", "Nothing to play here yet")); }
         // by chance, but not the same one again
         let other: Vec<&Track> = good.iter().copied().filter(|t| self.state.now.track.as_ref().is_none_or(|now| now.uri != t.uri)).collect();
         let good = if (self.state.now.shuffle || uri.starts_with(mixes::MIX)) && !other.is_empty() { other } else { good };

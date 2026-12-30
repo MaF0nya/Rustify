@@ -11,7 +11,7 @@ impl App {
         self.count_up();
         if here && !track.name.is_empty() {
             self.spell = Some(Spell::new(track, at));
-            self.finding = self.playing_list().is_some_and(|(list, _)| list.uri != FINDS && crate::mixes::is_shown_otherwise(&list.uri));
+            self.finding = self.playing_list().is_some_and(|(list, _)| list.uri != FINDS && crate::mixes::is_shown_otherwise(&list.uri) && list.tracks.iter().any(|t| t.uri == track.uri));
         }
     }
     /// The song is over, or the program ends.
@@ -20,7 +20,7 @@ impl App {
         stats::add(&self.store.folder, &entry);
         if self.finding && liked_it(entry.track.ms, entry.ms, stats::plays(&entry.track.uri)) {
             self.load_liked();
-            self.state.find(&mut self.finds, &entry.track, &crate::own::date(entry.at));
+            if !self.liked.as_ref().and_then(|l| l.1.as_ref()).is_some_and(|all| all.contains(&entry.track.uri)) { self.state.find(&mut self.finds, &entry.track, &crate::own::date(entry.at)); }
             self.keep_finds();
         }
         if self.state.page == Page::Profile { self.sum_up(); }
