@@ -114,16 +114,19 @@ pub fn chorus(lines: &[Line], loud: &[u8]) -> Option<(u32, u32)> {
     // "DYNASTYYY!" is sung again as "dynasty": letters that are drawn out count once
     let plain = |l: &Line| { let mut text: Vec<char> = l.text().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect(); text.dedup(); text };
     let texts: Vec<Vec<char>> = lines.iter().map(plain).collect();
-    let times: Vec<usize> = texts.iter().map(|t| if t.is_empty() { 0 } else { texts.iter().filter(|o| *o == t).count() }).collect();
+    // in how many places of the song a line is sung: again and again in a row is one place
+    let times: Vec<usize> = texts.iter().map(|t| if t.is_empty() { 0 } else { (0..texts.len()).filter(|n| texts[*n] == *t && (*n == 0 || texts[n - 1] != *t)).count() }).collect();
     let volume = |from: u32, to: u32| { let part = loud.get((from / 1000) as usize..(to.div_ceil(1000) as usize).min(loud.len())).unwrap_or(&[]); if part.is_empty() { 1.0 } else { part.iter().map(|l| *l as f32).sum::<f32>() / part.len() as f32 } };
     let mut best: Option<(f32, u32, u32)> = None;
     let mut i = 0;
     while i < lines.len() {
         if times[i] < 2 { i += 1; continue; }
-        let (from, mut to, mut sung, mut n) = (lines[i].from, lines[i].to, 0, 0);
-        while i < lines.len() && times[i] > 1 && lines[i].from <= to + 4000 && lines[i].from < from + 30_000 { (to, sung, n, i) = (lines[i].to, sung + times[i], n + 1, i + 1); }
-        // a single line is less of a chorus than a few together
-        let score = sung as f32 / n as f32 * volume(from, to).powi(2) * if n > 1 { 1.5 } else { 1.0 };
+        let (first, from, mut to, mut sung) = (i, lines[i].from, lines[i].to, 0);
+        while i < lines.len() && times[i] > 1 && lines[i].from <= to + 4000 && lines[i].from < from + 30_000 {
+            if !texts[first..i].contains(&texts[i]) { sung += times[i]; } // each line of the stretch once
+            (to, i) = (lines[i].to, i + 1);
+        }
+        let score = sung as f32 * volume(from, to).powi(2);
         to = to.min(from + 30_000);
         if to >= from + 4000 && best.is_none_or(|b| score > b.0 * 1.05) { best = Some((score, from, to)); }
     }
@@ -146,6 +149,9 @@ mod tests {
         let mut loud = vec![100u8; 80];
         for s in [20, 21, 22, 23, 24, 25, 50, 51, 52, 53, 54, 55] { loud[s] = 220; }
         assert_eq!(chorus(&lines, &loud), Some((20_000, 26_000)));
+        // the name sung over and over at the end is not the chorus: more lines that come back elsewhere are
+        let outro = [line(10, "trash bag"), line(13, "throw them away"), line(16, "flies are buzzing"), line(40, "verse"), line(60, "trash bag"), line(63, "throw them away"), line(66, "flies are buzzing"), line(90, "trash bag"), line(93, "trash bag"), line(96, "trash bag"), line(99, "trash bag")];
+        assert_eq!(chorus(&outro, &[]), Some((10_000, 19_000)));
         // without words: the loudest stretch, but only if it stands out
         let mut loud = vec![100u8; 120];
         loud[60..75].fill(200);
