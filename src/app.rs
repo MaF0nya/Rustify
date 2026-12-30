@@ -1511,7 +1511,8 @@ impl App {
     fn next_mix(&self) -> Option<String> {
         let now = self.state.now.track.as_ref().filter(|t| !t.uri.starts_with("spotify:episode:"))?;
         let artist = std::iter::once(now).chain(self.trail.iter().rev()).find_map(|t| t.artists.first()?.uri.strip_prefix("spotify:artist:"))?;
-        Some(format!("{}{artist}", mixes::MIX))
+        // after the new songs of this very mix it is not started once more, with the old ones
+        Some(format!("{}{artist}", mixes::MIX)).filter(|mix| *mix != self.state.avoid.0)
     }
     /// The mix that follows, if Soloist has stopped because the last song is over.
     fn after_the_end(&self) -> Option<String> {
