@@ -786,6 +786,12 @@ impl App {
             }
             return;
         }
+        // the new songs of a mix are over: Spotify may hold the whole of it and would go on with the old ones
+        if track.ms > 0 && left < self.flow + 300 && self.state.now.playing && self.playing_list().is_some_and(|(list, _)| list.uri == self.state.avoid.0) && self.order_over() {
+            self.send(Command::Pause);
+            self.stop_clock();
+            return self.say(tr!("Новое здесь кончилось", "No more new songs here"));
+        }
         if track.ms > 0 && left < self.flow + 7000 && self.state.now.repeat != Repeat::Track && self.ours.is_none() && self.queued_by_user().is_none() && let Some(next) = self.next_ours() {
             if !next.local { return self.queue_ours(&next.uri); }
             // a file follows: the song fades out before Spotify can let its own next one flow in
@@ -1509,9 +1515,10 @@ impl App {
     /// The song at the head of the queue, if the user has put it there.
     fn queued_by_user(&self) -> Option<&Track> { self.state.queue.iter().find(|q| q.1 && Some(&q.0.uri) != self.stale.as_ref()).map(|q| &q.0).filter(|t| Some(&t.uri) != self.ours.as_ref()) }
     /// The last song of the order that the client chooses itself plays, and a mix is to follow it.
-    fn ends_here(&self) -> bool {
+    fn ends_here(&self) -> bool { self.settings.autoplay && self.order_over() }
+    fn order_over(&self) -> bool {
         let now = &self.state.now;
-        self.settings.autoplay && now.repeat == Repeat::Off && self.state.away.is_none() && self.state.with.is_none() && !self.pair.led && self.state.line.is_empty() && self.queued_by_user().is_none()
+        now.repeat == Repeat::Off && self.state.away.is_none() && self.state.with.is_none() && !self.pair.led && self.state.line.is_empty() && self.queued_by_user().is_none()
             && self.playing_list().is_some_and(|(list, order)| self.state.orders(list, order) && list.tracks.iter().any(|t| t.uri == self.state.left_at) && self.state.in_order(list, order, false, 1).is_empty())
     }
     /// The mix by the artist of the song that plays, or of the one before if that is a file; none after an episode.
@@ -1519,7 +1526,7 @@ impl App {
         let now = self.state.now.track.as_ref().filter(|t| !t.uri.starts_with("spotify:episode:"))?;
         let artist = std::iter::once(now).chain(self.trail.iter().rev()).find_map(|t| t.artists.first()?.uri.strip_prefix("spotify:artist:"))?;
         // after the new songs of this very mix it is not started once more, with the old ones
-        Some(format!("{}{artist}", mixes::MIX)).filter(|mix| *mix != self.state.avoid.0)
+        Some(format!("{}{artist}", mixes::MIX)).filter(|mix| !(*mix == self.state.avoid.0 && self.playing_list().is_some_and(|(list, _)| list.uri == *mix)))
     }
     /// The mix that follows, if Soloist has stopped because the last song is over.
     fn after_the_end(&self) -> Option<String> {

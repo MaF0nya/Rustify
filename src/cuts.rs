@@ -114,9 +114,11 @@ pub fn by_sound(wave: &[u8]) -> Option<(u32, u32)> {
     const SECOND: usize = (1000 / crate::listen::FINE) as usize;
     const LONG: usize = 15;
     // the silence after the end is no part of the song
+    let full = wave.len();
     let wave = &wave[..wave.iter().rposition(|l| *l > 1).map_or(0, |last| last + 1)];
     let n = wave.len() / SECOND;
-    if n < 3 * LONG || wave.iter().filter(|l| **l <= 1).count() * 100 > wave.len() * 15 { return None; } // not all of it is known, or nothing was heard
+    // not while the song is heard for the first time, and nothing that is as long as a film has one such place
+    if n < 3 * LONG || n > 15 * 60 || wave.len() * 100 < full * 85 || wave.iter().filter(|l| **l <= 1).count() * 100 > wave.len() * 15 { return None; } // not all of it is known, or nothing was heard
     // of every second: how strongly each beat is in it, how loud it is, how much that moves, and how quiet it gets
     let mut seen: Vec<[f32; 35]> = wave.chunks_exact(SECOND).map(|second| {
         let mut rise = [0f32; SECOND];
@@ -228,6 +230,7 @@ mod tests {
         let (from, to) = by_sound(&song).unwrap();
         assert!(to - from == 15_000 && [30_000u32, 80_000].iter().any(|at| from.abs_diff(*at) <= 3000), "{from}");
         assert_eq!((by_sound(&[0; 24_000]), by_sound(&[1; 24_000])), (None, None));
+        assert_eq!(by_sound(&[&song[..song.len() / 2], &vec![0; song.len() / 2]].concat()), None);
     }
 
     #[test]
