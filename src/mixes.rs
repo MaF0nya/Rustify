@@ -11,7 +11,7 @@ pub const NEW: &str = "rustify:mix:new";
 pub fn is_made(uri: &str) -> bool { ["spotify:playlist:37i9dQZF1E", "spotify:playlist:37i9dQZEVX"].iter().any(|start| uri.starts_with(start)) }
 
 /// Whether the order that is shown is not the one that Spotify would play: its mixes are read from another place, there they have an older order and some other songs.
-pub fn is_shown_otherwise(uri: &str) -> bool { uri.starts_with(MIX) || is_made(uri) }
+pub fn is_shown_otherwise(uri: &str) -> bool { uri.starts_with(MIX) || uri == crate::model::FINDS || is_made(uri) }
 
 /// The ones that Spotify's home page offers, in the order in which they are shown here: the daily mixes, daylist, Discover Weekly and Release Radar, the repeated songs, the moods, the genres.
 const OFFERED: [&str; 6] = ["37i9dQZF1E3", "37i9dQZF1EP", "37i9dQZEVX", "37i9dQZF1Ep", "37i9dQZF1EV", "37i9dQZF1EQ"];

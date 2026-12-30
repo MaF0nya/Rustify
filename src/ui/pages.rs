@@ -137,6 +137,7 @@ pub fn home(ui: &Ui) {
         f.head_with(tr!("Плейлисты", "Playlists"), tr!("Новый плейлист", "New playlist"), Action::NewPlaylist(vec![]));
         let mut cards = vec![Card { uri: LIKED.into(), name: tr!("Любимые треки", "Liked Songs").into(), below: ui.s.me.name.clone(), ..Default::default() }];
         if let Some(own) = ui.s.lists.get(crate::own::OWN).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: own.uri.clone(), name: own.title().into(), below: tracks(own.total), cover: own.cover.clone(), ..Default::default() }); }
+        if let Some(finds) = ui.s.lists.get(FINDS).filter(|l| !l.tracks.is_empty()) { cards.push(Card { uri: finds.uri.clone(), name: finds.title().into(), below: tracks(finds.total), cover: finds.cover.clone(), ..Default::default() }); }
         cards.extend(ui.s.cards.iter().cloned());
         f.cards(&cards, 156.0);
         if shelves.closed { closed(f); }

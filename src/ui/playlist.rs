@@ -270,7 +270,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
     }
     ui.button("shuffle24", (162.97, line), 24.0, 36.0, if ui.s.now.shuffle { ui.accent() } else { ui.dim() }, Action::Shuffle);
     if ui.s.now.shuffle { d.circle((162.97, line + 17.6), 2.0, ui.accent()); }
-    let own = list.uri == crate::own::OWN;
+    let own = list.uri == crate::own::OWN || list.uri == FINDS;
     if !own { // these two are about Spotify
         let kept = list.tracks.iter().filter(|t| ui.s.cached.contains(&t.uri)).count() * 2 > list.tracks.len();
         ui.button("downloaded24", (203.14, line), 24.0, 36.0, if kept { ui.accent() } else { ui.dim().fade(0.5) }, Action::ListArrow);

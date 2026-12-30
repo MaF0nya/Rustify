@@ -9,12 +9,20 @@ impl App {
         let here = self.state.now.playing && self.state.away.is_none() && self.start_uri.is_none() && (self.active || self.file.is_some());
         if self.spell.as_mut().is_some_and(|s| s.goes(&track.uri, at, here)) { return; }
         self.count_up();
-        if here && !track.name.is_empty() { self.spell = Some(Spell::new(track, at)); }
+        if here && !track.name.is_empty() {
+            self.spell = Some(Spell::new(track, at));
+            self.finding = self.playing_list().is_some_and(|(list, _)| list.uri != FINDS && crate::mixes::is_shown_otherwise(&list.uri));
+        }
     }
     /// The song is over, or the program ends.
     pub(super) fn count_up(&mut self) {
         let Some(entry) = self.spell.take().and_then(|s| s.entry()) else { return };
         stats::add(&self.store.folder, &entry);
+        if self.finding && liked_it(entry.track.ms, entry.ms, stats::plays(&entry.track.uri)) {
+            self.load_liked();
+            self.state.find(&mut self.finds, &entry.track, &crate::own::date(entry.at));
+            self.keep_finds();
+        }
         if self.state.page == Page::Profile { self.sum_up(); }
     }
     pub(super) fn sum_up(&self) {

@@ -45,12 +45,31 @@ pub struct List {
 
 impl List {
     /// The lists of the client itself are kept with Russian words and shown in the chosen language.
-    pub fn title(&self) -> &str { match self.uri.as_str() { LIKED => tr!("Любимые треки", "Liked Songs"), crate::own::OWN => tr!("Локальные треки", "Local tracks"), _ => &self.name } }
+    pub fn title(&self) -> &str { match self.uri.as_str() { LIKED => tr!("Любимые треки", "Liked Songs"), crate::own::OWN => tr!("Локальные треки", "Local tracks"), FINDS => tr!("Находки", "Finds"), _ => &self.name } }
     pub fn kind_words(&self) -> &str {
         if !crate::words::english() { return &self.kind; }
         match self.kind.as_str() { "Плейлист" => "Playlist", "Открытый плейлист" => "Public playlist", "Закрытый плейлист" => "Private playlist", "Альбом" => "Album", "Сингл" => "Single", "Сборник" => "Compilation", "Подкаст" => "Podcast", "Файлы с твоего диска" => "Files from your disk", kind => kind }
     }
 }
+
+/// New songs of the mixes that were heard to the end or once more: the user may want them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Finds { pub tracks: Vec<Track>, pub no: Vec<String> } // the newest first; what was taken out
+
+impl Finds {
+    pub fn list(&self) -> List {
+        let cover = self.tracks.first().map_or(String::new(), |t| t.cover.clone());
+        List { uri: FINDS.into(), name: "Находки".into(), kind: "Плейлист".into(), cover, total: self.tracks.len() as u32, tracks: self.tracks.clone(), ..Default::default() }
+    }
+    pub fn remove(&mut self, uri: &str) {
+        self.tracks.retain(|t| t.uri != uri);
+        self.no.push(uri.into());
+        if self.no.len() > 500 { self.no.remove(0); }
+    }
+}
+
+/// Whether a song that was heard for so long seems to please: to the end, or counted more than once.
+pub fn liked_it(length: u32, heard: u32, plays: u32) -> bool { length > 0 && (heard >= length / 10 * 9 || plays > 1 && heard >= length / 2) }
 
 /// What the user has done with a list. Spotify still answers with the old list for a second, so the
 /// change is made here at once, and the list without its snapshot is asked for a little later.
@@ -77,9 +96,10 @@ impl Change {
 }
 
 pub const LIKED: &str = "liked";
+pub const FINDS: &str = "rustify:finds";
 
 /// Whether Spotify can be asked to play this list. Others, as `spotify:webapi:…`, are only names for what plays just now.
-pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate::own::OWN || context.starts_with(crate::mixes::MIX) || ["playlist", "album", "artist", "show"].iter().any(|kind| context.starts_with(&format!("spotify:{kind}:"))) || context.ends_with(":collection") }
+pub fn can_start(context: &str) -> bool { context.is_empty() || context == crate::own::OWN || context == FINDS || context.starts_with(crate::mixes::MIX) || ["playlist", "album", "artist", "show"].iter().any(|kind| context.starts_with(&format!("spotify:{kind}:"))) || context.ends_with(":collection") }
 
 /// One thing that was opened or played from the search; a song is kept whole, so that it can be played again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -424,7 +444,7 @@ pub struct Menu { pub at: (f32, f32), pub items: Vec<Item> }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Back, Forward, Settings, Tab(Tab), Home, Account, Minimize, Maximize, Close,
-    PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, OnlyNew, Details,
+    PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, OnlyNew, Unfind(String), Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Normalize, Level(u8), Output(String), Exclusive, CacheSize(u16), Gapless, Autoplay, Autostart, Tray, Appear, CacheFolder, Quit, SignIn, SignOut, Dashboard,
@@ -528,6 +548,7 @@ impl State {
             Page::Home => tr!("Главная", "Home"), Page::Search => tr!("Поиск", "Search"), Page::Setup => tr!("Настройки", "Settings"), Page::Profile => tr!("Профиль", "Profile"),
             Page::List(uri) if uri == LIKED => tr!("Любимые треки", "Liked Songs"),
             Page::List(uri) if uri == crate::own::OWN => tr!("Локальные треки", "Local tracks"),
+            Page::List(uri) if uri == FINDS => tr!("Находки", "Finds"),
             Page::List(uri) => self.lists.get(uri).map(|l| l.title()).filter(|n| !n.is_empty()).unwrap_or_else(|| card(uri)),
             Page::Artist(uri) => self.artists.get(uri).map(|a| a.0.name.as_str()).filter(|n| !n.is_empty()).unwrap_or_else(|| card(uri)),
         }
@@ -562,6 +583,18 @@ impl State {
     pub fn had(&self, list: &List) -> HashSet<String> {
         let own = self.lists.values().filter(|l| l.uri == LIKED || l.mine && l.uri.contains(":playlist:")).flat_map(|l| &l.tracks);
         crate::order::owned(own, list.tracks.iter()).into_keys().collect()
+    }
+    /// Puts a new song of a mix among the finds.
+    pub fn find(&self, finds: &mut Finds, track: &Track, day: &str) {
+        if track.local || track.episode() || finds.no.contains(&track.uri) || finds.tracks.iter().any(|t| t.uri == track.uri) { return; }
+        finds.tracks.insert(0, Track { added_at: day.into(), ..track.clone() });
+        self.sift(finds);
+        finds.tracks.truncate(200);
+    }
+    /// What the user has meanwhile is no find any more.
+    pub fn sift(&self, finds: &mut Finds) {
+        let had = self.had(&finds.list());
+        finds.tracks.retain(|t| !had.contains(&t.uri));
     }
     /// Looks which songs of the page are in the user's own playlists already, also in another version. Not in these playlists themselves.
     pub fn find_owned(&mut self) {
@@ -785,6 +818,23 @@ mod tests {
         let ago = |date| ago(date, now, false);
         assert_eq!([ago("2026-12-23T16:38:00Z"), ago("2026-12-23T15:38:00Z"), ago("2026-12-21T10:00:00Z"), ago("2026-12-09T10:00:00Z"), ago("2026-12-16T10:00:00Z"), ago("2024-02-29T10:00:00Z")], ["только что", "1 час назад", "2 дня назад", "2 недели назад", "1 неделю назад", "29 февр. 2024 г."]);
         assert_eq!([ago("9"), ago(""), day("2024"), day("2024-05-03"), day("")], ["только что", "", "2024", "3 мая 2024 г.", ""]);
+    }
+
+    #[test]
+    fn what_was_heard_to_the_end_is_found() {
+        let t = |uri: &str| Track { uri: uri.into(), name: uri.into(), ms: 100_000, artists: vec![Named { name: "A".into(), uri: String::new() }], playable: true, ..Default::default() };
+        assert_eq!([liked_it(100_000, 95_000, 1), liked_it(100_000, 60_000, 2), liked_it(100_000, 60_000, 1), liked_it(100_000, 20_000, 9)], [true, true, false, false]);
+        let mut state = State::default();
+        state.lists.insert(LIKED.into(), List { uri: LIKED.into(), tracks: vec![t("liked")], ..Default::default() });
+        let mut finds = Finds::default();
+        for uri in ["a", "liked", "b", "a"] { state.find(&mut finds, &t(uri), "2026"); }
+        assert_eq!(finds.tracks.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["b", "a"], "the newest first, once each");
+        finds.remove("b");
+        state.find(&mut finds, &t("b"), "2026");
+        assert_eq!(finds.tracks.len(), 1, "what was taken out does not come back");
+        state.lists.insert("spotify:playlist:own".into(), List { uri: "spotify:playlist:own".into(), mine: true, tracks: vec![t("a")], ..Default::default() });
+        state.sift(&mut finds);
+        assert!(finds.tracks.is_empty(), "what is in a playlist now is no find any more");
     }
 
     #[test]

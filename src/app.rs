@@ -79,6 +79,7 @@ type Reply<T> = std::result::Result<T, ApiError>;
 
 pub struct App {
     spell: Option<crate::stats::Spell>, // the song that is being listened to
+    finds: Finds, finding: bool, // the new songs that seemed to please; whether the song that is listened to is one of a mix
     pair: together::Pair,
     worn_out: bool, // the translator has said that it is enough for today
     thumbs: Option<crate::thumbs::Thumbs>, pub button: u32, // the buttons on the taskbar; the message that the window has got its place there
@@ -126,7 +127,7 @@ impl App {
         state.mouse = (-1.0, -1.0);
         let device = std::fs::read_to_string(folder.join("soloist/data/.device_id")).unwrap_or_default().trim().to_string();
         let now = Instant::now();
-        let mut app = App { spell: None, pair: Default::default(), worn_out: false, thumbs: None, button: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarButtonCreated")) }, window, hidden: false, helping: false, beside: None, led: false, taskbar: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) }, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, row_told: None, rowing: false, row_wait: None, carrying: false, todo: false, ids: HashMap::new(), wanted_file: None, carried: None, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
+        let mut app = App { spell: None, finds: Default::default(), finding: false, pair: Default::default(), worn_out: false, thumbs: None, button: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarButtonCreated")) }, window, hidden: false, helping: false, beside: None, led: false, taskbar: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) }, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, row_told: None, rowing: false, row_wait: None, carrying: false, todo: false, ids: HashMap::new(), wanted_file: None, carried: None, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, revived: None, skipped: Default::default(), fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
             scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, sets: 0, ready: 0, flow: 0, changing: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), liked: None, file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
@@ -162,6 +163,8 @@ impl App {
         if let Some(me) = self.store.read("lists", "me") { self.state.me = me; }
         if let Some(cards) = self.store.read("lists", "cards") { self.state.cards = cards; self.own_lists(); }
         if let Some(shelves) = self.store.read("lists", "shelves") { self.state.shelves = shelves; }
+        self.finds = self.store.read("lists", "finds").unwrap_or_default();
+        self.state.lists.insert(FINDS.into(), self.finds.list());
         if let Some((track, context, ms)) = self.store.read::<(Track, String, u32)>("lists", "last") {
             self.know(&context);
             self.state.now.context = context;
@@ -858,7 +861,7 @@ impl App {
 
     fn refresh(&mut self, uri: &str) {
         let asked = self.edits.get(uri).map_or((0, 0), |e| (e.number, e.open));
-        if uri == OWN || asked.1 > 0 { return; } // what is told just now asks again by itself
+        if uri == OWN || uri == FINDS || asked.1 > 0 { return; } // what is told just now asks again by itself
         self.fetched.insert(uri.into(), Instant::now());
         let (uri, old, me) = (uri.to_string(), self.state.lists.get(uri).cloned(), self.state.me.uri.clone());
         let name = uri.clone();
@@ -1666,10 +1669,22 @@ impl App {
     }
 
     /// Starts a list: a random song with the shuffle, else the first one that is shown.
+    /// What the user has is asked for: the liked songs as they are kept.
+    pub(super) fn load_liked(&mut self) {
+        if !self.state.lists.contains_key(LIKED) && let Some(list) = self.store.read("lists", LIKED) { self.state.lists.insert(LIKED.into(), list); }
+    }
+
+    /// The finds changed: they are kept and their page shows them.
+    pub(super) fn keep_finds(&mut self) {
+        self.state.lists.insert(FINDS.into(), self.finds.list());
+        self.store.keep("lists", "finds", &self.finds);
+        if matches!(&self.state.page, Page::List(uri) if uri == FINDS) { self.state.chosen.clear(); self.order_rows(); }
+    }
+
     /// Plays of a list only the songs that the user does not have yet; once more: all of them again.
     fn play_new(&mut self, uri: &str) {
         if std::mem::take(&mut self.state.avoid).0 == uri { self.state.mix.clear(); return self.find_next(); }
-        if !self.state.lists.contains_key(LIKED) && let Some(list) = self.store.read("lists", LIKED) { self.state.lists.insert(LIKED.into(), list); }
+        self.load_liked();
         let Some(list) = self.state.lists.get(uri) else { return };
         let mut had = self.state.had(list);
         if let Some((_, Some(liked))) = &self.liked { had.extend(list.tracks.iter().filter(|t| liked.contains(&t.uri)).map(|t| t.uri.clone())); }
@@ -1821,6 +1836,12 @@ impl App {
         if page != Page::Search { self.state.add_to = None; }
         self.state.inputs.remove(&Field::Find);
         self.state.focus = None;
+        if page == Page::Home || matches!(&page, Page::List(uri) if uri == FINDS) && !self.finds.tracks.is_empty() {
+            self.load_liked();
+            let before = self.finds.tracks.len();
+            self.state.sift(&mut self.finds);
+            if self.finds.tracks.len() != before { self.keep_finds(); }
+        }
         if self.state.setup.waits.is_some() { self.rebind(None); }
         if page == Page::Setup { self.fill_setup(); }
         if page != Page::Profile { self.state.inputs.remove(&Field::Friend); }
@@ -2178,6 +2199,7 @@ impl App {
             items.retain(|i| !matches!(i.3, Action::Open(_)));
             items.insert(2, (tr!("Подкаст", "Podcast"), "artist16", false, Action::Open(track.album.uri.clone())));
         }
+        if self.state.list().is_some_and(|l| l.uri == FINDS) { items.push((tr!("Убрать из находок", "Remove from finds"), "trash16", false, Action::Unfind(track.uri.clone()))); }
         if track.local {
             items = if self.state.can_play(track) { vec![(tr!("В очередь", "Add to queue"), "addqueue16", false, Action::Enqueue(vec![track.uri.clone()])), (tr!("Название, артист и обложка", "Title, artist and cover"), "pencil16", false, Action::EditSong(track.uri.clone()))] } else { vec![(no_file(), "folder16", false, Action::Nothing)] };
             if own::is_own(&track.uri) && let Some(list) = self.state.list() { items.push((if list.uri == OWN { tr!("Убрать из локальных треков", "Remove from local tracks") } else { tr!("Убрать из этого плейлиста", "Remove from this playlist") }, "trash16", false, Action::RemoveTrack(list.uri.clone(), track.uri.clone()))); }
@@ -2360,6 +2382,7 @@ impl App {
             Action::PlayRow(n) => if self.state.track_at(n).zip(self.state.now.track.as_ref()).is_some_and(|(a, b)| a.uri == b.uri) { self.play_pause() } else { self.play_row(n) },
             Action::PlayList(uri) => if self.state.now.context == context_of(&uri, &self.state.me.uri) && self.state.now.track.is_some() { self.play_pause() } else { self.play_list(&uri) },
             Action::Mix => if let Page::List(uri) = self.state.page.clone() { self.state.now.shuffle = true; self.send(Command::Shuffle(true)); self.play_list(&uri); },
+            Action::Unfind(uri) => { self.finds.remove(&uri); self.keep_finds(); }
             Action::OnlyNew => if let Page::List(uri) = self.state.page.clone() { self.play_new(&uri) },
             Action::Previous => self.skip(true),
             Action::Next => self.skip(false),
