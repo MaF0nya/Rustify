@@ -175,6 +175,7 @@ impl App {
         if self.state.signed_in { self.account(); }
         let post = self.post.clone();
         self.state.setup.autoplay = self.settings.autoplay;
+        self.state.only_new = self.settings.only_new;
         self.sound = Some(Sound::start(self.folder.join("soloist"), self.settings.sound(), move |heard| post.send(Event::Sound(heard))));
         self.state.no_key = !crate::soloist::has_key(&self.folder.join("soloist"));
         self.state.first = self.state.no_key;
@@ -1531,6 +1532,7 @@ impl App {
     }
 
     fn find_next(&mut self) {
+        self.keep_new();
         if self.state.away.is_some() { // the other device has its own order
             self.state.upcoming = self.state.queue.clone();
             self.state.prev = self.trail.last().cloned();
@@ -1689,25 +1691,35 @@ impl App {
         if matches!(&self.state.page, Page::List(uri) if uri == FINDS) { self.state.chosen.clear(); self.order_rows(); }
     }
 
-    /// Plays of a list only the songs that the user does not have yet; once more: all of them again.
-    fn play_new(&mut self, uri: &str) {
-        if std::mem::take(&mut self.state.avoid).0 == uri { self.state.mix.clear(); return self.find_next(); }
+    /// The switch "only new" is remembered and holds for every mix. It does not interrupt what plays.
+    fn switch_new(&mut self, uri: &str) {
+        self.settings.only_new = !self.settings.only_new;
+        self.state.only_new = self.settings.only_new;
+        self.keep_settings();
+        self.state.avoid = Default::default();
+        self.state.mix.clear();
+        if self.settings.only_new && !self.state.now.playing && self.state.now.context != context_of(uri, &self.state.me.uri) { self.play_list(uri) } else { self.find_next() }
+    }
+
+    fn wants_new(&self, uri: &str) -> bool { self.settings.only_new && uri != FINDS && mixes::is_shown_otherwise(uri) }
+
+    /// What the user has of this list is passed over from now on.
+    fn avoid_had(&mut self, uri: &str) {
         self.load_liked();
         let Some(list) = self.state.lists.get(uri) else { return };
         let mut had = self.state.had(list);
         if let Some((_, Some(liked))) = &self.liked { had.extend(list.tracks.iter().filter(|t| liked.contains(&t.uri)).map(|t| t.uri.clone())); }
-        let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
-        let new: Vec<String> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t) && !had.contains(&t.uri)).map(|t| t.uri.clone()).collect();
-        if new.is_empty() { return self.say(tr!("Здесь всё уже у тебя", "You have all of these already")); }
-        let pick = new[if self.state.now.shuffle { sky::now_ms() as usize % new.len() } else { 0 }].clone();
         self.state.avoid = (uri.into(), had);
         self.state.mix.clear();
-        self.start(context_of(uri, &self.state.me.uri), Some(pick), 0);
-        self.find_next();
+    }
+
+    /// Also a mix that was started with a press on one of its songs, or before the client was closed.
+    fn keep_new(&mut self) {
+        let Some(uri) = self.playing_list().map(|l| l.0.uri.clone()) else { return };
+        if uri != self.state.avoid.0 && self.wants_new(&uri) { self.avoid_had(&uri); }
     }
 
     fn play_list(&mut self, uri: &str) {
-        self.state.avoid = Default::default();
         let context = context_of(uri, &self.state.me.uri);
         self.play_when = None;
         if uri.starts_with(mixes::MIX) && !self.state.lists.contains_key(uri) && let Some(list) = self.store.read("lists", uri) { self.state.lists.insert(uri.into(), list); }
@@ -1726,9 +1738,11 @@ impl App {
             self.play_when = Some(uri.into());
             return self.refresh(uri);
         }
+        if self.wants_new(uri) { self.avoid_had(uri); }
         let Some(list) = self.state.lists.get(uri) else { return self.start(context, None, 0) };
         let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
-        let good: Vec<&Track> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t)).collect();
+        let good: Vec<&Track> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t) && !self.state.avoided(uri, &t.uri)).collect();
+        if good.is_empty() && self.wants_new(uri) && !list.tracks.is_empty() { return self.say(tr!("Здесь всё уже у тебя", "You have all of these already")); }
         // the lists that Spotify itself has made come without their songs: such a one is started as a whole
         if good.is_empty() && (list.kind != "Плейлист" || uri == LIKED || uri == FINDS) { return self.say(tr!("Здесь пока нечего играть", "Nothing to play here yet")); }
         // by chance, but not the same one again
@@ -2391,7 +2405,7 @@ impl App {
             Action::PlayList(uri) => if self.state.now.context == context_of(&uri, &self.state.me.uri) && self.state.now.track.is_some() { self.play_pause() } else { self.play_list(&uri) },
             Action::Mix => if let Page::List(uri) = self.state.page.clone() { self.state.now.shuffle = true; self.send(Command::Shuffle(true)); self.play_list(&uri); },
             Action::Unfind(uri) => { self.finds.remove(&uri); self.keep_finds(); }
-            Action::OnlyNew => if let Page::List(uri) = self.state.page.clone() { self.play_new(&uri) },
+            Action::OnlyNew => if let Page::List(uri) = self.state.page.clone() { self.switch_new(&uri) },
             Action::Previous => self.skip(true),
             Action::Next => self.skip(false),
             Action::Before => if self.state.away.is_some() { self.skip_there(true) } else if self.demo.is_some() { self.skip(true) } else if let Some(track) = self.state.prev.clone() { self.start(self.state.now.context.clone(), Some(track.uri), 0) },

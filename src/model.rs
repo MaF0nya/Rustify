@@ -492,7 +492,7 @@ pub struct State {
     // away: another device plays what is shown; its name, empty until it is known
     pub line: Vec<Track>, // what the user has put in between here
     pub mix: Vec<String>, pub mix_of: (String, bool), // another order of the list that plays, by chance or by hand; of which list, and whether by chance
-    pub avoid: (String, HashSet<String>), // only what is new plays: of which list, and which of its songs are passed over
+    pub only_new: bool, pub avoid: (String, HashSet<String>), // only what is new plays: whether that is switched on, of which list, and which of its songs are passed over
     pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
     pub owned: HashMap<String, Option<Vec<String>>>, // songs of the page that the user's playlists have: the same version, or which others
     pub carry: Option<Carry>, pub finder: Option<Finder>,

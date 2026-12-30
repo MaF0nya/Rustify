@@ -307,7 +307,7 @@ fn header(ui: &Ui, list: &List, y: f32) {
         if own || match &action { Action::Keep(_) => !foreign, Action::Older(_) => !older, Action::Mix => show, Action::OnlyNew => !crate::mixes::is_shown_otherwise(&list.uri), _ => !list.mine } { continue; }
         let wide = 36.0 + d.width(words, BODY_BOLD) + 16.0;
         let chip = rect(x, row.y, wide, row.h);
-        d.fill(chip, 16.0, if action == Action::OnlyNew && ui.s.avoid.0 == list.uri { ui.accent().fade(0.35) } else { ui.text().fade(0.1) });
+        d.fill(chip, 16.0, if action == Action::OnlyNew && ui.s.only_new { ui.accent().fade(0.35) } else { ui.text().fade(0.1) });
         ui.glass(chip, 16.0, &action);
         d.icon(icon, (x + 19.6, chip.center().1), 16.0, if icon == "saved16" { ui.accent() } else { ui.text() });
         d.text(words, BODY_BOLD, rect(x + 35.9, chip.y, wide, chip.h), ui.text());
