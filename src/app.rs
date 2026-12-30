@@ -90,7 +90,8 @@ pub struct App {
     folder: PathBuf, store: Store, pub settings: Settings, api: Arc<WebApi>, sound: Option<Sound>, device: String, active: bool,
     /// the last song that was gone past, and how many in a row
     skipped: (String, u32), asked: usize, fetched: HashMap<String, Instant>, disc: Disc, lights: HashMap<String, Color>, light: Option<Color>, late: Option<(String, Instant)>, unseen: bool, side_height: f32, page_height: f32, bars: Option<((f32, f32), Rect)>, seen: Option<Seen>, toward: f32, backward: bool,
-    scroll_to: f32, side_to: f32, frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
+    scroll_to: f32, side_to: f32, glides: [(f32, f32); 2], // of the page and the column at its side: the speed, and the place it was left at
+    frame: Instant, touched: Option<Instant>, glowing: bool, second: u32,
     pressed: Option<Action>, drag: Option<Bar>, ours: Option<String>, stale: Option<String>, next_waits: bool, start_uri: Option<String>, started: Instant, begin: u32, ignored: Option<Box<Playback>>, last_kept: Instant, loud: Instant,
     full: Option<window::Stand>, before_mini: Option<window::Stand>, mute: Option<u8>, still: Option<Instant>, measured: Instant, frozen: Option<(Position, Position)>, waits: bool, revived: Option<Instant>, resume: Option<(String, u32)>, sets: u32, ready: u32, /* how often Soloist was started anew for a setting, and how often that is done */ flow: u32, changing: Option<crate::account::Follow>, // what is being written for the account and is not in its file yet // how long the songs flow into each other, as it is set in the account
     panel: Option<Panel>, discord: Discord, offline: bool, gave_up: bool, changed: Vec<String>, liked_name: String, liked: Option<(Instant, Option<HashSet<String>>)>,
@@ -129,7 +130,7 @@ impl App {
         let now = Instant::now();
         let mut app = App { spell: None, finds: Default::default(), finding: false, pair: Default::default(), worn_out: false, thumbs: None, button: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarButtonCreated")) }, window, hidden: false, helping: false, beside: None, led: false, taskbar: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) }, assets, layers, theme: Theme { stars: !std::env::args().any(|a| a == "--no-stars"), ..Theme::default() }, state, zoom: ui::ZOOM, dirty: true, inbox, post, files: Pool::new(6, true), net: Pool::new(3, false), writer: Pool::new(1, false), sharing: None, showing: false, row_told: None, rowing: false, row_wait: None, carrying: false, todo: false, ids: HashMap::new(), wanted_file: None, carried: None, elsewhere: None, social: Pool::new(1, false), friends_key: String::new(), told: None, telling: false, watching: None, edits: HashMap::new(), player: Pool::new(1, false), wish: Arc::default(), louder: Arc::default(), left: vec![], checks: Arc::default(), checked: now, sure: None, begun: false, play_when: None, taken: String::new(), agent: crate::web_api::agent(), demo: picture,
             folder, store, settings, api, sound: None, device, active: false, asked: 0, revived: None, skipped: Default::default(), fetched: HashMap::new(), disc: Disc::default(), lights: HashMap::new(), light: None, late: None, unseen: false, side_height: 0.0, page_height: 0.0, bars: None, seen: None, toward: 1.0, backward: false,
-            scroll_to: 0.0, side_to: 0.0, frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, sets: 0, ready: 0, flow: 0, changing: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), liked: None, file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
+            scroll_to: 0.0, side_to: 0.0, glides: [(0.0, 0.0); 2], frame: now, touched: None, glowing: false, second: 0, pressed: None, drag: None, ours: None, stale: None, next_waits: false, start_uri: None, started: now, begin: 0, ignored: None, last_kept: now, loud: now, full: None, before_mini: None, mute: None, still: None, measured: now, frozen: None, waits: false, resume: None, sets: 0, ready: 0, flow: 0, changing: None, panel: None, discord: Discord::default(), offline: false, gave_up: false, changed: vec![], liked_name: String::new(), liked: None, file: None, file_number: 0, faded: false, glass: Default::default(), gleam: false, fields: vec![], selecting: false, doubled: None, caret: None, in_front: false, before: None, trial: None, grab: None, grip: None, marked: None, ear: None, parts_known: false, wave_known: false, trail: vec![], own: Own::default(),
             below: (0, 0), over: false, view: (false, false), awake: false, fade: None, past: vec![], anchor: None, held: None, done: vec![], pending: None, pulse: None, looked: None };
         app.side_to = app.state.side_scroll;
         let folder = app.store.folder.clone();
@@ -486,9 +487,14 @@ impl App {
         let mate = ui::front::mate(&self.state).map(|f| f.id.clone());
         let push = self.pushing() * time;
         if push != 0.0 { self.scroll_to += push; }
-        for (at, to, end) in [(&mut self.state.scroll, &mut self.scroll_to, ends.0), (&mut self.state.side_scroll, &mut self.side_to, ends.1)] {
+        let [page_glide, side_glide] = &mut self.glides;
+        for (at, to, end, glide) in [(&mut self.state.scroll, &mut self.scroll_to, ends.0, page_glide), (&mut self.state.side_scroll, &mut self.side_to, ends.1, side_glide)] {
             *to = to.clamp(0.0, end);
-            *at = if (*to - *at).abs() < 0.3 { *to } else { *at + (*to - *at) * part };
+            if *at != glide.1 { glide.0 = 0.0; } // it was put elsewhere: it starts from rest
+            (*at, glide.0) = crate::model::glide(*at, glide.0, *to, time);
+            *at = at.clamp(0.0, end);
+            if (*to - *at).abs() < 0.3 && glide.0.abs() < 8.0 { (*at, glide.0) = (*to, 0.0); }
+            glide.1 = *at;
         }
         self.over |= ui::front::away(&self.state) != away;
         let under = ui::under(&self.state);

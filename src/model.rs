@@ -68,6 +68,14 @@ impl Finds {
     }
 }
 
+/// Where a page and its speed are after `time` seconds on the way to `to`: like a spring that does not swing, so it starts and stops softly.
+pub fn glide(at: f32, speed: f32, to: f32, time: f32) -> (f32, f32) {
+    const STIFF: f32 = 20.0; // the way takes about a third of a second
+    let (far, fade) = (at - to, (-STIFF * time).exp());
+    let pull = speed + STIFF * far;
+    (to + (far + pull * time) * fade, (speed - STIFF * pull * time) * fade)
+}
+
 /// Whether a song that was heard for so long seems to please: to the end, or counted more than once.
 pub fn liked_it(length: u32, heard: u32, plays: u32) -> bool { length > 0 && (heard >= length / 10 * 9 || plays > 1 && heard >= length / 2) }
 
@@ -835,6 +843,18 @@ mod tests {
         state.lists.insert("spotify:playlist:own".into(), List { uri: "spotify:playlist:own".into(), mine: true, tracks: vec![t("a")], ..Default::default() });
         state.sift(&mut finds);
         assert!(finds.tracks.is_empty(), "what is in a playlist now is no find any more");
+    }
+
+    #[test]
+    fn a_page_glides_softly_to_its_place() {
+        // from rest it gathers speed, never goes past the place and arrives within half a second
+        let (mut at, mut speed, mut steps) = (0.0, 0.0, vec![]);
+        for _ in 0..60 { let was = at; (at, speed) = glide(at, speed, 100.0, 1.0 / 120.0); steps.push(at - was); assert!(at <= 100.0 && at >= was, "{at}"); }
+        assert!(steps[1] > steps[0] && steps[0] < 1.5 && at > 99.5 && speed < 20.0, "{:?} {at} {speed}", &steps[..3]);
+        // the same way with fewer pictures
+        let (mut few, mut its) = (0.0, 0.0);
+        for _ in 0..15 { (few, its) = glide(few, its, 100.0, 1.0 / 30.0); }
+        assert!((few - at).abs() < 0.01, "{few} {at}");
     }
 
     #[test]
