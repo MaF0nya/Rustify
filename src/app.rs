@@ -910,7 +910,7 @@ impl App {
                     self.find_chorus();
                     if whole { self.share_curve(&uri); }
                 },
-                Event::Heard(uri) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.keep_wave(); self.wave_known = true; self.ear = None; self.share_curve(&uri); },
+                Event::Heard(uri) => if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { self.keep_wave(); self.wave_known = true; self.ear = None; self.find_chorus(); self.share_curve(&uri); },
                 Event::Pictured(uri, parts, wave) => {
                     self.store.keep("parts", &uri, &parts); self.store.keep_bytes("waves", &uri, &wave);
                     if self.state.now.track.as_ref().is_some_and(|t| t.uri == uri) { (self.parts_known, self.wave_known, self.ear) = (true, true, None); *self.state.wave.lock().unwrap() = wave; self.state.parts = parts; self.find_chorus(); self.dirty = true; }
@@ -1450,7 +1450,7 @@ impl App {
         self.wave_known = listen::complete(&wave, 0);
         self.state.wave = listen::Wave::new(std::sync::Mutex::new(wave));
         self.state.parts = known.unwrap_or_default();
-        self.state.chorus = cuts::chorus(&[], &self.state.parts.loud);
+        self.find_chorus();
         self.state.rough = vec![];
         if !self.wave_known || !self.parts_known { self.picture(&track); }
         self.state.cuts = self.store.read("cuts", &uri).unwrap_or_default();
@@ -1469,7 +1469,7 @@ impl App {
 
     fn find_chorus(&mut self) {
         let lines = match &self.state.lyrics { Lyrics::Timed(lines) => &lines[..], _ => &[] };
-        self.state.chorus = cuts::chorus(lines, &self.state.parts.loud);
+        self.state.chorus = cuts::chorus(lines, &self.state.parts.loud, &self.state.wave.lock().unwrap());
     }
 
     /// Finds the picture of a song before it was heard: in its file, or with somebody who has heard it.

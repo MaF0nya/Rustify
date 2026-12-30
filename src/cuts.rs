@@ -109,8 +109,67 @@ pub fn by_lyrics(lines: &[Line]) -> Vec<u32> {
     marks
 }
 
-/// The stretch of a song that one knows it by: lines that are sung again, of these the loudest. Without such lines the loudest seconds, if they stand out.
-pub fn chorus(lines: &[Line], loud: &[u8]) -> Option<(u32, u32)> {
+/// The same by the sound alone, from the fine curve of its loudness: the 15 seconds that are loud and whose rhythm comes back elsewhere.
+pub fn by_sound(wave: &[u8]) -> Option<(u32, u32)> {
+    const SECOND: usize = (1000 / crate::listen::FINE) as usize;
+    const LONG: usize = 15;
+    // the silence after the end is no part of the song
+    let wave = &wave[..wave.iter().rposition(|l| *l > 1).map_or(0, |last| last + 1)];
+    let n = wave.len() / SECOND;
+    if n < 3 * LONG || wave.iter().filter(|l| **l <= 1).count() * 100 > wave.len() * 15 { return None; } // not all of it is known, or nothing was heard
+    // of every second: how strongly each beat is in it, how loud it is, how much that moves, and how quiet it gets
+    let mut seen: Vec<[f32; 35]> = wave.chunks_exact(SECOND).map(|second| {
+        let mut rise = [0f32; SECOND];
+        for i in 1..SECOND { rise[i] = second[i].saturating_sub(second[i - 1]) as f32; }
+        let mean = rise.iter().sum::<f32>() / SECOND as f32;
+        let mut about = [0f32; 35];
+        for (beat, strength) in about[..32].iter_mut().enumerate() {
+            let turn = std::f32::consts::TAU * (beat + 1) as f32 / SECOND as f32;
+            let (x, y) = rise.iter().enumerate().fold((0.0, 0.0), |(x, y), (i, v)| { let (sin, cos) = (turn * i as f32).sin_cos(); (x + (v - mean) * cos, y + (v - mean) * sin) });
+            *strength = f32::hypot(x, y);
+        }
+        let size = about[..32].iter().map(|v| v * v).sum::<f32>().sqrt() + 1e-9;
+        for v in &mut about[..32] { *v /= size; }
+        let level = second.iter().map(|l| *l as f32).sum::<f32>() / SECOND as f32;
+        let mut sorted: [u8; SECOND] = second.try_into().unwrap_or([0; SECOND]);
+        sorted.sort_unstable();
+        (about[32], about[33], about[34]) = (level / 64.0, (second.iter().map(|l| (*l as f32 - level).powi(2)).sum::<f32>() / SECOND as f32).sqrt() / 32.0, sorted[SECOND / 10] as f32 / 64.0);
+        about
+    }).collect();
+    let levels: Vec<f32> = seen.iter().map(|s| s[32]).collect();
+    for column in 0..35 {
+        let even = evened(&seen.iter().map(|s| s[column]).collect::<Vec<_>>());
+        for (s, v) in seen.iter_mut().zip(even) { s[column] = v; }
+    }
+    for s in &mut seen { let size = s.iter().map(|v| v * v).sum::<f32>().sqrt() + 1e-9; for v in s { *v /= size; } }
+    let places = n - LONG + 1;
+    // how alike the most similar stretch elsewhere is, walking along every distance that is far enough
+    let mut again = vec![-1f32; places];
+    for apart in 20..places {
+        let alike: Vec<f32> = (0..n - apart).map(|i| seen[i].iter().zip(&seen[i + apart]).map(|(a, b)| a * b).sum()).collect();
+        for (i, part) in alike.windows(LONG).enumerate() {
+            let mean = part.iter().sum::<f32>() / LONG as f32;
+            again[i] = again[i].max(mean);
+            again[i + apart] = again[i + apart].max(mean);
+        }
+    }
+    let loud = evened(&levels.windows(LONG).map(|w| w.iter().sum::<f32>() / LONG as f32).collect::<Vec<_>>());
+    let again = evened(&again);
+    // the beginning and the end of a song are seldom what it is known by
+    let score = |i: usize| loud[i] + again[i] - if i < 8 || i + LONG + 8 > n { 1.0 } else { 0.0 };
+    let at = (0..places).max_by(|a, b| score(*a).total_cmp(&score(*b)))?;
+    Some((at as u32 * 1000, (at + LONG) as u32 * 1000))
+}
+
+/// Numbers around 0 that are spread alike.
+fn evened(values: &[f32]) -> Vec<f32> {
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    let spread = (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt() + 1e-6;
+    values.iter().map(|v| (v - mean) / spread).collect()
+}
+
+/// The stretch of a song that one knows it by: lines that are sung again, of these the loudest. Without such lines it is found by the sound.
+pub fn chorus(lines: &[Line], loud: &[u8], wave: &[u8]) -> Option<(u32, u32)> {
     // "DYNASTYYY!" is sung again as "dynasty": letters that are drawn out count once
     let plain = |l: &Line| { let mut text: Vec<char> = l.text().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect(); text.dedup(); text };
     let texts: Vec<Vec<char>> = lines.iter().map(plain).collect();
@@ -134,6 +193,8 @@ pub fn chorus(lines: &[Line], loud: &[u8]) -> Option<(u32, u32)> {
         if to >= from + 4000 && best.is_none_or(|b| score > b.0 * 1.05) { best = Some((score, from, to)); }
     }
     if let Some((_, from, to)) = best { return Some((from, to)); }
+    if let Some(found) = by_sound(wave) { return Some(found); }
+    // only the rough loudness is known: the loudest seconds, if they stand out
     const LONG: usize = 15;
     if loud.len() < 3 * LONG || loud.contains(&0) { return None; } // not all of it is known
     let sum = |part: &[u8]| part.iter().map(|l| *l as u32).sum::<u32>();
@@ -151,16 +212,22 @@ mod tests {
         let lines = [line(10, "quiet again"), line(13, "something once"), line(20, "Dynasty"), line(23, "we are here"), line(26, "once more only"), line(40, "quiet again"), line(50, "DYNASTYYY"), line(53, "We are here!")];
         let mut loud = vec![100u8; 80];
         for s in [20, 21, 22, 23, 24, 25, 50, 51, 52, 53, 54, 55] { loud[s] = 220; }
-        assert_eq!(chorus(&lines, &loud), Some((20_000, 26_000)));
+        assert_eq!(chorus(&lines, &loud, &[]), Some((20_000, 26_000)));
         // the name sung over and over at the end is not the chorus: more lines that come back elsewhere are
         let outro = [line(10, "trash bag"), line(13, "throw them away"), line(16, "flies are buzzing"), line(40, "verse"), line(60, "trash bag"), line(63, "throw them away"), line(66, "flies are buzzing"), line(90, "trash bag"), line(93, "trash bag"), line(96, "trash bag"), line(99, "trash bag")];
-        assert_eq!(chorus(&outro, &[]), Some((10_000, 19_000)));
+        assert_eq!(chorus(&outro, &[], &[]), Some((10_000, 19_000)));
         // without words: the loudest stretch, but only if it stands out
         let mut loud = vec![100u8; 120];
         loud[60..75].fill(200);
-        assert_eq!(chorus(&[], &loud), Some((60_000, 75_000)));
-        assert_eq!(chorus(&[], &[150; 120]), None);
-        assert_eq!(chorus(&lines[..2], &[]), None);
+        assert_eq!(chorus(&[], &loud, &[]), Some((60_000, 75_000)));
+        assert_eq!(chorus(&[], &[150; 120], &[]), None);
+        assert_eq!(chorus(&lines[..2], &[], &[]), None);
+        // by the sound: a part with a fast beat that comes twice, louder than the rest
+        let second = |level: u8, beat: usize| -> Vec<u8> { (0..200).map(|i| level + if i % beat < 3 { 40 } else { 0 }).collect() };
+        let song: Vec<u8> = (0..120).flat_map(|s| if (30..45).contains(&s) || (80..95).contains(&s) { second(180, 25) } else { second(90, 90 + s % 7) }).collect();
+        let (from, to) = by_sound(&song).unwrap();
+        assert!(to - from == 15_000 && [30_000u32, 80_000].iter().any(|at| from.abs_diff(*at) <= 3000), "{from}");
+        assert_eq!((by_sound(&[0; 24_000]), by_sound(&[1; 24_000])), (None, None));
     }
 
     #[test]
