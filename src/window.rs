@@ -148,6 +148,19 @@ impl Layers {
     /// Gives back the memory of pictures that were only needed to fill a surface.
     pub fn trim(&self) { unsafe { self.device.ClearResources(0); self.dxgi.Trim(); } }
 
+    /// Waits for the next picture of the monitor that the window is on. The compositor's own pace is that of the fastest monitor:
+    /// on another one a page that moves would be shown at uneven places of its way.
+    pub fn wait_frame(&self, window: HWND) -> Result<()> {
+        unsafe {
+            let (monitor, adapter) = (MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), self.dxgi.GetAdapter()?);
+            for n in 0.. {
+                let Ok(output) = adapter.EnumOutputs(n) else { break };
+                if output.GetDesc()?.Monitor == monitor { return output.WaitForVBlank(); }
+            }
+        }
+        self.wait()
+    }
+
     /// Waits until the picture that was given last is on the screen.
     pub fn wait(&self) -> Result<()> { unsafe { self.composition.WaitForCommitCompletion() } }
 

@@ -306,7 +306,7 @@ fn turn() -> Result<()> {
                 DispatchMessageW(&message);
             }
             with(|app| if app.dirty { app.tell_windows() });
-            let worked = with(|app| if app.moving() { app.step(); let _ = app.layers.wait(); true } else if app.dirty { let _ = app.draw(); true } else { false });
+            let worked = with(|app| if app.moving() { app.step(); if app.layers.wait_frame(app.window).is_err() { let _ = app.layers.wait(); } true } else if app.dirty { let _ = app.draw(); true } else { false });
             if worked != Some(true) { let _ = WaitMessage(); }
         }
     }
