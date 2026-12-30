@@ -15,7 +15,7 @@ impl App {
         let Some((list, _)) = self.playing_list() else { return self.state.mix.clear() };
         let same = self.state.mix_of == (list.uri.clone(), shuffle) && !self.state.mix.is_empty();
         if !same && !shuffle { return self.state.mix.clear(); }
-        let good: Vec<&Track> = list.tracks.iter().filter(|t| self.state.can_play(t)).collect();
+        let good: Vec<&Track> = list.tracks.iter().filter(|t| self.state.can_play(t) && !self.state.avoided(&list.uri, &t.uri)).collect();
         let dice = &mut Dice::new(sky::now_ms() as u64);
         if same {
             let mut mix = self.state.mix.clone();

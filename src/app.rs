@@ -1666,7 +1666,25 @@ impl App {
     }
 
     /// Starts a list: a random song with the shuffle, else the first one that is shown.
+    /// Plays of a list only the songs that the user does not have yet; once more: all of them again.
+    fn play_new(&mut self, uri: &str) {
+        if std::mem::take(&mut self.state.avoid).0 == uri { self.state.mix.clear(); return self.find_next(); }
+        if !self.state.lists.contains_key(LIKED) && let Some(list) = self.store.read("lists", LIKED) { self.state.lists.insert(LIKED.into(), list); }
+        let Some(list) = self.state.lists.get(uri) else { return };
+        let mut had = self.state.had(list);
+        if let Some((_, Some(liked))) = &self.liked { had.extend(list.tracks.iter().filter(|t| liked.contains(&t.uri)).map(|t| t.uri.clone())); }
+        let rows = view(list, self.settings.orders.get(uri).copied().unwrap_or_default(), "");
+        let new: Vec<String> = rows.iter().map(|n| &list.tracks[*n]).filter(|t| self.state.can_play(t) && !had.contains(&t.uri)).map(|t| t.uri.clone()).collect();
+        if new.is_empty() { return self.say(tr!("Здесь всё уже у тебя", "You have all of these already")); }
+        let pick = new[if self.state.now.shuffle { sky::now_ms() as usize % new.len() } else { 0 }].clone();
+        self.state.avoid = (uri.into(), had);
+        self.state.mix.clear();
+        self.start(context_of(uri, &self.state.me.uri), Some(pick), 0);
+        self.find_next();
+    }
+
     fn play_list(&mut self, uri: &str) {
+        self.state.avoid = Default::default();
         let context = context_of(uri, &self.state.me.uri);
         self.play_when = None;
         if uri.starts_with(mixes::MIX) && !self.state.lists.contains_key(uri) && let Some(list) = self.store.read("lists", uri) { self.state.lists.insert(uri.into(), list); }
@@ -2342,6 +2360,7 @@ impl App {
             Action::PlayRow(n) => if self.state.track_at(n).zip(self.state.now.track.as_ref()).is_some_and(|(a, b)| a.uri == b.uri) { self.play_pause() } else { self.play_row(n) },
             Action::PlayList(uri) => if self.state.now.context == context_of(&uri, &self.state.me.uri) && self.state.now.track.is_some() { self.play_pause() } else { self.play_list(&uri) },
             Action::Mix => if let Page::List(uri) = self.state.page.clone() { self.state.now.shuffle = true; self.send(Command::Shuffle(true)); self.play_list(&uri); },
+            Action::OnlyNew => if let Page::List(uri) = self.state.page.clone() { self.play_new(&uri) },
             Action::Previous => self.skip(true),
             Action::Next => self.skip(false),
             Action::Before => if self.state.away.is_some() { self.skip_there(true) } else if self.demo.is_some() { self.skip(true) } else if let Some(track) = self.state.prev.clone() { self.start(self.state.now.context.clone(), Some(track.uri), 0) },

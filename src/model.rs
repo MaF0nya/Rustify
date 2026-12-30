@@ -1,6 +1,6 @@
 //! What the client knows and shows.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Named { pub name: String, pub uri: String }
@@ -424,7 +424,7 @@ pub struct Menu { pub at: (f32, f32), pub items: Vec<Item> }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Back, Forward, Settings, Tab(Tab), Home, Account, Minimize, Maximize, Close,
-    PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, Details,
+    PlayPause, PlayList(String), PlayRow(usize), ShowPlaying, Shuffle, Repeat, ListArrow, ListMenu, OrderMenu, Add, Mix, OnlyNew, Details,
     Row(usize), RowMenu(usize), Open(String), RowAdd(usize), TrackMenu,
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Normalize, Level(u8), Output(String), Exclusive, CacheSize(u16), Gapless, Autoplay, Autostart, Tray, Appear, CacheFolder, Quit, SignIn, SignOut, Dashboard,
@@ -472,6 +472,7 @@ pub struct State {
     // away: another device plays what is shown; its name, empty until it is known
     pub line: Vec<Track>, // what the user has put in between here
     pub mix: Vec<String>, pub mix_of: (String, bool), // another order of the list that plays, by chance or by hand; of which list, and whether by chance
+    pub avoid: (String, HashSet<String>), // only what is new plays: of which list, and which of its songs are passed over
     pub chosen: std::collections::BTreeSet<usize>, pub doubles: bool, // tracks of the open list; whether only its copies are shown
     pub owned: HashMap<String, Option<Vec<String>>>, // songs of the page that the user's playlists have: the same version, or which others
     pub carry: Option<Carry>, pub finder: Option<Finder>,
@@ -556,6 +557,12 @@ impl State {
     pub fn can_play(&self, track: &Track) -> bool { if track.local { self.files.contains_key(&track.uri) } else { track.playable } }
     /// Whether one of the user's own playlists has this track.
     pub fn is_mine(&self, uri: &str) -> bool { self.lists.values().any(|l| l.mine && l.uri.contains(":playlist:") && l.tracks.iter().any(|t| t.uri == uri)) }
+    pub fn avoided(&self, list: &str, uri: &str) -> bool { self.avoid.0 == list && self.avoid.1.contains(uri) }
+    /// The songs of a list that the user has already: liked or in an own playlist, this version or another.
+    pub fn had(&self, list: &List) -> HashSet<String> {
+        let own = self.lists.values().filter(|l| l.uri == LIKED || l.mine && l.uri.contains(":playlist:")).flat_map(|l| &l.tracks);
+        crate::order::owned(own, list.tracks.iter()).into_keys().collect()
+    }
     /// Looks which songs of the page are in the user's own playlists already, also in another version. Not in these playlists themselves.
     pub fn find_owned(&mut self) {
         let page: Vec<&Track> = match &self.page {
@@ -581,7 +588,7 @@ impl State {
         let Some(at) = row(&self.left_at) else { return vec![] };
         let between = self.now.track.as_ref().is_some_and(|t| t.uri != self.left_at); // then the way back leads to the song before it
         let end = if !back && self.now.repeat == Repeat::Off && self.setup.autoplay { rows.len() - at } else { rows.len() }; // a mix follows the last song, not the first one again
-        (if back && between { 0 } else { 1 }..end).map(|i| &list.tracks[rows[(if back { at + rows.len() - i } else { at + i }) % rows.len()]]).filter(|t| self.can_play(t)).take(count).cloned().collect()
+        (if back && between { 0 } else { 1 }..end).map(|i| &list.tracks[rows[(if back { at + rows.len() - i } else { at + i }) % rows.len()]]).filter(|t| self.can_play(t) && !self.avoided(&list.uri, &t.uri)).take(count).cloned().collect()
     }
     /// Whether the client says what comes, and not Spotify itself.
     pub fn orders(&self, list: &List, sort: impl Into<Sort>) -> bool {
@@ -778,6 +785,21 @@ mod tests {
         let ago = |date| ago(date, now, false);
         assert_eq!([ago("2026-12-23T16:38:00Z"), ago("2026-12-23T15:38:00Z"), ago("2026-12-21T10:00:00Z"), ago("2026-12-09T10:00:00Z"), ago("2026-12-16T10:00:00Z"), ago("2024-02-29T10:00:00Z")], ["только что", "1 час назад", "2 дня назад", "2 недели назад", "1 неделю назад", "29 февр. 2024 г."]);
         assert_eq!([ago("9"), ago(""), day("2024"), day("2024-05-03"), day("")], ["только что", "", "2024", "3 мая 2024 г.", ""]);
+    }
+
+    #[test]
+    fn only_new_songs_play() {
+        let t = |uri: &str, name: &str| Track { uri: uri.into(), name: name.into(), artists: vec![Named { name: "A".into(), uri: String::new() }], playable: true, ..Default::default() };
+        let mix = List { uri: "spotify:playlist:37i9dQZF1Emix".into(), tracks: vec![t("1", "One"), t("2", "Two - Slowed"), t("3", "Three"), t("4", "Four"), t("5", "Five")], ..Default::default() };
+        let own = List { uri: "spotify:playlist:own".into(), mine: true, tracks: vec![t("9", "Two")], ..Default::default() };
+        let liked = List { uri: LIKED.into(), tracks: vec![t("4", "Four")], ..Default::default() };
+        let mut state = State { left_at: "1".into(), ..Default::default() };
+        state.lists.insert(own.uri.clone(), own);
+        state.lists.insert(liked.uri.clone(), liked);
+        let avoid = state.had(&mix);
+        assert_eq!(avoid, ["2", "4"].map(String::from).into());
+        state.avoid = (mix.uri.clone(), avoid);
+        assert_eq!(state.in_order(&mix, Order::Own, false, 9).iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), ["3", "5"]);
     }
 
     #[test]

@@ -302,12 +302,12 @@ fn header(ui: &Ui, list: &List, y: f32) {
     let keep = if kept { ("saved16", tr!("Сохранено", "Saved"), Action::Keep(list.uri.clone())) } else { ("save16", tr!("Сохранить", "Save"), Action::Keep(list.uri.clone())) };
     let keep = if show { (keep.0, if kept { tr!("В подписках", "Following") } else { tr!("Подписаться", "Follow") }, keep.2) } else { keep };
     let older = show && (list.tracks.len() as u32) < list.total;
-    d.faded(row, 0.0, 20.0, true, || for (icon, words, action) in [keep, ("plus16", tr!("Ещё выпуски", "More episodes"), Action::Older(list.uri.clone())), ("plus16", tr!("Добавить", "Add"), Action::Add), ("mix16", tr!("Создать микс", "Create mix"), Action::Mix), ("pencil16", tr!("Название и сведения", "Name and details"), Action::Details)] {
+    d.faded(row, 0.0, 20.0, true, || for (icon, words, action) in [keep, ("plus16", tr!("Ещё выпуски", "More episodes"), Action::Older(list.uri.clone())), ("plus16", tr!("Добавить", "Add"), Action::Add), ("mix16", tr!("Создать микс", "Create mix"), Action::Mix), ("play16", tr!("Только новое", "Only new"), Action::OnlyNew), ("pencil16", tr!("Название и сведения", "Name and details"), Action::Details)] {
         let foreign = !ui.s.is_theirs(&list.uri) && [":album:", ":playlist:", ":show:"].iter().any(|kind| list.uri.contains(kind)) && !crate::mixes::is_made(&list.uri);
-        if own || match &action { Action::Keep(_) => !foreign, Action::Older(_) => !older, Action::Mix => show, _ => !list.mine } { continue; }
+        if own || match &action { Action::Keep(_) => !foreign, Action::Older(_) => !older, Action::Mix => show, Action::OnlyNew => !crate::mixes::is_shown_otherwise(&list.uri), _ => !list.mine } { continue; }
         let wide = 36.0 + d.width(words, BODY_BOLD) + 16.0;
         let chip = rect(x, row.y, wide, row.h);
-        d.fill(chip, 16.0, ui.text().fade(0.1));
+        d.fill(chip, 16.0, if action == Action::OnlyNew && ui.s.avoid.0 == list.uri { ui.accent().fade(0.35) } else { ui.text().fade(0.1) });
         ui.glass(chip, 16.0, &action);
         d.icon(icon, (x + 19.6, chip.center().1), 16.0, if icon == "saved16" { ui.accent() } else { ui.text() });
         d.text(words, BODY_BOLD, rect(x + 35.9, chip.y, wide, chip.h), ui.text());
