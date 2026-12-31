@@ -55,11 +55,12 @@ pub struct Settings {
     pub english: bool, pub meaning: bool, pub reading: bool, // the latter two stand under the lyrics
     pub tray: bool, pub tray_told: bool, // the cross puts the window into the tray; that was explained once
     pub start: Start, // what it opens with
+    pub snow: bool, // instead of the shooting stars
     pub friends: Option<bool>, // the friends are on; whether they see what plays here
     pub discord_all: bool, // else only files are told to Discord: it has the songs of Spotify from Spotify itself
 }
 impl Default for Settings {
-    fn default() -> Settings { Settings { meaning: false, reading: false, tray: true, tray_told: false, guest: false, friends: None, client: String::new(), theme: "Звёздная ночь".into(), quality: 4, normalize: true, level: 1, device: String::new(), exclusive: false, cache_gb: 10, autoplay: true, only_new: false, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true, false], fade: 800, keys: COMBOS, around: Around::Glow, stars_beat: true, strip: None, discord_all: false, english: false, start: Start::Home } }
+    fn default() -> Settings { Settings { snow: false, meaning: false,reading: false, tray: true, tray_told: false, guest: false, friends: None, client: String::new(), theme: "Звёздная ночь".into(), quality: 4, normalize: true, level: 1, device: String::new(), exclusive: false, cache_gb: 10, autoplay: true, only_new: false, volume: 50, place: None, maximized: false, page: String::new(), folded: false, people: BTreeMap::new(), orders: BTreeMap::new(), columns: [false, true, true, false, true, false], fade: 800, keys: COMBOS, around: Around::Glow, stars_beat: true, strip: None, discord_all: false, english: false, start: Start::Home } }
 }
 
 impl Settings {
@@ -81,6 +82,7 @@ impl Settings {
                 (_, "exclusive") => s.exclusive = value == "on",
                 (_, "autoplay") => s.autoplay = value != "off",
                 (_, "only_new") => s.only_new = value == "on",
+                (_, "snow") => s.snow = value == "on",
                 (_, "cache") => s.cache_gb = value.parse().unwrap_or(10),
                 (_, "volume") => s.volume = value.parse().unwrap_or(50).min(100),
                 (_, "place") => s.place = value.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok(),
@@ -119,7 +121,7 @@ impl Settings {
         let mut text = format!("client = {}\ntheme = {}\nquality = {}\nvolume = {}\nplace = {place}\nmaximized = {}\npage = {}\nstart = {}\nstart_name = {}\nlyrics = {}\ncolumns = {}\naround = {}\nstars_beat = {}\ndiscord = {}\nfade = {}\nstrip = {}\nlanguage = {}\n\n[people]\n", self.client, self.theme, self.quality, self.volume, if self.maximized { "yes" } else { "no" }, self.page, self.start.key(), if let Start::At(_, name) = &self.start { name } else { "" }, if self.folded { "folded" } else { "open" },
             Column::ALL.into_iter().filter(|c| self.columns[*c as usize]).map(|c| c.order().key()).collect::<Vec<_>>().join(" "), self.around.key(), if self.stars_beat { "on" } else { "off" }, if self.discord_all { "all" } else { "files" }, self.fade, self.strip.map_or(String::new(), |p| p.map(|n| n.to_string()).join(" ")), if self.english { "en" } else { "ru" });
         if self.guest { text.insert_str(0, "guest = yes\n"); }
-        for (on, name) in [(self.meaning, "meaning"), (self.reading, "reading"), (self.only_new, "only_new")] { if on { text.insert_str(0, &format!("{name} = on\n")); } }
+        for (on, name) in [(self.meaning, "meaning"), (self.reading, "reading"), (self.only_new, "only_new"), (self.snow, "snow")] { if on { text.insert_str(0, &format!("{name} = on\n")); } }
         if !self.tray { text.insert_str(0, "tray = off\n"); }
         if !self.autoplay { text.insert_str(0, "autoplay = off\n"); }
         if !self.normalize { text.insert_str(0, "normalize = off\n"); }
@@ -151,7 +153,8 @@ mod tests {
         s.columns = [true, false, true, true, false, true];
         (s.around, s.stars_beat, s.fade, s.strip, s.discord_all, s.english, s.friends, s.start) = (Around::Ring, false, 1500, Some([-5, 40]), true, true, Some(false), Start::at(Page::List("spotify:album:b".into()), " A =\nb "));
         (s.keys[1], s.keys[2], s.tray, s.tray_told, s.normalize) = (Some((6, 0x78)), None, false, true, false);
-        (s.level, s.device, s.exclusive, s.cache_gb) = (2, "{0.0.0.00000000}.{a}".into(), true, 0);
+        s.snow = true;
+        (s.level, s.device, s.exclusive, s.cache_gb) = (2,"{0.0.0.00000000}.{a}".into(), true, 0);
         s.autoplay = false;
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse("\u{feff}volume = 900\nplace = 1 2\nrubbish"), Settings { volume: 50, ..Default::default() });

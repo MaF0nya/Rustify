@@ -152,7 +152,7 @@ impl App {
         self.state.people = self.settings.people.clone();
         self.state.columns = self.settings.columns;
         self.begin_friends();
-        (self.state.around, self.state.stars_beat) = (self.settings.around, self.settings.stars_beat);
+        (self.state.around, self.state.stars_beat, self.state.snow) = (self.settings.around, self.settings.stars_beat, self.settings.snow);
         self.past = self.store.read("lists", "past").unwrap_or_default();
         self.state.opened = self.store.read("lists", "opened").unwrap_or_default();
         self.state.blocked = self.store.read("lists", "blocked").unwrap_or_default();
@@ -197,7 +197,7 @@ impl App {
     pub fn place(&mut self) -> Result<()> {
         if self.folded() { return Ok(()); }
         let t = &self.theme;
-        self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars)?;
+        self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars, self.state.snow)?;
         let size = window::client_size(self.window);
         let units = (size.0 as f32 / self.scale(), size.1 as f32 / self.scale());
         if size.0 > 0 && (std::mem::take(&mut self.unseen) || units != (self.state.width, self.state.height)) {
@@ -243,7 +243,7 @@ impl App {
             (self.disc, self.seen) = (Disc::default(), None);
             self.layers.renew(self.window, &self.assets.factory)?;
             let t = &self.theme;
-            self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars)?;
+            self.layers.sky.place(&self.layers.composition, self.window, t.sky_top, t.sky_bottom, t.stars, self.state.snow)?;
             return self.draw_once();
         }
         result
@@ -2312,6 +2312,7 @@ impl App {
             Action::Drop(_) => {}
             Action::Around(around) => { (self.state.around, self.settings.around) = (around, around); self.keep_settings(); }
             Action::StarsBeat => { self.state.stars_beat ^= true; self.settings.stars_beat = self.state.stars_beat; self.keep_settings(); if !self.state.stars_beat { let _ = self.layers.sky.beat(0.0); } }
+            Action::Snow => { self.state.snow ^= true; self.settings.snow = self.state.snow; self.keep_settings(); let _ = self.place(); }
             Action::Rebind(n) => { let waits = self.state.setup.waits == Some(n); self.rebind(if waits { None } else { Some(n) }) }
             Action::KeysBack => { self.settings.keys = COMBOS; self.take_keys(); self.fill_setup(); self.keep_settings(); }
             Action::ThemesFolder => system::open(&self.folder.join("themes").to_string_lossy()),

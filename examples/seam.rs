@@ -53,7 +53,7 @@ fn main() -> Result<()> {
         let target = composition.CreateTargetForHwnd(right, true)?;
         let mut layer = sky_layer::SkyLayer::create(&composition)?;
         target.SetRoot(&layer.root)?;
-        layer.place(&composition, right, [0; 3], [0; 3], true)?;
+        layer.place(&composition, right, [0; 3], [0; 3], true, false)?;
         composition.Commit()?;
         for w in [left, right] { let _ = ShowWindow(w, SW_SHOWNOACTIVATE); let _ = UpdateWindow(w); }
         let mut sky = std::process::Command::new(program).arg((left.0 as isize).to_string()).spawn().expect("starry-sky does not start");
