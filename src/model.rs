@@ -457,7 +457,7 @@ pub enum Action {
     Save, Previous, Next, Before, Remove, ShowLyrics, ShowQueue, ShowDevices, Mute, Mini, FullScreen, Cinema, FoldLyrics, Lyric(u32), Words, QueueRow(usize), Device(String), Slide(Bar),
     SetOrder(Order), SortBy(Order), Columns, Column(Column), SetTheme(String), SetQuality(u8), Normalize, Level(u8), Output(String), Exclusive, CacheSize(u16), Gapless, Autoplay, Autostart, Tray, Appear, CacheFolder, Quit, SignIn, SignOut, Dashboard,
     Enqueue(Vec<String>), Copy(String), SaveTrack(Vec<String>), PickPlaylist(Vec<String>), AddTo(String, Vec<String>), RemoveTrack(String, String),
-    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Language, StartWith(Start), PickStart, KeepStart, DropStart, MovePick, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder, Paint, NewTheme, PaintPart(usize), PaintStars, PaintDone, PaintBack, DropTheme(String), SendTheme(String), TakeTheme, CopyWords(&'static str),
+    RemoveChosen, ChooseNone, Doubles, Found(usize), Drop(Spot), Large, Around(Around), StarsBeat, Snow, Language, StartWith(Start), PickStart, KeepStart, DropStart, MovePick, DiscordAll(bool), Rebind(usize), KeysBack, ThemesFolder, Paint, NewTheme, PaintPart(usize), PaintStars, PaintDone, PaintBack, DropTheme(String), SendTheme(String), TakeTheme, CopyWords(&'static str),
     SaveKey, ForgetKey, HaveIt, SkipHello, OpenSpotify, Browse(Field), WantDesktop, WantAutostart, PutHere, Invite, Update, InstallUpdate, AllNews,
     Wave, SaveCut, CutEnd(bool), Look, DeleteCut, TryCut, CloseCut,
     /** one kind of the results alone, 0 for all */ Only(usize), MoreFound, /** never play this artist, or again */ Block(String), Recent(String), Unrecent(String), ForgetRecent, EditSong(String), PickCover, PasteCover, SaveSong, Shift(i32),
@@ -507,6 +507,7 @@ pub struct State {
     pub tops: [Option<Tops>; 3], pub span: usize, pub followed: Vec<Card>, pub circle: Circle, // the page of the user
     pub strip: bool, // the small window is the narrow player, not the one with the lyrics
     pub around: Around, pub stars_beat: bool, pub setup: Setup, // the cover and the stars move with the music
+    pub snow: bool, // snow falls where the shooting stars flew
     pub side: Side, pub lyrics: Lyrics, pub lyrics_folded: bool, pub scroll: f32, pub side_scroll: f32, pub words_high: f32, // how high the lyrics are
     pub cached: std::collections::HashSet<String>, // tracks that were played here
     pub files: HashMap<String, std::path::PathBuf>, // where the tracks from the disk lie

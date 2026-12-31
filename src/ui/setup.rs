@@ -174,6 +174,8 @@ fn themes(page: &mut Page) {
         }
     }
     page.y += 12.0;
+    page.switch(tr!("Снегопад вместо звездопада", "Snow instead of shooting stars"), page.ui.s.snow, Action::Snow);
+    page.y += 12.0;
     page.button(tr!("Сделать свою тему", "Make your own theme"), Action::NewTheme);
     page.y += 10.0;
     page.button(tr!("Вставить код темы от друга", "Paste a theme code from a friend"), Action::TakeTheme);

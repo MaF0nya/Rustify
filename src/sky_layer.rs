@@ -17,6 +17,32 @@ const PLANNED: f64 = 75.0; // seconds that are told in advance
 const HEAD: i32 = 22; // pixels around the head of a shooting star
 const TAIL: i32 = 236; // pixels that the tail goes up and to the right
 pub const CHANGE: f32 = 0.7; // seconds from one theme to another
+const ROOM: i32 = 10_000; // pixels of the monitor for one flake of snow
+const FLAKES: i32 = 400; // never more than this many
+const FLAKE: [(i32, f32, f64); 3] = [(2, 0.55, 24.0), (3, 0.75, 17.0), (5, 0.9, 12.0)]; // far to near: radius, light, seconds down the monitor
+
+/// One flake of snow. The nearer it is, the larger, brighter and faster.
+pub struct Flake { pub size: usize, x: f64, phase: f64, seconds: f64, sway: f64, far: f64 }
+
+impl Flake {
+    pub fn new(i: i64, width: f64) -> Flake {
+        let r = |j| sky::random([11, i, j]);
+        let size = if r(0) < 0.5 { 0 } else if r(0) < 0.85 { 1 } else { 2 };
+        Flake { size, x: r(1) * width, phase: r(2), seconds: FLAKE[size].2 * (0.85 + 0.3 * r(3)), sway: 4.0 + 5.0 * r(4), far: 8.0 + 20.0 * r(5) }
+    }
+
+    /// The falls from the moment `begin` (seconds) on: when each starts after `begin`, how high the flake
+    /// is then, and how fast it sinks. It starts anew above the monitor when it has left it below.
+    pub fn falls(&self, begin: f64, height: f64) -> Vec<(f64, f64, f64)> {
+        let edge = FLAKE[2].0 as f64 * 2.0 + 2.0;
+        let (way, gone) = (height + 2.0 * edge, (begin / self.seconds + self.phase).fract());
+        let speed = way / self.seconds;
+        let mut falls = vec![(0.0, gone * way - edge, speed)];
+        let mut at = (1.0 - gone) * self.seconds;
+        while at < PLANNED { falls.push((at, -edge, speed)); at += self.seconds; }
+        falls
+    }
+}
 
 use crate::theme::Rgb;
 
@@ -34,6 +60,9 @@ pub struct SkyLayer {
     picture: Option<IDCompositionSurface>, // of these colours
     starry: Option<bool>,
     until: f64, // when stars that go are gone
+    snow: IDCompositionVisual2, // moves with the monitor like the stars, and lies over them
+    flakes: Vec<IDCompositionVisual2>, // none while the stars fall
+    falling: Option<(bool, i32, i32)>, // whether it snows, on a monitor of this size
 }
 
 // the head of a shooting star: a point with three rings; the same as in sky.hlsl over Discord
@@ -59,8 +88,8 @@ impl SkyLayer {
     pub fn create(composition: &IDCompositionDesktopDevice) -> Result<SkyLayer> {
         unsafe {
             let visual = || composition.CreateVisual();
-            let (root, gradient, before, stars) = (visual()?, visual()?, visual()?, visual()?);
-            for part in [&gradient, &before, &stars] { root.AddVisual(part, false, None)?; }
+            let (root, gradient, before, stars, snow) = (visual()?, visual()?, visual()?, visual()?, visual()?);
+            for part in [&gradient, &before, &stars, &snow] { root.AddVisual(part, false, None)?; }
             let (mut glows, mut flyers) = (Vec::new(), Vec::new());
             for _ in TWINKLES { glows.push(visual()?); }
             for _ in PERIODS { flyers.push(visual()?); }
@@ -77,12 +106,12 @@ impl SkyLayer {
                 part.SetContent(&picture)?;
                 part.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             }
-            Ok(SkyLayer { root, gradient, before, stars, glows, flyers, beats, painted: None, monitor: RECT::default(), colors: None, picture: None, starry: None, until: 0.0 })
+            Ok(SkyLayer { root, gradient, before, stars, glows, flyers, beats, painted: None, monitor: RECT::default(), colors: None, picture: None, starry: None, until: 0.0, snow, flakes: Vec::new(), falling: None })
         }
     }
 
     /// Fits the sky to the place of the window.
-    pub fn place(&mut self, composition: &IDCompositionDesktopDevice, window: HWND, top: Rgb, bottom: Rgb, stars: bool) -> Result<()> {
+    pub fn place(&mut self, composition: &IDCompositionDesktopDevice, window: HWND, top: Rgb, bottom: Rgb, stars: bool, snow: bool) -> Result<()> {
         unsafe {
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info);
@@ -133,6 +162,9 @@ impl SkyLayer {
             for part in [&self.gradient, &self.before] { part.SetTransform2(&windows_numerics::Matrix3x2::scale(size.0.max(1) as f32, 1.0))?; }
             self.stars.SetOffsetX2((monitor.left - at.x) as f32)?;
             self.stars.SetOffsetY2((monitor.top - at.y) as f32)?;
+            self.snow.SetOffsetX2((monitor.left - at.x) as f32)?;
+            self.snow.SetOffsetY2((monitor.top - at.y) as f32)?;
+            if self.falling != Some((snow, width, height)) { self.weather(composition, snow, width, height)?; }
             match self.starry.replace(stars) {
                 None => self.stars.cast::<IDCompositionVisual3>()?.SetVisible(stars)?,
                 Some(old) if old != stars => {
@@ -144,6 +176,61 @@ impl SkyLayer {
             }
             Ok(())
         }
+    }
+
+    /// Shooting stars, or snow in their place. The snow falls also in a theme without stars.
+    fn weather(&mut self, composition: &IDCompositionDesktopDevice, snow: bool, width: i32, height: i32) -> Result<()> {
+        unsafe {
+            self.snow.RemoveAllVisuals()?;
+            self.flakes.clear();
+            for part in &self.flyers { part.cast::<IDCompositionVisual3>()?.SetVisible(!snow)?; }
+            if snow {
+                let mut pictures = Vec::new();
+                for (radius, strength, _) in FLAKE {
+                    let side = radius * 2 + 2;
+                    let light: Vec<u8> = (0..side * side).map(|i| {
+                        let (x, y) = ((i % side) as f32 + 0.5 - side as f32 / 2.0, (i / side) as f32 + 0.5 - side as f32 / 2.0);
+                        let edge = ((radius as f32 - x.hypot(y)) / (radius as f32 * 0.6) + 0.3).clamp(0.0, 1.0); // soft
+                        (edge * strength * 255.0).round() as u8
+                    }).collect();
+                    let surface = new_surface(composition, side, side)?;
+                    put_light(&surface, side, side, &light)?;
+                    pictures.push(surface);
+                }
+                for i in 0..(width * height / ROOM).min(FLAKES) as i64 {
+                    let part = composition.CreateVisual()?;
+                    part.SetContent(&pictures[Flake::new(i, width as f64).size])?;
+                    part.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+                    self.snow.AddVisual(&part, false, None)?;
+                    self.flakes.push(part);
+                }
+            }
+            self.falling = Some((snow, width, height));
+        }
+        self.drift(composition)
+    }
+
+    /// Tells Windows the way of every flake in the next minute, by the clock.
+    fn drift(&self, composition: &IDCompositionDesktopDevice) -> Result<()> {
+        if self.flakes.is_empty() { return Ok(()); }
+        let (width, height) = ((self.monitor.right - self.monitor.left) as f64, (self.monitor.bottom - self.monitor.top) as f64);
+        let ((now, second), time) = (ticks(), sky::now_ms());
+        let begin = time.floor();
+        let start = now - ((time - begin) / 1000.0 * second) as i64;
+        let begin = begin / 1000.0;
+        unsafe {
+            let animation = || -> Result<IDCompositionAnimation> { let a = composition.CreateAnimation()?; a.SetAbsoluteBeginTime(start)?; Ok(a) };
+            for (i, part) in self.flakes.iter().enumerate() {
+                let flake = Flake::new(i as i64, width);
+                let (x, y) = (animation()?, animation()?);
+                let turn = ((begin / flake.sway + flake.phase).fract() * 360.0) as f32;
+                x.AddSinusoidal(0.0, flake.x as f32, flake.far as f32, (1.0 / flake.sway) as f32, turn)?;
+                for (at, from, speed) in flake.falls(begin, height) { y.AddCubic(at, from as f32, speed as f32, 0.0, 0.0)?; }
+                part.SetOffsetX(&x)?;
+                part.SetOffsetY(&y)?;
+            }
+        }
+        Ok(())
     }
 
     /// Stars that have faded away cost nothing any more. True while they still fade.
@@ -202,7 +289,26 @@ impl SkyLayer {
                 part.cast::<IDCompositionVisual3>()?.SetOpacity(&light)?;
             }
         }
-        Ok(())
+        self.drift(composition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flake_falls_again_and_again_without_a_break() {
+        for i in 0..50 {
+            let (flake, begin) = (Flake::new(i, 1920.0), 1_800_000_000.0 + i as f64);
+            let falls = flake.falls(begin, 1080.0);
+            assert!(falls.len() > 1 && falls.windows(2).all(|f| f[0].0 < f[1].0));
+            // told anew later, the flake is where the first telling had put it by then
+            let later = 30.0;
+            let &(at, from, speed) = falls.iter().rev().find(|f| f.0 <= later).unwrap();
+            assert!((flake.falls(begin + later, 1080.0)[0].1 - (from + speed * (later - at))).abs() < 0.5, "flake {i}");
+        }
+        assert!((0..3).all(|size| (0..50).any(|i| Flake::new(i, 1920.0).size == size)));
     }
 }
 
