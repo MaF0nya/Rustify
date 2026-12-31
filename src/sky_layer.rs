@@ -165,6 +165,7 @@ impl SkyLayer {
             self.snow.SetOffsetX2((monitor.left - at.x) as f32)?;
             self.snow.SetOffsetY2((monitor.top - at.y) as f32)?;
             if self.falling != Some((snow, width, height)) { self.weather(composition, snow, width, height)?; }
+            let stars = stars && !snow; // the snow has the sky to itself
             match self.starry.replace(stars) {
                 None => self.stars.cast::<IDCompositionVisual3>()?.SetVisible(stars)?,
                 Some(old) if old != stars => {
@@ -178,12 +179,11 @@ impl SkyLayer {
         }
     }
 
-    /// Shooting stars, or snow in their place. The snow falls also in a theme without stars.
+    /// The snow, or none of it. It falls also in a theme without stars.
     fn weather(&mut self, composition: &IDCompositionDesktopDevice, snow: bool, width: i32, height: i32) -> Result<()> {
         unsafe {
             self.snow.RemoveAllVisuals()?;
             self.flakes.clear();
-            for part in &self.flyers { part.cast::<IDCompositionVisual3>()?.SetVisible(!snow)?; }
             if snow {
                 let mut pictures = Vec::new();
                 for (radius, strength, _) in FLAKE {
