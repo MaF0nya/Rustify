@@ -635,7 +635,7 @@ impl App {
     /// The music is only listened to while the ring moves and somebody can see it.
     fn watch_beat(&mut self) {
         let s = &self.state;
-        let plays = (s.around != Around::None || s.stars_beat && self.theme.stars && !s.snow) && s.now.playing && (self.active && self.start_uri.is_none() || self.file.is_some() || self.demo.is_some() && s.now.position.moving);
+        let plays = (s.around != Around::None || s.stars_beat && self.theme.stars) && s.now.playing && (self.active && self.start_uri.is_none() || self.file.is_some() || self.demo.is_some() && s.now.position.moving);
         if !plays && self.pulse.is_none() { return; }
         // whether another window lies over the cover is asked twice a second
         if self.looked.is_none_or(|l| l.0.elapsed().as_millis() > 500) { self.looked = Some((Instant::now(), self.in_sight())); }
@@ -2312,7 +2312,7 @@ impl App {
             Action::Drop(_) => {}
             Action::Around(around) => { (self.state.around, self.settings.around) = (around, around); self.keep_settings(); }
             Action::StarsBeat => { self.state.stars_beat ^= true; self.settings.stars_beat = self.state.stars_beat; self.keep_settings(); if !self.state.stars_beat { let _ = self.layers.sky.beat(0.0); } }
-            Action::Snow => { self.state.snow ^= true; self.settings.snow = self.state.snow; self.keep_settings(); let _ = self.place(); unsafe { SetTimer(Some(self.window), FADED, 1200, None); } } // the stars fade, then they cost nothing
+            Action::Snow => { self.state.snow ^= true; self.settings.snow = self.state.snow; self.keep_settings(); let _ = self.place(); }
             Action::Rebind(n) => { let waits = self.state.setup.waits == Some(n); self.rebind(if waits { None } else { Some(n) }) }
             Action::KeysBack => { self.settings.keys = COMBOS; self.take_keys(); self.fill_setup(); self.keep_settings(); }
             Action::ThemesFolder => system::open(&self.folder.join("themes").to_string_lossy()),

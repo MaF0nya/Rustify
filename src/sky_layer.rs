@@ -17,7 +17,7 @@ const PLANNED: f64 = 75.0; // seconds that are told in advance
 const HEAD: i32 = 22; // pixels around the head of a shooting star
 const TAIL: i32 = 236; // pixels that the tail goes up and to the right
 pub const CHANGE: f32 = 0.7; // seconds from one theme to another
-const ROOM: i32 = 10_000; // pixels of the monitor for one flake of snow
+const ROOM: i32 = 25_000; // pixels of the monitor for one flake of snow
 const FLAKES: i32 = 400; // never more than this many
 const FLAKE: [(i32, f32, f64); 3] = [(2, 0.55, 24.0), (3, 0.75, 17.0), (5, 0.9, 12.0)]; // far to near: radius, light, seconds down the monitor
 
@@ -165,7 +165,6 @@ impl SkyLayer {
             self.snow.SetOffsetX2((monitor.left - at.x) as f32)?;
             self.snow.SetOffsetY2((monitor.top - at.y) as f32)?;
             if self.falling != Some((snow, width, height)) { self.weather(composition, snow, width, height)?; }
-            let stars = stars && !snow; // the snow has the sky to itself
             match self.starry.replace(stars) {
                 None => self.stars.cast::<IDCompositionVisual3>()?.SetVisible(stars)?,
                 Some(old) if old != stars => {
@@ -179,11 +178,12 @@ impl SkyLayer {
         }
     }
 
-    /// The snow, or none of it. It falls also in a theme without stars.
+    /// Shooting stars, or snow in their place. The snow falls also in a theme without stars.
     fn weather(&mut self, composition: &IDCompositionDesktopDevice, snow: bool, width: i32, height: i32) -> Result<()> {
         unsafe {
             self.snow.RemoveAllVisuals()?;
             self.flakes.clear();
+            for part in &self.flyers { part.cast::<IDCompositionVisual3>()?.SetVisible(!snow)?; }
             if snow {
                 let mut pictures = Vec::new();
                 for (radius, strength, _) in FLAKE {
